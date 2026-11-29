@@ -385,7 +385,7 @@
           # unit expands must be present, or the option is passed empty.
           INTERFACE={{ printing_airsane_interface }}
           LISTEN_PORT={{ printing_airsane_port }}
-          ACCESS_LOG=
+          ACCESS_LOG={{ printing_airsane_access_log }}
           HOTPLUG=true
           RELOAD_DELAY=1
           MDNS_ANNOUNCE={{ printing_airsane_mdns_announce | bool | lower }}

@@ -277,3 +277,19 @@ printing_sane_disabled_backends: []
 # here: systemd expands specifiers in unit files, not in the values an
 # EnvironmentFile supplies, so it reaches airsaned unexpanded.
 printing_airsane_announce_base_url: ""
+
+# airsaned's HTTP access log. Empty for none, "-" for stdout - which on a
+# systemd service means the journal, so "journalctl -u airsaned" shows every
+# request - or an absolute path to a file it appends to.
+#
+# WORTH TURNING ON WHEN A CLIENT WILL NOT PAIR. AirSane has no
+# authentication, so there is no credential to blame and nothing in the
+# client's own error message says what the server did. The access log is the
+# only place the server's side of a failed pairing exists: it shows which URI
+# the client asked for and what status it got back, which separates "the
+# client never arrived" from "it arrived and we refused it" from "it arrived
+# and we answered something it did not understand".
+#
+# Default empty, to match the ipp-usb settings above: templating this file
+# changes nothing on a host that has not asked.
+printing_airsane_access_log: ""
