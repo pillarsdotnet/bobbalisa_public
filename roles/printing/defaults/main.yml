@@ -293,3 +293,15 @@ printing_airsane_announce_base_url: ""
 # Default empty, to match the ipp-usb settings above: templating this file
 # changes nothing on a host that has not asked.
 printing_airsane_access_log: ""
+
+# The scanner's "location" string, which clients show beside or instead of
+# the model name. Empty means upstream's behaviour.
+#
+# WORTH SETTING WHEREVER printing_airsane_announce_base_url IS SET. When this
+# is empty airsaned uses the ANNOUNCED HOST for the note, so pinning the
+# announcement to a literal address - which is the robust thing to do, see
+# that variable - makes the scanner introduce itself to every client as a
+# bare IP address. This puts the host's name back in the label, which is the
+# one place a name costs nothing: it is a display string, and no client ever
+# resolves it.
+printing_airsane_location: ""
