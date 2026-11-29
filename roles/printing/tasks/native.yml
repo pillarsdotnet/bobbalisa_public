@@ -42,7 +42,9 @@
       # a reprint rather than a silently discarded job.
       MaxJobTime 0
 
-      Port 631
+      {% for cups_listen in printing_cups_listen %}
+      Listen {{ cups_listen }}
+      {% endfor %}
       Listen /run/cups/cups.sock
       {% for cups_alias in printing_cups_server_aliases %}
       ServerAlias {{ cups_alias }}
@@ -55,7 +57,20 @@
 
       WebInterface Yes
 
-      IdleExitTimeout 60
+      # TCP 631 IS NOT SOCKET-ACTIVATED. cups.socket carries only
+      # ListenStream=/run/cups/cups.sock, so a nonzero IdleExitTimeout makes
+      # cupsd exit that many seconds after the last request and leaves
+      # NOTHING listening on 631 - remote printing then fails with
+      # connection-refused until some local activity happens to wake cupsd
+      # through the Unix socket. Measured on acermagic 2026-11-28: port 631
+      # answered HTTP 200, then refused connections a minute later, with the
+      # CUPS default of 60 in place.
+      #
+      # The failure looks like a network, DNS or firewall fault and is
+      # neither; check "pgrep -x cupsd" and this value before anything else.
+      # 0 keeps cupsd resident. cups.service is in both multi-user.target and
+      # printer.target wants, so it binds at boot without socket activation.
+      IdleExitTimeout {{ printing_cups_idle_exit_timeout }}
 
       <Location />
         Order allow,deny
@@ -196,3 +211,79 @@
         owner: "root"
         group: "root"
         mode: "u=rw,g=r,o=r"
+
+- name: "Share this host's scanners over the SANE protocol with saned"
+  when: printing_saned_enabled | bool
+  tags:
+    - "requires_systemd"
+  block:
+
+    - name: "Require a saned client list when saned is enabled"
+      # Not pedantry: an empty saned.conf means no client may connect, so
+      # enabling the service without a list yields a listening socket that
+      # refuses everyone and looks like a networking fault.
+      ansible.builtin.assert:
+        that: "printing_saned_allowed | length > 0"
+        fail_msg: >-
+          printing_saned_enabled is true but printing_saned_allowed is empty.
+          A host list is saned's only access control, so an empty one accepts
+          nothing.
+        quiet: true
+
+    - name: "Deploy saned.conf"
+      ansible.builtin.copy:
+        content: |
+          # Managed by Ansible (roles/printing). Client addresses saned
+          # accepts. THIS IS SANED'S ONLY ACCESS CONTROL - it has no
+          # authentication of any kind.
+          {% for saned_client in printing_saned_allowed %}
+          {{ saned_client }}
+          {% endfor %}
+        dest: "/etc/sane.d/saned.conf"
+        owner: "root"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+      notify: "Restart saned socket"
+
+    - name: "Create the saned.socket drop-in directory"
+      ansible.builtin.file:
+        path: "/etc/systemd/system/saned.socket.d"
+        state: "directory"
+        owner: "root"
+        group: "root"
+        mode: "u=rwx,g=rx,o=rx"
+
+    - name: "Bind saned's socket to the wanted address"
+      ansible.builtin.copy:
+        content: |
+          # Managed by Ansible (roles/printing).
+          #
+          # The empty ListenStream= first is REQUIRED: a drop-in appends to a
+          # list-valued setting, so without it the unit would listen on both
+          # the vendor's port 6566 on every address AND the address below.
+          #
+          # FreeBind lets the unit start before the address exists, which
+          # matters on a host whose address arrives with DHCP. cupsd has no
+          # equivalent setting, which is why it is ordered after
+          # network-online.target instead.
+          [Socket]
+          ListenStream=
+          ListenStream={{ printing_saned_listen }}
+          FreeBind=true
+        dest: "/etc/systemd/system/saned.socket.d/bind-address.conf"
+        owner: "root"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+      notify: "Restart saned socket"
+
+    - name: "Enable and start saned.socket"
+      # saned.socket, NOT saned.service - the service stays masked by the
+      # distribution and is started per connection by the socket. The
+      # socket's [Install] is WantedBy=sockets.target, which basic.target
+      # pulls in on every boot, so this needs nothing further to survive a
+      # reboot - checked on the target, not the leaf.
+      ansible.builtin.systemd_service:
+        name: "saned.socket"
+        enabled: true
+        state: "started"
+        daemon_reload: true

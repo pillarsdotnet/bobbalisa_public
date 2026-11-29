@@ -17,6 +17,36 @@
 # resolve to those addresses.
 printing_cups_server_aliases: []
 
+# Addresses cupsd listens on, one "Listen" line each. The default reproduces
+# what "Port 631" did - every address, v4 and v6 - so a host that says nothing
+# behaves as before.
+#
+# Set it to narrow the printer to one identity. On a host holding a borrowed
+# address this is the difference between serving the printer as itself and
+# serving it as the host whose address it is standing in for:
+#
+#   printing_cups_listen: ["10.0.0.9:631", "[::]:631"]
+#
+# "[::]:631" does NOT leak IPv4 back in. net.ipv6.bindv6only is 0 on these
+# hosts, but CUPS sets IPV6_V6ONLY on its own IPv6 listener - verified on
+# acermagic 2026-11-28, where 10.0.0.2:631 stayed refused with both lines in
+# place.
+#
+# BINDING A SINGLE ADDRESS HAS A COST worth knowing: cupsd silently DROPS a
+# listener it cannot bind and still reports the service as active, so a
+# borrowed or DHCP address that is not up yet yields a running cups serving
+# nothing. Where that applies, order cups after network-online.target.
+printing_cups_listen:
+  - "*:631"
+
+# Seconds of idle before cupsd exits, or 0 to keep it resident.
+#
+# ZERO IS THE RIGHT DEFAULT HERE and the CUPS default of 60 is a trap: see the
+# long comment beside this value in tasks/native.yml. cups.socket binds only
+# the Unix socket, so when cupsd exits nothing holds TCP 631 and every remote
+# client gets connection-refused until local activity revives it.
+printing_cups_idle_exit_timeout: 0
+
 # Hosts running saned, for the SANE net backend. Empty means "this host has no
 # networked scanner", and the net backend configuration is left alone.
 #
@@ -25,6 +55,35 @@ printing_cups_server_aliases: []
 # The net backend blocks on TCP connect, so a stale address hangs every SANE
 # client on the machine rather than reporting an error.
 printing_sane_net_hosts: []
+
+# Run saned on this host, sharing its scanners over the SANE network protocol.
+#
+# WHY THIS IS NOT THE WHOLE ANSWER for an eSCL scanner: saned enumerates with
+# local_only, so it will NOT export an eSCL or airscan device at all. A client
+# connects, the handshake succeeds, and "scanimage -L" shows nothing - so no
+# GUI application can discover the scanner through saned. Measured from
+# bobse16 2026-11-29, including with the device declared statically in
+# airscan.conf, which does not help. Clients must name the device explicitly:
+#
+#   scanimage -d 'net:10.0.0.9:escl:http://127.0.0.1:65431'
+#
+# That is why AirSane exists on the host with the scanner. saned is kept as
+# the path for clients that already have it configured.
+printing_saned_enabled: false
+
+# Address saned's socket binds, "port" or "address:port".
+#
+# A systemd socket unit CAN bind one address safely, unlike cupsd: the
+# drop-in below sets FreeBind=true, so the unit starts even when the address
+# has not appeared yet. cupsd has no equivalent and must be ordered after
+# network-online.target instead.
+printing_saned_listen: "6566"
+
+# Client addresses saned accepts, written to saned.conf. A HOST LIST IS
+# SANED'S ONLY ACCESS CONTROL - there is no authentication - so an empty list
+# means nothing may connect, which is the safe default rather than an
+# oversight.
+printing_saned_allowed: []
 
 # ipp-usb presents a USB printer that speaks IPP-over-USB as a local IPP
 # service, and - the part that is easy to miss - as a local eSCL scanner too.
