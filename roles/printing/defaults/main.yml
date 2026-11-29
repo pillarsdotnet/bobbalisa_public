@@ -250,3 +250,30 @@ printing_airscan_discovery: "enable"
 # working, verified with v4l2-ctl after the change. Nobody scans a document
 # with a laptop webcam.
 printing_sane_disabled_backends: []
+
+# Base URL AirSane announces, or empty for upstream's behaviour.
+#
+# NOT COSMETIC, despite being mostly about a missing icon. Read the source
+# before changing it: this option overrides the LISTEN PORT and the request
+# routing prefix as well as the announced host, so a stray path or a
+# different port here silently moves the service.
+#
+# WHAT IT FIXES. Left empty, airsaned builds the announced URLs from the bare
+# system hostname, so the mDNS TXT record carries
+#   representation=http://acermagic:8090/eSCL/ScannerIcon
+#   adminurl=http://acermagic:8090/eSCL
+# An mDNS client can resolve "acermagic.local" and generally cannot resolve
+# bare "acermagic", so those two URLs fail on exactly the clients the
+# announcement exists for - the scanner appears with no icon.
+#
+# "http://%H:%p" is the fix and is upstream's own mechanism, not a trick:
+# "%H" is substituted with avahi_client_get_host_name_fqdn() at runtime and
+# "%p" means "leave the listen port alone". Using the placeholders rather
+# than a literal keeps this correct if the host is renamed and - the reason
+# to prefer %p - avoids stating the port in two variables that could drift.
+#
+# Empty by DEFAULT, so templating this file changes nothing on a host that
+# has not asked, matching the ipp-usb settings above. Note "%H" is a literal
+# here: systemd expands specifiers in unit files, not in the values an
+# EnvironmentFile supplies, so it reaches airsaned unexpanded.
+printing_airsane_announce_base_url: ""

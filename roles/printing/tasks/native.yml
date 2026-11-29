@@ -390,7 +390,7 @@
           RELOAD_DELAY=1
           MDNS_ANNOUNCE={{ printing_airsane_mdns_announce | bool | lower }}
           ANNOUNCE_SECURE=false
-          ANNOUNCE_BASE_URL=
+          ANNOUNCE_BASE_URL={{ printing_airsane_announce_base_url }}
           UNIX_SOCKET=
           WEB_INTERFACE={{ printing_airsane_web_interface | bool | lower }}
           RESET_OPTION={{ printing_airsane_reset_option | bool | lower }}
