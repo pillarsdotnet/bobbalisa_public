@@ -1,0 +1,31 @@
+# Managed by Ansible (roles/nut). Do not edit by hand.
+#
+# Sourced by {{ nut_check_script }} on each run, so a change here takes
+# effect at the next run of the timer without restarting anything. No
+# credentials: upsc reads this UPS without authenticating, because upsd
+# serves it on loopback only.
+
+UPS_NAME="{{ nut_ups_name }}"
+UPS_HOST="{{ nut_listen_address }}"
+UPS_PORT="{{ nut_listen_port }}"
+
+# What the configuration intends, so the check can compare it against what
+# the running driver actually has.
+ALLOW_KILLPOWER="{{ '1' if (nut_allow_killpower | bool) else '0' }}"
+
+# ups.status flags that mean something is wrong with the UPS itself rather
+# than with the monitoring of it. LB is deliberately absent: on battery it
+# means upsmon is already halting this host, and a check that fires during a
+# shutdown it approves of only adds noise to the post-mortem.
+FAIL_ON_FLAGS="{{ nut_check_fail_on_flags | join(' ') }}"
+
+# Fail when battery.charge sits below this on line power with the charger
+# idle. 0 turns it off, which is the default: the threshold below which a
+# rested pack is genuinely faulty depends on the chemistry and on how this
+# UPS reports a trickle charge, and guessing it wrong spends the one channel
+# this whole check exists to protect.
+CHARGE_FLOOR="{{ nut_check_charge_floor }}"
+
+# How hard to try before calling a read a failure.
+TRIES="{{ nut_check_tries }}"
+TRY_DELAY="{{ nut_check_try_delay }}"

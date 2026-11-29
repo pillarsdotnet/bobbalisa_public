@@ -1,0 +1,28 @@
+# Managed by Ansible (roles/nut). Do not edit by hand.
+#
+# WantedBy=timers.target, NOT nut.target, and that is the point. The failure
+# this check was written for was nut.target being disabled, which stopped the
+# whole stack from starting at boot; a check installed into nut.target would
+# have been switched off by the very fault it is meant to report.
+[Unit]
+Description=Network UPS Tools - periodic check that this host is monitoring its UPS
+Documentation=man:upsc(8)
+
+[Timer]
+# Not OnStartupSec: the driver is allowed several minutes to claim the
+# device. nut-driver@.service is Restart=always with no start limit for
+# exactly that reason, and on homelab 2026-11-24 a UPS answered 2 of 6
+# consecutive attempts for its report descriptor. Asking before that has
+# settled would report a fault that was only a slow start.
+OnBootSec={{ nut_check_boot_delay }}
+OnUnitActiveSec={{ nut_check_interval }}
+# Without this systemd is free to batch the run by a minute or more to save
+# wakeups, which makes the interval hard to reason about for no useful gain.
+AccuracySec=1min
+# Deliberately not Persistent=true: there is no value in catching up a check
+# that was missed while the host was off. The question is always "is it
+# working now".
+Unit=nut-check.service
+
+[Install]
+WantedBy=timers.target

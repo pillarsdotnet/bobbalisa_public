@@ -1,0 +1,19 @@
+# Managed by Ansible (roles/nut). Do not edit by hand.
+#
+# Started by nut-check.timer. The failed state of this unit IS the alarm, so
+# there is deliberately no Restart=: a failure has to stay visible in
+# "systemctl --failed" until a later run of the timer passes and clears it.
+#
+# Not wanted by any target. Nothing should pull this in at boot except the
+# timer, and the timer is what decides when it is worth asking.
+[Unit]
+Description=Network UPS Tools - check this host is really monitoring its UPS
+Documentation=man:upsc(8)
+After=nut-server.service nut-monitor.service
+
+[Service]
+Type=oneshot
+ExecStart={{ nut_check_script }}
+# Long enough for the retries in the script ({{ nut_check_tries }} tries
+# {{ nut_check_try_delay }}s apart) plus the upsc calls around them.
+TimeoutStartSec={{ (nut_check_tries | int) * (nut_check_try_delay | int) + 60 }}s

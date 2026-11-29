@@ -411,6 +411,82 @@
               "{{ nut_beeper_state }}". The command was accepted and ignored.
             success_msg: "Beeper is {{ nut_beeper_state }}"
 
+    # The safety net under everything above. Every check in this file runs
+    # once and then the play ends; this installs one that keeps asking, and
+    # reports by failing where somebody looks. See the script's header for
+    # the three measured failures that none of the existing channels caught.
+    - name: "Keep checking that this host is really monitoring its UPS"
+      when: "nut_check_enabled | bool"
+      block:
+        # Before the unit files, which name this path as their ExecStart.
+        - name: "Install the self-check"
+          ansible.builtin.copy:
+            src: "nut-check"
+            dest: "{{ nut_check_script }}"
+            owner: "root"
+            group: "root"
+            mode: "0755"
+
+        # No handler: the script sources this on each run, so a policy change
+        # takes effect at the next run without restarting anything. root:root
+        # 0644 rather than root:nut 0640 like the rest of /etc/nut, because
+        # this one carries no password and nothing unprivileged reads it.
+        - name: "Write the self-check policy"
+          ansible.builtin.template:
+            src: "nut-check.conf.j2"
+            dest: "/etc/nut/check.conf"
+            owner: "root"
+            group: "root"
+            mode: "0644"
+
+        - name: "Install the self-check units"
+          ansible.builtin.template:
+            src: "{{ item }}.j2"
+            dest: "/etc/systemd/system/{{ item }}"
+            owner: "root"
+            group: "root"
+            mode: "0644"
+          loop:
+            - "nut-check.service"
+            - "nut-check.timer"
+          register: "nut_check_units"
+
+        # Restarted rather than started when the files changed, because a
+        # timer reads its schedule only when it starts: a new interval
+        # written into a running timer is a change that reports as applied
+        # and does nothing. The same trap as pollonly in ups.conf.
+        - name: "Enable and start the self-check timer"
+          ansible.builtin.systemd_service:
+            name: "nut-check.timer"
+            daemon_reload: "{{ nut_check_units is changed }}"
+            enabled: true
+            state: "{{ 'restarted' if (nut_check_units is changed) else 'started' }}"
+
+        # Run it here too. The timer's first run is {{ nut_check_boot_delay }}
+        # after a boot and {{ nut_check_interval }} thereafter, so without
+        # this a play that left the host unmonitored would still report
+        # converged and the check would not disagree until later - by which
+        # point nobody is watching this terminal.
+        - name: "Ask the self-check what it finds"
+          ansible.builtin.command:
+            cmd: "{{ nut_check_script }}"
+          register: "nut_check_run"
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: "Confirm this host is monitoring its UPS"
+          ansible.builtin.assert:
+            that: "nut_check_run.rc == 0"
+            fail_msg: >-
+              {{ nut_check_run.stdout_lines
+                 | select('search', 'PROBLEM')
+                 | map('regex_replace', '^nut-check: PROBLEM: ', '')
+                 | list | join(' / ') }}
+            success_msg: >-
+              {{ nut_check_run.stdout_lines | last
+                 | default('self-check passed') }}
+
 # The other half of nut_enabled. Setting it false only ever meant "do not
 # configure a UPS here", which left a host that had once had one still
 # running the whole stack: units enabled, the driver restarting on a timer,
@@ -450,7 +526,7 @@
     - name: "Select the UPS units this host actually has"
       ansible.builtin.set_fact:
         nut_units_present: >-
-          {{ (['nut-monitor.service', 'nut-server.service',
+          {{ (['nut-check.timer', 'nut-monitor.service', 'nut-server.service',
                'nut-driver-enumerator.service', 'nut.target']
               | select('in', nut_unit_files) | list)
              + (['nut-driver@' ~ nut_ups_name ~ '.service']
@@ -460,9 +536,10 @@
           {{ nut_installed_units.stdout
              | regex_findall('^(\S+)', multiline=True) }}
 
-    # Monitor first, then the server, then the driver: upsmon logs a lost
-    # connection if upsd goes out from under it, which is the noise this is
-    # here to stop.
+    # The self-check timer first of all, then the monitor, then the server,
+    # then the driver: upsmon logs a lost connection if upsd goes out from
+    # under it, which is the noise this is here to stop, and the check would
+    # quite correctly report the stack it is watching being torn down.
     - name: "Stop and disable them"
       ansible.builtin.systemd_service:
         enabled: false

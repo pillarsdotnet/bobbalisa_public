@@ -1,0 +1,182 @@
+#!/bin/bash
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+#
+# Say out loud when this host has stopped monitoring its UPS.
+#
+# Everything else in roles/nut converges, verifies once, and then goes quiet.
+# This fills the gap after the play ends, where every daemon can keep
+# reporting "active" while nothing at all is being monitored and no existing
+# channel says so. Three such failures have been measured on these hosts, and
+# not one of them put anything in "systemctl --failed":
+#
+#   The driver stops and upsd keeps serving. Measured on acermagic
+#   2026-11-29: with nut-driver@apc stopped, nut-server and nut-monitor both
+#   stayed "active", "systemctl --failed" listed only an unrelated unit, and
+#   the sole sign was upsc exiting 1 with "Error: Driver not connected" -
+#   which nobody is sitting there running.
+#
+#   The whole stack never starts at boot. Measured on acermagic 2026-11-29:
+#   nut.target was disabled, and because nut-server and nut-monitor install
+#   themselves into nut.target rather than into multi-user.target, "systemctl
+#   is-enabled nut-server" answered "enabled" while nothing pulled it in. The
+#   host came up from a reboot unprotected and said nothing for nine hours.
+#   Hence the is-enabled checks below: is-active alone passes happily on a
+#   host whose next reboot is already broken.
+#
+#   upsmon dies and systemd does not notice. The packaged nut-monitor.service
+#   is Type=notify over a process systemd does not own, and it says so in the
+#   journal: "Supervising process 7932 which is not our child. We'll most
+#   likely not notice when it exits." So is-active is not evidence that the
+#   one daemon with authority to halt this host is alive. pgrep is.
+#
+# The exit status is the whole output contract: 0 when this host is genuinely
+# monitoring its UPS, 1 when it is not. Run from nut-check.timer, a failure
+# leaves nut-check.service in the failed state, and the next run that passes
+# clears it - so "systemctl --failed" reports the present, not the worst
+# moment since boot.
+#
+# Every check runs even after one has failed, so one run reports everything
+# that is wrong rather than only the first thing. That is why there is no
+# "set -e" here.
+
+set -uo pipefail
+
+conf="/etc/nut/check.conf"
+
+UPS_NAME="ups"
+UPS_HOST="127.0.0.1"
+UPS_PORT="3493"
+ALLOW_KILLPOWER="0"
+FAIL_ON_FLAGS="RB OFF OVER ALARM"
+CHARGE_FLOOR="0"
+TRIES="3"
+TRY_DELAY="10"
+
+# shellcheck source=/dev/null
+[ -r "$conf" ] && . "$conf"
+
+target="$UPS_NAME@$UPS_HOST:$UPS_PORT"
+problems=()
+
+note() { printf 'nut-check: %s\n' "$*"; }
+
+problem() {
+  problems+=("$1")
+  printf 'nut-check: PROBLEM: %s\n' "$1"
+}
+
+# upsc writes the value to stdout and its "Init SSL without certificate
+# database" notice to stderr, so reading stdout alone needs no filtering.
+# Measured on acermagic 2026-11-29.
+ups_read() { upsc "$target" "$1" 2>/dev/null; }
+
+# Only called when a read has already failed, to put the reason in the
+# message rather than leaving "could not read" to be interpreted.
+ups_why() { upsc "$target" ups.status 2>&1 >/dev/null | tr '\n' ' '; }
+
+# Is the stack running right now?
+for unit in \
+  "nut-driver@$UPS_NAME.service" \
+  "nut-server.service" \
+  "nut-monitor.service"; do
+  state=$(systemctl is-active "$unit" 2>/dev/null)
+  [ "$state" = "active" ] ||
+    problem "$unit is ${state:-unknown}, not active"
+done
+
+# Will it still be running after the next reboot? A separate question, and
+# the one that caught acermagic out: nut.target carries the whole stack's
+# enablement, and the leaf units report "enabled" whether or not it does.
+for unit in \
+  "nut.target" \
+  "nut-driver@$UPS_NAME.service" \
+  "nut-server.service" \
+  "nut-monitor.service"; do
+  state=$(systemctl is-enabled "$unit" 2>/dev/null)
+  case "$state" in
+    enabled | enabled-runtime | static | indirect | alias) ;;
+    *) problem "$unit is ${state:-unknown}, so it will not come back after a reboot" ;;
+  esac
+done
+
+# Not "systemctl is-active nut-monitor": see the header. This is the daemon
+# that halts the host, and systemd has disclaimed knowing whether it is alive.
+pgrep -x upsmon >/dev/null 2>&1 ||
+  problem "no upsmon process; nothing on this host has authority to halt it"
+
+# The read that proves the driver is talking to the hardware. Retried, so a
+# single unlucky poll does not raise an alarm that the next run would clear:
+# a check that flaps is a check that gets ignored.
+status=""
+for ((try = 1; try <= TRIES; try++)); do
+  status=$(ups_read ups.status)
+  [ -n "$status" ] && break
+  [ "$try" -lt "$TRIES" ] && sleep "$TRY_DELAY"
+done
+
+if [ -z "$status" ]; then
+  problem "upsc could not read ups.status from $target in $TRIES tries: $(ups_why)"
+else
+  note "ups.status: $status"
+
+  # Neither OL nor OB means upsd answered with something that is not a power
+  # state - the driver is up and the data behind it is not real.
+  case " $status " in
+    *" OL "* | *" OB "*) ;;
+    *) problem "ups.status is \"$status\", with neither OL nor OB: the data is being served but is not a power state" ;;
+  esac
+
+  # shellcheck disable=SC2086 # deliberately word-split into flags
+  for flag in $FAIL_ON_FLAGS; do
+    case " $status " in
+      *" $flag "*)
+        detail=""
+        if [ "$flag" = "ALARM" ]; then
+          text=$(ups_read ups.alarm)
+          [ -n "$text" ] && detail=" ($text)"
+        fi
+        problem "the UPS reports $flag$detail"
+        ;;
+    esac
+  done
+
+  # Killpower is read back here as well as in the play, because the driver
+  # takes it from ups.conf only at startup: a driver restarted by systemd
+  # after an unrelated failure comes back with whatever the file says, and
+  # the file is not the thing that matters. If this is wrong, upsdrvctl
+  # shutdown refuses and the UPS keeps draining after the host halts.
+  if [ "$ALLOW_KILLPOWER" = "1" ]; then
+    live=$(ups_read driver.flag.allow_killpower)
+    [ "$live" = "1" ] ||
+      problem "driver.flag.allow_killpower is \"${live:-unreadable}\", not 1: the UPS would keep draining its battery after this host halts"
+  fi
+
+  # A pack that has stopped taking a charge reads low on line power and
+  # reports nothing wrong, because as far as the UPS is concerned nothing is:
+  # it is on mains. CHRG excuses a low reading - a pack still filling is
+  # meant to be low - so this only fires once the charger has given up.
+  if [ "$CHARGE_FLOOR" -gt 0 ] 2>/dev/null; then
+    case " $status " in
+      *" OL "*)
+        case " $status " in
+          *" CHRG "*) ;;
+          *)
+            charge=$(ups_read battery.charge)
+            charge=${charge%%.*}
+            if [[ "$charge" =~ ^[0-9]+$ ]] && [ "$charge" -lt "$CHARGE_FLOOR" ]; then
+              problem "battery.charge is $charge% on line power with the charger idle, under the $CHARGE_FLOOR% floor: the pack is not holding"
+            fi
+            ;;
+        esac
+        ;;
+    esac
+  fi
+fi
+
+if [ "${#problems[@]}" -eq 0 ]; then
+  note "monitoring $target, ups.status \"$status\", units active and enabled"
+  exit 0
+fi
+
+note "${#problems[@]} problem(s) above; this host is not reliably monitoring its UPS"
+exit 1

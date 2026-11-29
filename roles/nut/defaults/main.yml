@@ -161,6 +161,50 @@ nut_comm_notify_flags:
   COMMOK: "SYSLOG+WALL"
   NOCOMM: "SYSLOG+WALL"
 
+# A timer that answers "is this host actually monitoring its UPS?" by
+# failing when the answer is no, which puts it in "systemctl --failed" - a
+# channel someone looks at - instead of in the journal, where the last
+# sixteen-hour outage went unnoticed.
+#
+# Every other check in this role runs once, during a play. This one keeps
+# asking, because all three monitoring failures measured on these hosts
+# happened after the play reported converged and left no trace anywhere a
+# person would see. The script's header names them.
+#
+# On by default, unlike the other opt-in machinery here, because it changes
+# nothing and takes no authority: it reads upsc and sets an exit status.
+nut_check_enabled: true
+
+# How often, and how long after boot to start asking. The boot delay is not
+# politeness either: the driver is allowed minutes to claim a USB UPS that
+# refuses its report descriptor on the first few attempts.
+nut_check_interval: "15min"
+nut_check_boot_delay: "10min"
+
+# Tries, and the gap between them, for the one read that proves the driver is
+# talking to the hardware. A check that flaps on a single unlucky poll is a
+# check that gets ignored, which is worse than not having one.
+nut_check_tries: 3
+nut_check_try_delay: 10
+
+# ups.status flags that mean the UPS itself has something wrong with it, as
+# opposed to the monitoring of it. LB is deliberately not here: on battery it
+# means upsmon is already halting this host as designed.
+nut_check_fail_on_flags:
+  - "RB"
+  - "OFF"
+  - "OVER"
+  - "ALARM"
+
+# Fail when battery.charge sits under this on line power with the charger
+# idle - the shape of a pack that has stopped accepting a charge, which the
+# UPS reports as nothing at all because from where it stands nothing is
+# wrong. Off by default: the figure depends on the chemistry and on how a
+# given UPS reports a trickle charge, and a wrong guess spends the one
+# channel this check exists to protect. Set it per host once that host's
+# charged resting value has been seen.
+nut_check_charge_floor: 0
+
 # How long systemd waits before starting the driver again after it fails. The
 # package ships 15 seconds, which is a long time to be unmonitored when the
 # cause is one unlucky report read that the next attempt would get right.

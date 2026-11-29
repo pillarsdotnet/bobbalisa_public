@@ -24,3 +24,8 @@ nut_power_mode_default_flags:
 nut_notify_command: >-
   {{ nut_notify_cmd if (nut_notify_cmd | length > 0)
      else (nut_power_mode_script if (nut_power_mode_enabled | bool) else '') }}
+
+# Where the self-check lands, alongside the low-power script and for the same
+# reason: shipped by this role, named by a unit file this role writes, so a
+# host pointing it elsewhere would only break the timer that calls it.
+nut_check_script: "/usr/local/sbin/nut-check"
