@@ -63,6 +63,14 @@
     # host at a site that owns the job. See roles/ddns/defaults/main.yml.
     - role: "ddns"
       tags: ["ddns"]
+    # Serves the delegated ACME challenge zones on the hidden authoritative
+    # primary, so a certificate can be issued by DNS-01 without waiting on
+    # Hurricane Electric's publication lag. Off everywhere but that host; see
+    # roles/knot/defaults/main.yml, which explains why this role manages the
+    # zones and deliberately not knot.conf. Tagged so a new zone can be added
+    # without a full setup run.
+    - role: "knot"
+      tags: ["knot", "dns"]
     # The shared compiler-object cache CI pulls from. Off everywhere but the
     # host running the runners; see roles/sccache/defaults/main.yml.
     - role: "sccache"

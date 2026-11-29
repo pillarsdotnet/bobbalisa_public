@@ -1,0 +1,10 @@
+; {{ ansible_managed }}
+;
+; Seed file only. knot owns this zone once loaded: zonefile-sync 0 means it
+; writes dynamic updates straight back here, so ansible creates this file when
+; absent and NEVER rewrites it. Overwriting it would discard the TXT certbot
+; is mid-validation on, and reset the serial knot is incrementing.
+$ORIGIN _acme-challenge.{{ item.host }}.{{ knot_domain }}.
+$TTL {{ knot_acme_ttl }}
+@ {{ knot_acme_ttl }} SOA {{ knot_acme_soa_primary }} {{ knot_acme_soa_hostmaster }} 1 {{ knot_acme_soa_refresh }} {{ knot_acme_soa_retry }} {{ knot_acme_soa_expire }} {{ knot_acme_ttl }}
+@ {{ knot_acme_ttl }} NS  {{ knot_acme_soa_primary }}

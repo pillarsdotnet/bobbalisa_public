@@ -1,0 +1,9 @@
+---
+# knotc reload, not "systemctl reload knot": knotc reports a configuration
+# error as a non-zero exit, where the unit's reload can succeed while knot
+# keeps serving the previous configuration.
+- name: Reload knot
+  ansible.builtin.command:
+    cmd: "knotc reload"
+  changed_when: true
+  listen: "reload knot"

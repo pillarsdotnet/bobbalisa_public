@@ -1,0 +1,86 @@
+---
+# Off everywhere but the hidden primary; see defaults/main.yml for why this
+# role manages the challenge zones and not knot.conf itself.
+- name: "Knot ACME challenge zones"
+  when: knot_enabled | bool
+  block:
+
+    - name: "Require the values a challenge zone cannot be built without"
+      ansible.builtin.assert:
+        that:
+          - knot_domain | length > 0
+          - knot_acme_soa_primary | length > 0
+          - knot_acme_soa_hostmaster | length > 0
+          - knot_acme_zones | length > 0
+        fail_msg: >-
+          knot_enabled is true but knot_domain, knot_acme_soa_primary,
+          knot_acme_soa_hostmaster or knot_acme_zones is unset. These are site
+          wiring, so they live in a host_vars file rather than in this role.
+        quiet: true
+
+    - name: "Reject a TSIG key id reused across zones"
+      # Not style policing. knot authorises an update if ANY acl entry matches
+      # the presenting key, so a reused id silently widens what each host may
+      # rewrite to every zone that lists it - see defaults/main.yml.
+      ansible.builtin.assert:
+        that:
+          - >-
+            knot_acme_zones | map(attribute='tsig_id') | list | unique | length
+            == knot_acme_zones | length
+        fail_msg: >-
+          Two entries in knot_acme_zones share a tsig_id. Generate one key per
+          zone with "keymgr -t <id> hmac-sha256".
+        quiet: true
+
+    - name: "Install knot and its utilities"
+      ansible.builtin.apt:
+        name:
+          - "knot"
+          - "knot-dnsutils"
+        state: "present"
+
+    - name: "Seed a zone file for each challenge zone"
+      # force: false is the whole point. knot owns these files once loaded,
+      # and rewriting one would discard the TXT a certbot run is mid-
+      # validation on and reset the serial knot is incrementing.
+      ansible.builtin.template:
+        src: "acme-challenge-zone.j2"
+        dest: "/var/lib/knot/acme-challenge-{{ item.host }}.zone"
+        owner: "knot"
+        group: "knot"
+        mode: "0660"
+        force: false
+      loop: "{{ knot_acme_zones }}"
+      loop_control:
+        label: "{{ item.host }}"
+      notify: "reload knot"
+
+    - name: "Install the challenge zone configuration"
+      ansible.builtin.template:
+        src: "acme-zones.conf.j2"
+        dest: "/etc/knot/acme-zones.conf"
+        owner: "root"
+        group: "knot"
+        mode: "0640"
+      notify: "reload knot"
+
+    - name: "Include the challenge zone configuration from knot.conf"
+      # At EOF, not at the top: an include is textual, and a zone entry in it
+      # relies on the "default" template declared partway down knot.conf.
+      # Ownership and mode are deliberately not set - knot.conf is hand
+      # maintained and this role has no business restating its permissions.
+      ansible.builtin.lineinfile:
+        path: "/etc/knot/knot.conf"
+        line: "include: /etc/knot/acme-zones.conf"
+        regexp: '^include:\s*/etc/knot/acme-zones\.conf\s*$'
+        insertafter: "EOF"
+        state: "present"
+      notify: "reload knot"
+
+    - name: "Check the configuration before a handler reloads it"
+      # Runs every time, not only on change: it is cheap, and a conf-check
+      # failure here aborts the play BEFORE the reload handler, so knot keeps
+      # serving the configuration it already has.
+      ansible.builtin.command:
+        cmd: "knotc conf-check"
+      changed_when: false

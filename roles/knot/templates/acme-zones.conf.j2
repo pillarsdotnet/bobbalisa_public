@@ -1,0 +1,39 @@
+# {{ ansible_managed }}
+#
+# ACME challenge zones, rendered by roles/knot. Included from knot.conf at the
+# END of that file, deliberately: an include is textual, and a zone entry here
+# relies on the "default" template declared above it.
+#
+# Do not add the pre-existing library/forgejo/books/game zones to this file.
+# They are declared in knot.conf, and knot refuses a duplicate zone domain.
+
+key:
+{% for z in knot_acme_zones %}
+  - id: {{ z.tsig_id }}
+    algorithm: hmac-sha256
+    secret: {{ z.tsig_secret }}
+{% endfor %}
+
+acl:
+{% for z in knot_acme_zones %}
+  # May create and delete TXT at exactly one name, and nothing else. A leaked
+  # key therefore cannot repoint the apex, the MX, or another service.
+  - id: {{ z.tsig_id }}_update
+    key: {{ z.tsig_id }}
+    action: update
+    update-owner: name
+    update-owner-match: equal
+    update-owner-name: [ _acme-challenge.{{ z.host }}.{{ knot_domain }}. ]
+    update-type: [ TXT ]
+{% endfor %}
+
+zone:
+{% for z in knot_acme_zones %}
+  - domain: _acme-challenge.{{ z.host }}.{{ knot_domain }}
+    file: "/var/lib/knot/acme-challenge-{{ z.host }}.zone"
+    acl: [ {{ z.tsig_id }}_update ]
+    journal-content: all
+    zonefile-sync: 0
+    zonefile-load: difference-no-serial
+    serial-policy: increment
+{% endfor %}

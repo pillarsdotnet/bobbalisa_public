@@ -1,0 +1,47 @@
+---
+# Knot DNS on the hidden authoritative primary.
+#
+# SCOPE IS DELIBERATELY NARROW: this role manages the per-service ACME
+# challenge zones and nothing else. It does NOT template /etc/knot/knot.conf.
+#
+# That file is hand-written and carries the reasoning for the whole
+# arrangement - why this host is a hidden primary absent from the zone's NS
+# set, why transfers are authenticated by address AND key, why NOTIFY goes to
+# ns1.he.net rather than slave.dns.he.net. Rendering it from a template would
+# either lose those comments or freeze them into Jinja, and a mistake takes
+# the domain's certificate renewals down. The zones are the part that is
+# mechanical and repeated, so the zones are the part that is automated.
+#
+# The four zones that predate this role - library, forgejo, books, game -
+# remain declared in knot.conf. They are NOT listed here, because knot rejects
+# a duplicate zone domain: declaring one in both places fails conf-check and
+# refuses to load. Migrating them is a separate, deliberate change.
+knot_enabled: false
+
+# ACME challenge zones to serve, each delegated here from Hurricane Electric
+# by an NS record at the challenge name. One entry per certificate.
+#
+#   knot_acme_zones:
+#     - host: "acermagic"          # the service name under the domain
+#       tsig_id: "certbot_acme_x"  # TSIG key id; see tsig_secret
+#       tsig_secret: "..."         # vaulted; generate with
+#                                  #   keymgr -t <id> hmac-sha256
+#
+# ONE KEY PER ZONE, not a shared one. knot authorises an update if ANY acl
+# entry matches the presenting key, and an acl entry binds a key to a name -
+# so a key reused across zones can write the challenge TXT of every zone it is
+# listed against, not just its own. Sharing would let a leaked key from one
+# host interfere with certificate issuance for the others.
+knot_acme_zones: []
+
+# The zone apex these challenge names sit under.
+knot_domain: ""
+
+# SOA values for a generated challenge zone. Short on purpose: these zones
+# exist so Let's Encrypt can read a TXT seconds after certbot writes it.
+knot_acme_ttl: 60
+knot_acme_soa_primary: ""
+knot_acme_soa_hostmaster: ""
+knot_acme_soa_refresh: 900
+knot_acme_soa_retry: 300
+knot_acme_soa_expire: 604800
