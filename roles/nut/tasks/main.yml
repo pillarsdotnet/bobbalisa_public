@@ -223,12 +223,33 @@
       register: "nut_driver_start"
       failed_when: false
 
+    # nut.target is what makes the whole stack survive a reboot, and leaving
+    # it out is not a visible mistake. nut-server.service and
+    # nut-monitor.service both carry "[Install] WantedBy=nut.target" and
+    # nothing else, so enabling them puts their symlinks in
+    # /etc/systemd/system/nut.target.wants/ and "systemctl is-enabled
+    # nut-server" answers "enabled" - truthfully - while nut.target itself is
+    # disabled and nothing ever pulls it in. nut-driver.target, and with it
+    # every nut-driver@ instance, hangs off the same target.
+    #
+    # Measured on acermagic 2026-11-29: this role reported converged on
+    # 2026-11-28 and the host was protected for the 8h54m it stayed up,
+    # because the play had started the daemons by hand. It then rebooted and
+    # came back with the entire stack inactive, every unit "enabled", and
+    # nothing in "systemctl --failed". The UPS was on the USB bus and
+    # enumerated the whole time.
+    #
+    # Listed first in the loop because nut.target Wants both of the others,
+    # so starting it pulls them up and the two items after it are already
+    # satisfied; they stay in the loop to be enabled in their own right. The
+    # starts are what make this take effect now rather than at the next boot.
     - name: "Enable and start the server and the monitor"
       ansible.builtin.systemd_service:
         name: "{{ item }}"
         enabled: true
         state: started
       loop:
+        - "nut.target"
         - "nut-server.service"
         - "nut-monitor.service"
 
