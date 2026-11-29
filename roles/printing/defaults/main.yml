@@ -229,3 +229,24 @@ printing_airscan_devices: {}
 # printing_airscan_devices is non-empty. "disable" is what a host running
 # AirSane wants, so that AirSane cannot discover its own announcement.
 printing_airscan_discovery: "enable"
+
+# SANE backends commented out of dll.conf, so they offer no devices.
+#
+# WHY THIS IS WORTH A VARIABLE: "v4l" wraps a webcam as a scanner, and on a
+# laptop that is the FIRST device SANE enumerates - dll.conf is read before
+# dll.d, where sane-airscan lives. skanlite auto-selects the first device, so
+# it opens the webcam every launch and the real scanner is three clicks away
+# under "Reselect scanner device". skanlite does not record the device chosen
+# there either (checked: skanliterc holds no device key), so the choice has to
+# be made again every single time.
+#
+# Removing the backend removes the confusion everywhere at once - skanlite,
+# skanpage, GIMP, xsane - and is why the launcher overrides that used to force
+# "-d net:10.0.0.9:..." on this estate are gone. With one device, auto-select
+# is right instead of wrong.
+#
+# THE CAMERA IS NOT DISABLED. Only SANE's wrapper for it: /dev/video0 and
+# /dev/video1 stay exactly as they were and every video application keeps
+# working, verified with v4l2-ctl after the change. Nobody scans a document
+# with a laptop webcam.
+printing_sane_disabled_backends: []

@@ -187,6 +187,20 @@
   tags:
     - "requires_systemd"
 
+- name: "Stop unwanted SANE backends offering devices"
+  when: printing_sane_disabled_backends | length > 0
+  ansible.builtin.lineinfile:
+    path: "/etc/sane.d/dll.conf"
+    regexp: "^\\s*#?\\s*{{ sane_backend }}\\s*$"
+    line: "#{{ sane_backend }}"
+    state: "present"
+    owner: "root"
+    group: "root"
+    mode: "u=rw,g=r,o=r"
+  loop: "{{ printing_sane_disabled_backends }}"
+  loop_control:
+    loop_var: "sane_backend"
+
 - name: "Configure the SANE net backend for networked scanners"
   when: printing_sane_net_hosts | length > 0
   block:
