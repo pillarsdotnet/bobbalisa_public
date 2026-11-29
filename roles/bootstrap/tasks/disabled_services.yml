@@ -42,12 +42,47 @@
       when:
         - "bootstrap_disabled_services | difference(bootstrap_disabled_present) | length > 0"
 
-    - name: "Stop and disable them"
+    # Unconditional, and separate from the disable below, because masking
+    # does not stop a unit that is already running.
+    - name: "Stop them"
       ansible.builtin.systemd_service:
-        enabled: false
         name: "{{ item }}"
         state: "stopped"
       loop: "{{ bootstrap_disabled_present }}"
+
+    # A unit that is already masked has no installation config left to
+    # remove: "systemctl disable" answers "Unit ... is masked, ignoring" and
+    # does nothing. The systemd_service module can report that no-op as a
+    # change on every run, and a task that reports a change forever is the
+    # same noise this file exists to stop - it is how a play stops being read
+    # as carefully as "changed" deserves.
+    #
+    # Measured on acermagic 2026-11-29, and only half explained: thermald and
+    # rsyslog were both masked, both inactive, with [Install] sections
+    # differing only in the name of an alias, and "enabled: false" reported
+    # changed for thermald on every run and never for rsyslog. Why the two
+    # differ is still unknown. Not asking a masked unit to be disabled sides-
+    # teps it either way, and is the more accurate thing to do regardless.
+    - name: "Read whether each is masked already"
+      ansible.builtin.command:
+        argv: ["systemctl", "is-enabled", "{{ item }}"]
+      loop: "{{ bootstrap_disabled_present }}"
+      register: "bootstrap_disabled_enablement"
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: "Disable the ones that are not masked yet"
+      ansible.builtin.systemd_service:
+        enabled: false
+        name: "{{ item.item }}"
+      loop: >-
+        {{ bootstrap_disabled_enablement.results
+           | selectattr('stdout', 'defined')
+           | rejectattr('stdout', 'search', '^masked')
+           | list }}
+      loop_control:
+        label: "{{ item.item }}"
 
     - name: "Mask them, so nothing starts them again"
       ansible.builtin.systemd_service:
