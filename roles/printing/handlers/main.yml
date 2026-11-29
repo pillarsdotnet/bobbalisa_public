@@ -22,3 +22,16 @@
     name: "saned.socket"
     state: "restarted"
     daemon_reload: true
+
+# Not a socket unit and not static: airsaned is a long-running service that
+# holds the eSCL port and the mDNS announcement, so a configuration change
+# needs a restart rather than a reload. Its unit has two ExecStartPre sleeps
+# totalling eight seconds, so this is not instant.
+- name: "Restart airsaned"
+  # Guarded because airscan.conf notifies this too, and that file is useful on
+  # a host that has no AirSane - restarting a unit that is not installed there
+  # would fail the run for a change that was correctly applied.
+  when: printing_airsane_enabled | bool
+  ansible.builtin.systemd_service:
+    name: "airsaned"
+    state: "restarted"

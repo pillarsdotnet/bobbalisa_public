@@ -287,3 +287,160 @@
         enabled: true
         state: "started"
         daemon_reload: true
+
+- name: "Declare this host's eSCL scanners to sane-airscan statically"
+  when: printing_airscan_devices | length > 0
+  block:
+
+    - name: "Deploy sane-airscan configuration"
+      # WHY A STATIC DEVICE RATHER THAN DISCOVERY, on a host running AirSane.
+      #
+      # Two problems, both fixed by the same file. First, sane-airscan's own
+      # DNS-SD browse is a race: it found the ipp-usb endpoint on one start of
+      # airsaned and missed it on the next, measured on acermagic 2026-11-29,
+      # so the published scanner list depended on timing. Second, discovery
+      # finds AIRSANE ITSELF - airsaned announces _uscan._tcp, sane-airscan
+      # sees it, and AirSane re-exports its own endpoint. That is the loop
+      # upstream's ignore.conf exists to prevent, and it cannot be excluded by
+      # pattern because an airscan device name carries no port.
+      #
+      # Naming the endpoint and turning discovery off removes both at once:
+      # exactly one device, always the right one, and nothing for AirSane to
+      # find itself through.
+      ansible.builtin.copy:
+        content: |
+          # Managed by Ansible (roles/printing). Do not edit by hand.
+          [devices]
+          {% for airscan_name, airscan_url in printing_airscan_devices.items() %}
+          "{{ airscan_name }}" = {{ airscan_url }}
+          {% endfor %}
+
+          [options]
+          discovery = {{ printing_airscan_discovery }}
+        dest: "/etc/sane.d/airscan.conf"
+        owner: "root"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+      notify: "Restart airsaned"
+
+
+- name: "Publish this host's scanners as eSCL devices with AirSane"
+  when: printing_airsane_enabled | bool
+  tags:
+    - "requires_systemd"
+  block:
+
+    - name: "Require an AirSane access list when AirSane is enabled"
+      # THE OPPOSITE OF THE saned ASSERTION ABOVE, and that is the point.
+      # saned's empty client list accepts nobody; AirSane's empty access.conf
+      # accepts EVERYBODY - upstream: "an empty list will always result in an
+      # Allow". Since the daemon has no authentication at all, an empty list
+      # publishes a scanner, and a web interface that can drive it, to
+      # whatever can route to this host.
+      ansible.builtin.assert:
+        that: "printing_airsane_access | length > 0"
+        fail_msg: >-
+          printing_airsane_enabled is true but printing_airsane_access is
+          empty. AirSane treats an empty access.conf as "allow from
+          anywhere", and it has no authentication of any kind, so an empty
+          list is not a closed door - it is an open one.
+        quiet: true
+
+    - name: "Install AirSane"
+      # From this estate's Debian registry, not the archive - there is no
+      # airsane in Ubuntu. roles/sources adds the registry as an apt source
+      # and runs before this role in setup.yml, so the package resolves.
+      ansible.builtin.apt:
+        name: "airsane"
+        state: "present"
+
+    - name: "Deploy AirSane's options"
+      # A dpkg conffile, so an upgrade of the package leaves this version in
+      # place and drops a .dpkg-dist beside it rather than overwriting - the
+      # same arrangement as ipp-usb.conf above, with the same consequence: a
+      # setting a new release adds will not appear here by itself.
+      #
+      # Every option the shipped unit passes is named here, because the unit
+      # expands all of them unconditionally and an EnvironmentFile that omits
+      # one leaves the shell variable empty - so "--hotplug=" reaches airsaned
+      # as an empty value rather than falling back to a default.
+      ansible.builtin.copy:
+        content: |
+          # Managed by Ansible (roles/printing). Do not edit by hand.
+          # Read by airsaned.service as an EnvironmentFile; every variable the
+          # unit expands must be present, or the option is passed empty.
+          INTERFACE={{ printing_airsane_interface }}
+          LISTEN_PORT={{ printing_airsane_port }}
+          ACCESS_LOG=
+          HOTPLUG=true
+          RELOAD_DELAY=1
+          MDNS_ANNOUNCE={{ printing_airsane_mdns_announce | bool | lower }}
+          ANNOUNCE_SECURE=false
+          ANNOUNCE_BASE_URL=
+          UNIX_SOCKET=
+          WEB_INTERFACE={{ printing_airsane_web_interface | bool | lower }}
+          RESET_OPTION={{ printing_airsane_reset_option | bool | lower }}
+          DISCLOSE_VERSION={{ printing_airsane_disclose_version | bool | lower }}
+          LOCAL_SCANNERS_ONLY=false
+          RANDOM_PATHS=false
+          COMPATIBLE_PATH=true
+          OPTIONS_FILE=/etc/airsane/options.conf
+          ACCESS_FILE=/etc/airsane/access.conf
+          IGNORE_LIST=/etc/airsane/ignore.conf
+        dest: "/etc/default/airsane"
+        owner: "root"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+      notify: "Restart airsaned"
+
+    - name: "Deploy AirSane's access list"
+      ansible.builtin.copy:
+        content: |
+          # Managed by Ansible (roles/printing). Client addresses that may
+          # use this scanner. THIS IS AIRSANE'S ONLY ACCESS CONTROL - it has
+          # no authentication of any kind, and the web interface it serves on
+          # the same port can start a scan.
+          #
+          # Matched top to bottom, first match wins; no match means deny.
+          # AN EMPTY FILE MEANS ALLOW EVERYONE, so this file is never empty -
+          # the role refuses to run with an empty list.
+          {% for airsane_rule in printing_airsane_access %}
+          {{ airsane_rule }}
+          {% endfor %}
+        dest: "/etc/airsane/access.conf"
+        owner: "root"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+      notify: "Restart airsaned"
+
+    - name: "Deploy AirSane's ignore list"
+      ansible.builtin.copy:
+        content: |
+          # Managed by Ansible (roles/printing). Devices NOT published.
+          #
+          # Matched with std::regex_match, so each pattern must match the
+          # WHOLE SANE device name, and a line beginning with a space is
+          # skipped - hence no indentation below.
+          #
+          # See printing_airsane_ignore in this role's defaults for why the
+          # packaged default publishes nothing on a host whose only scanner
+          # arrives through ipp-usb.
+          {% for airsane_pattern in printing_airsane_ignore %}
+          {{ airsane_pattern }}
+          {% endfor %}
+        dest: "/etc/airsane/ignore.conf"
+        owner: "root"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+      notify: "Restart airsaned"
+
+    - name: "Enable and start airsaned"
+      # The package deliberately does not enable it on install - see
+      # override_dh_installsystemd in the airsane repository's debian/rules -
+      # because starting it binds a port and announces a scanner, which should
+      # be this role's decision rather than apt's.
+      ansible.builtin.systemd_service:
+        name: "airsaned"
+        enabled: true
+        state: "started"
+        daemon_reload: true

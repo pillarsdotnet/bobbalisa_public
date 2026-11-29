@@ -121,3 +121,111 @@ printing_ipp_usb_ipv6: "enable"
 # that already had it.
 printing_ipp_usb_log_level: "debug"
 printing_ipp_usb_device_log: "all"
+
+# Run AirSane on this host, publishing its scanners as eSCL (AirScan) devices.
+#
+# WHY THIS EXISTS ALONGSIDE saned. saned cannot be discovered through - see
+# printing_saned_enabled above - so no GUI application finds a scanner that
+# way, and Windows has no SANE client at all. AirSane speaks the protocol
+# Windows, macOS, iOS and Android already know, so the scanner appears as an
+# ordinary network scanner with nothing installed on the client.
+#
+# The package comes from this estate's own Debian registry, built by
+# .forgejo/workflows/registry.yml in the airsane repository. roles/sources
+# configures that registry as an apt source, and this role runs after it.
+printing_airsane_enabled: false
+
+# The port airsaned serves eSCL and its web interface on. 8090 is upstream's.
+printing_airsane_port: 8090
+
+# The interface airsaned binds, by NAME. "*" is every interface.
+#
+# THERE IS NO LISTEN-ADDRESS OPTION. Checked against the source: the server
+# registers "listen-port", "interface" and "unix-socket" and nothing else, and
+# debian/rules fails the build if "--listen-address" ever appears. So on a host
+# whose interface carries two addresses - acermagic, holding its own 10.0.0.9
+# and homelab's borrowed 10.0.0.2 - the service answers on BOTH and cannot be
+# narrowed to one. printing_airsane_access below is the only control.
+#
+# The flip side is that there is no bind race to lose: binding every address
+# means the unit needs no ordering against network-online.target, unlike cupsd.
+printing_airsane_interface: "*"
+
+# access.conf, which is AirSane's ONLY access control. There is no
+# authentication of any kind - no password, no token - and the web interface
+# can start scans and read the scanner's name.
+#
+# AN EMPTY LIST HERE WOULD ALLOW THE WHOLE INTERNET, which is the exact
+# opposite of saned: saned's empty client list accepts nobody, while AirSane
+# documents "an empty list will always result in an Allow". The role asserts
+# this is non-empty for that reason, and the default is upstream's own rule.
+#
+# "local" means an address local to the named interface - that is, a client on
+# a directly connected subnet, which on these hosts is 10.0.0.0/24. Entries
+# are matched top to bottom, first match wins, and no match means deny.
+printing_airsane_access:
+  - "allow local on *"
+
+# ignore.conf: regular expressions matched - with std::regex_match, so the
+# WHOLE device name must match - against each SANE device name. A match is not
+# published.
+#
+# THE PACKAGED DEFAULT PUBLISHES NOTHING ON A HOST WHOSE ONLY SCANNER IS AN
+# eSCL DEVICE, and this is the single most confusing thing about AirSane.
+# Upstream ignores "escl:.*" and "airscan:.*" to stop AirSane re-exporting
+# scanners it discovered over the network - including itself, which is a real
+# loop. But a USB scanner presented by ipp-usb IS an eSCL device: on acermagic
+# "scanimage -L" shows only
+#
+#   escl:http://localhost:65431
+#   airscan:e0:EPSON ET-2980 Series (USB)
+#
+# both of which are the one ET-2980 on the USB port. Leave this at the default
+# there and airsaned starts, announces nothing, and serves an empty scanner
+# list - with no error anywhere.
+#
+# The default is kept as upstream's anyway, because it is the safe one for a
+# host with a real network scanner on the LAN. A host that needs the ipp-usb
+# device published must narrow it; see host_vars/acermagic.yml for the pattern
+# that excludes AirSane's own endpoint by port instead of excluding all eSCL.
+printing_airsane_ignore:
+  - "escl:.*"
+  - "airscan:.*"
+
+# Announce over mDNS, which is how a client finds the scanner without being
+# told an address. Required for Windows, macOS and iOS to see it at all.
+printing_airsane_mdns_announce: true
+
+# Serve the web interface on the port above: a device list and a page that
+# runs a test scan. Useful for proving the service works from another host
+# before involving a client's own scanning application.
+printing_airsane_web_interface: true
+
+# Let a client reset the scan server through the web interface.
+#
+# FALSE, and upstream's own default file says true while its README documents
+# false. Since there is no authentication, "a client" means every address
+# access.conf permits, so true hands a reset button to the whole LAN.
+printing_airsane_reset_option: false
+
+# Report the AirSane version in the web interface and in eSCL responses.
+# Harmless on a private network and useful when checking what is installed
+# from another host; turn it off on anything exposed.
+printing_airsane_disclose_version: true
+
+# Devices declared statically to sane-airscan, as a mapping of the name a SANE
+# client will show to the device URL. Empty means the file is left alone and
+# sane-airscan discovers devices by itself, which is its default and is right
+# for an ordinary client.
+#
+# Set it on a host running AirSane; see the task in tasks/native.yml for the
+# two failures it avoids there.
+#
+#   printing_airscan_devices:
+#     "EPSON ET-2980 Series (USB)": "http://localhost:65431/eSCL, eSCL"
+printing_airscan_devices: {}
+
+# Whether sane-airscan runs its own DNS-SD and WS-Discovery. Only written when
+# printing_airscan_devices is non-empty. "disable" is what a host running
+# AirSane wants, so that AirSane cannot discover its own announcement.
+printing_airscan_discovery: "enable"
