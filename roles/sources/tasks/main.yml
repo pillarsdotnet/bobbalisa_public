@@ -475,3 +475,43 @@
       when: >-
         ('evdi/' ~ sources_displaylink.evdi.version ~ ',')
         in sources_displaylink_dkms_after.stdout
+# gpu-screen-recorder captures through KMS, and the privileged half of that is
+# gsr-kms-server: it opens /dev/dri/cardN, calls drmModeGetFB2, and hands the
+# framebuffer handles to the unprivileged recorder over a unix socket.
+# drmModeGetFB2 requires CAP_SYS_ADMIN and no file permission substitutes for
+# it - logind's ACL already grants the seat owner rw- on the card (measured:
+# "user:pillarsdotnet:rw-" on /dev/dri/card1) and the ioctl still fails.
+# Without the capability the archive's build falls back to pkexec, so every
+# "gpu-screen-recorder -w screen" raises a polkit password prompt for
+# org.freedesktop.policykit.exec before it will record.
+#
+# cap_sys_admin+ep on this 22KB helper is upstream's own documented
+# arrangement, and narrower than the setuid root some distributions use -
+# though only on paper, since CAP_SYS_ADMIN is the kernel's catch-all and close
+# to root in practice. The helper exists precisely so the privileged surface is
+# one small program rather than the whole recorder, and the alternative on an
+# interactive workstation is a password prompt per recording. The archive ships
+# it unprivileged, which is the right default for a package that cannot know
+# whether a host has a screen; this estate does know.
+#
+# DPKG RESETS THIS ON EVERY UPGRADE of gpu-screen-recorder-cli: file
+# capabilities live in a security.capability xattr, and the newly unpacked
+# binary does not carry one. So this is not a one-time fix - it is reasserted
+# on each run, and between an upgrade and the next run the prompt returns.
+# That recurrence is the reason it belongs in ansible rather than in a note.
+#
+# Gated on bootstrap_gui as well as on the binary existing: a headless host
+# has no KMS framebuffer to capture, so granting the capability there would be
+# privilege with no purpose.
+- name: "Check whether gsr-kms-server is installed"
+  ansible.builtin.stat:
+    path: "/usr/bin/gsr-kms-server"
+  register: "sources_gsr_kms_server"
+- name: "Let gsr-kms-server read KMS framebuffers without a polkit prompt"
+  community.general.capabilities:
+    capability: "cap_sys_admin+ep"
+    path: "/usr/bin/gsr-kms-server"
+    state: "present"
+  when: >-
+    bootstrap_gui | bool
+    and sources_gsr_kms_server.stat.exists
