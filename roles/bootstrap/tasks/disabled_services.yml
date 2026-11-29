@@ -54,3 +54,38 @@
         masked: true
         name: "{{ item }}"
       loop: "{{ bootstrap_disabled_present }}"
+
+    # Neither stopping a unit nor masking it clears a failure it is already
+    # carrying. Measured on acermagic 2026-11-29: thermald was stopped,
+    # disabled, masked and daemon-reloaded, and "systemctl --failed" went on
+    # listing it as "masked failed failed" - only a reboot or an explicit
+    # reset-failed clears that.
+    #
+    # Which matters more than it looks. A unit this host has deliberately
+    # stopped running, sitting in "systemctl --failed" indefinitely, spends
+    # the one channel a person actually reads: the way to live with a
+    # permanent entry there is to stop looking, and then the next real
+    # failure goes unseen too. roles/nut reports through that same channel on
+    # purpose, so keeping it empty is part of the design and not housekeeping.
+    - name: "Find out which of them are still carrying a failure"
+      ansible.builtin.command:
+        argv: ["systemctl", "is-failed", "{{ item }}"]
+      loop: "{{ bootstrap_disabled_present }}"
+      register: "bootstrap_disabled_failed"
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # Only the ones that are actually failed, so this reports a change when it
+    # made one and stays quiet otherwise.
+    - name: "Clear it, so a held unit does not sit in systemctl --failed forever"
+      ansible.builtin.command:
+        argv: ["systemctl", "reset-failed", "{{ item.item }}"]
+      loop: >-
+        {{ bootstrap_disabled_failed.results
+           | selectattr('stdout', 'defined')
+           | selectattr('stdout', 'search', '^failed')
+           | list }}
+      loop_control:
+        label: "{{ item.item }}"
+      changed_when: true
