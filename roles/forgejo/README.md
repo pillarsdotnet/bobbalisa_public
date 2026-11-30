@@ -230,9 +230,9 @@ Each produces a forge that starts, serves, authenticates — and is broken.
   packs. The restore now runs `forgejo admin regenerate keys` from the
   restored rows. Without it every clone and push is refused, which looks like
   a networking fault and is not one.
-- **A wildcard `listen 443` takes the whole host down.** `tailscaled` on
-  `racknerd` holds the `tailnet` address's port 443, and an `nginx` listener that
-  cannot bind does not merely drop its own virtual host — the reload aborts and
+- **A wildcard `listen 443` takes the whole host down.** On `racknerd` several
+  virtual hosts bind port 443 by address, and a wildcard listener that conflicts
+  with them does not merely drop its own virtual host — the reload aborts and
   `library.bobbalisa.org` and `bobvincent.com` go with it. Hence
   `forgejo_nginx_listen_addresses`, set to the two explicit addresses. The
   existing virtual host for `library` carries the same warning in a comment.

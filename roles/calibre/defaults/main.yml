@@ -62,10 +62,10 @@ calibre_nginx_enabled: true
 calibre_domain: ""
 calibre_tls_cert: ""
 calibre_tls_key: ""
-# See the identical note in roles/forgejo/defaults/main.yml: on a host that
-# shares port 443 with tailscaled, a wildcard "listen 443" cannot bind and
-# nginx does not merely drop this vhost - the reload aborts and takes every
-# other site on the machine with it.
+# See the identical note in roles/forgejo/defaults/main.yml: on a host where
+# other vhosts already bind port 443 by address, a wildcard "listen 443"
+# conflicts with them and nginx does not merely drop this vhost - the reload
+# aborts and takes every other site on the machine with it.
 calibre_nginx_listen_addresses: []
 # Bounds an upload through the web interface, if one is ever enabled. The
 # largest book in homelab's library is a few tens of MB.

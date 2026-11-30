@@ -58,8 +58,8 @@ foundry_domain: ""
 foundry_tls_cert: ""
 foundry_tls_key: ""
 # See the identical note in roles/forgejo/defaults/main.yml: a wildcard
-# "listen 443" on a host sharing the port with tailscaled aborts the entire
-# nginx reload rather than just failing itself.
+# "listen 443" on a host whose other vhosts bind that port by address aborts
+# the entire nginx reload rather than just failing itself.
 foundry_nginx_listen_addresses: []
 # World and asset uploads through the browser are large.
 foundry_client_max_body_size: "1024m"

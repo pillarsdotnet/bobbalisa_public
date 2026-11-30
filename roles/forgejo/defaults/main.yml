@@ -110,12 +110,16 @@ forgejo_nginx_enabled: true
 # Addresses to bind for TLS, as a list. Empty means a wildcard "listen 443",
 # which is right on a host where nginx is the only thing wanting the port.
 #
-# It is NOT right on a host sharing port 443 with tailscaled, and the failure
-# is disproportionate: tailscaled holds <tailscale-ip>:443 for the ts.net
-# name, a wildcard listen then cannot bind it, and nginx does not merely drop
-# this virtual host - the reload aborts and every other site on the machine
-# goes with it. racknerd is that host, and its existing library vhost already
-# carries the same warning in a comment.
+# It is NOT right on a host where other virtual hosts already bind port 443
+# BY ADDRESS, and the failure is disproportionate: a wildcard listen creates a
+# second, conflicting listen group for the same port, and nginx does not
+# merely drop this virtual host - the reload aborts and every other site on
+# the machine goes with it. nginx -t cannot catch it, because -t never binds.
+#
+# racknerd is that host: bobvincent.com, mr-status and the library vhost all
+# bind 443 by address. (The original reason was tailscaled holding the tailnet
+# address's port 443; Tailscale is no longer used here, and the explicit bind
+# stands on the shared listen group alone.)
 #
 # Port 80 stays a wildcard deliberately, and that is not an oversight: an
 # address-specific "listen 96.44.137.73:80" would make this virtual host the
