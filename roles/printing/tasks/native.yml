@@ -50,8 +50,22 @@
       ServerAlias {{ cups_alias }}
       {% endfor %}
 
-      Browsing No
-      BrowseLocalProtocols dnssd
+      # Advertising this host's shared queues on the LAN over DNS-SD. OFF by
+      # default, because most hosts here are clients with nothing to offer.
+      #
+      # Shared is not the same as discoverable: with Browsing No a queue
+      # marked "Shared Yes" is still reachable, but only by its full URL
+      # (ipp://<host>:631/printers/<queue>), and no client will ever find it
+      # by itself. That cost an afternoon on bobse16 before the cause turned
+      # out to be at the far end.
+      #
+      # BrowseLocalProtocols is emitted only when browsing is on, because it
+      # has no effect otherwise - the two lines used to sit here together,
+      # Browsing No above dnssd below, which read like a setting and was inert.
+      Browsing {{ 'Yes' if printing_cups_browsing | bool else 'No' }}
+      {% if printing_cups_browsing | bool %}
+      BrowseLocalProtocols {{ printing_cups_browse_local_protocols }}
+      {% endif %}
 
       DefaultAuthType None
 

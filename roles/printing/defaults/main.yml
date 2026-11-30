@@ -339,3 +339,19 @@ printing_cups_queues: {}
 # evidence, and roles/printing/files/cups-backend-borderless for the device
 # URI it expects.
 printing_cups_borderless_backend: false
+
+# Advertise this host's shared queues on the LAN over DNS-SD, so clients can
+# discover them instead of being told a URL.
+#
+# OFF by default: most hosts here are printing clients with nothing to share,
+# and a host that advertises nothing is one less thing on the network. Turn it
+# on for the host that actually has the printer.
+#
+# NOTE WHAT THIS IS NOT. It does not share anything - "Shared Yes" on the
+# queue does that, and a shared queue works by URL with browsing off. This
+# only decides whether anyone can find it without being told.
+printing_cups_browsing: false
+
+# Which protocols to advertise over. Only consulted when
+# printing_cups_browsing is true, and CUPS supports only dnssd here.
+printing_cups_browse_local_protocols: "dnssd"

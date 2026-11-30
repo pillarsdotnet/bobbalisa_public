@@ -61,7 +61,16 @@
       snapshot() {
           lpstat -p "$q" >/dev/null 2>&1 || { echo "ABSENT"; return; }
           grep -E '^\*Default' "$ppd" 2>/dev/null | sort
-          lpoptions -p "$q" 2>/dev/null | tr ' ' '\n' | sort
+          # Volatile attributes are excluded or the snapshot never matches:
+          # ink levels and the two change-time stamps move on their own, and
+          # printer-state-change-time moves whenever anything touches the
+          # queue - including this task.
+          lpoptions -p "$q" 2>/dev/null | tr ' ' '\n' \
+            | grep -vE '^(marker-|printer-state|printer-up-time|printer-config-change-time|queued-job-count)' \
+            | sort
+          # printer-info and printer-location are not in lpoptions output, so
+          # drift in either would otherwise be converged invisibly.
+          lpstat -l -p "$q" 2>/dev/null | grep -E 'Description|Location'
       }
 
       before=$(snapshot)
@@ -83,14 +92,33 @@
 
       lpadmin -p "$q" \
         -v {{ cups_queue.value.device_uri | quote }} \
+        -D {{ cups_queue.value.description | default(cups_queue.key) | quote }} \
+        -L {{ cups_queue.value.location | default('') | quote }} \
         {% for opt_key, opt_value in (cups_queue.value.options | default({})).items() %}
         -o {{ (opt_key ~ '=' ~ opt_value) | quote }} \
         {% endfor %}
-        -o {{ ('printer-is-shared=' ~ (cups_queue.value.shared | default(true) | bool | lower)) | quote }} || exit 1
+        {% if cups_queue.value.shared is defined %}
+        {# ONLY WHEN ASKED. CUPS refuses this flag outright on a queue it
+           considers remote - one created from DNS-SD discovery rather than by
+           hand - with "lpadmin: Cannot change printer-is-shared for remote
+           queues", and because lpadmin takes all its options in one call that
+           failure takes the whole convergence with it. Hit on bobse16
+           2026-11-30, where the queue was already unshared anyway. Omit the
+           key unless sharing genuinely has to be managed. #}
+        -o {{ ('printer-is-shared=' ~ (cups_queue.value.shared | bool | lower)) | quote }} \
+        {% endif %}
+        || exit 1
 
       {% if cups_queue.value.enabled | default(true) | bool %}
-      cupsenable "$q" >/dev/null 2>&1 || true
-      cupsaccept "$q" >/dev/null 2>&1 || true
+      # CONDITIONAL, because running either one unconditionally bumps
+      # printer-state-change-time, which made this task report a change on
+      # every single run - the task mutating the very thing it compares.
+      if lpstat -p "$q" 2>/dev/null | grep -q 'disabled'; then
+          cupsenable "$q" >/dev/null 2>&1 || true
+      fi
+      if lpstat -a "$q" 2>/dev/null | grep -q 'not accepting'; then
+          cupsaccept "$q" >/dev/null 2>&1 || true
+      fi
       {% endif %}
 
       after=$(snapshot)
