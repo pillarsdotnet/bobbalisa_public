@@ -12,6 +12,27 @@
 # still "auto", so the DHCP lease is kept and these are added to it. That
 # matters on a wireless host: an address added with `ip addr add` is lost on
 # the next reassociation, and comes back only if someone notices.
+# THIS TASK ONLY ADDS. Emptying bootstrap_extra_addresses makes the block
+# below SKIP - it does not take the address away, and the host keeps answering
+# on it across reboots because the address lives in the NetworkManager profile.
+# Retiring a borrowed address is three explicit steps, and the second one is
+# the one that surprises:
+#
+#   nmcli connection modify <con> -ipv4.addresses <addr>   # the SAVED profile
+#   nmcli device reapply <dev>                             # the APPLIED config
+#   systemctl restart smbd nmbd wsdd                       # per-address binds
+#
+# "connection modify" edits the saved profile only; NetworkManager keeps a
+# separate applied configuration on the device, so the address stays live - and
+# comes back on anything that re-reads the applied config - until a reapply.
+# "device reapply" pushes the saved profile without reassociating, which
+# matters on wireless, where "connection up" would drop every SMB session.
+# Measured on acermagic 2026-11-29: after modify plus "ip addr del" the address
+# returned within seconds; after reapply it stayed gone.
+#
+# smbd, nmbd and wsdd bind each address individually at startup and never
+# notice one disappearing, so without the restart they hold dead sockets and
+# wsdd keeps advertising the departed address to Windows clients.
 - name: "Add addresses this host borrows from elsewhere"
   when: "bootstrap_extra_addresses | length > 0"
   block:
