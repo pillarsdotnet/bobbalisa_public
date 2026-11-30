@@ -12,3 +12,7 @@
 - name: "Configure scanning from the shared scanner"
   ansible.builtin.import_tasks: "scanning.yml"
   when: windows_scanner_escl_url | length > 0
+
+- name: "Configure lid and sleep behaviour"
+  ansible.builtin.import_tasks: "power.yml"
+  when: windows_manage_power | bool

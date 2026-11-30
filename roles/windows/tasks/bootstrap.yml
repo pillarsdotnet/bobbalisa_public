@@ -129,14 +129,41 @@
       # win_copy leaves the file inheriting ProgramData's ACL, which includes
       # Authenticated Users, so the ACL has to be replaced rather than added
       # to - hence /inheritance:r before the two grants.
-      ansible.windows.win_command:
-        argv:
-          - "icacls.exe"
-          - 'C:\ProgramData\ssh\administrators_authorized_keys'
-          - "/inheritance:r"
-          - "/grant"
-          - "SYSTEM:(F)"
-          - "/grant"
-          - "BUILTIN\\Administrators:(F)"
+      #
+      # The ACL is COMPARED FIRST rather than simply applied. icacls prints
+      # "Successfully processed 1 files" whether or not it altered anything,
+      # so a changed_when on its output reports a change on every single run -
+      # which is how this task behaved until 2026-11-30, and a task that is
+      # always yellow is a task nobody reads.
+      ansible.windows.win_powershell:
+        script: |
+          $ErrorActionPreference = 'Stop'
+          $Ansible.Changed = $false
+          $f = 'C:\ProgramData\ssh\administrators_authorized_keys'
+          $want = @('NT AUTHORITY\SYSTEM', 'BUILTIN\Administrators')
+          # Fully qualified. [Security.AccessControl] alone does not resolve -
+          # PowerShell's type shorthand drops "System." only for a few
+          # namespaces, and this is not one of them.
+          $fullRight = [System.Security.AccessControl.FileSystemRights]::FullControl
+
+          $acl = Get-Acl -LiteralPath $f
+          $have = @($acl.Access | ForEach-Object { $_.IdentityReference.Value })
+          $full = @($acl.Access |
+              Where-Object { ($_.FileSystemRights -band $fullRight) -eq $fullRight } |
+              ForEach-Object { $_.IdentityReference.Value })
+
+          $ok = $acl.AreAccessRulesProtected `
+                -and -not (Compare-Object $want ($have | Sort-Object -Unique)) `
+                -and -not (Compare-Object $want ($full | Sort-Object -Unique))
+
+          if (-not $ok) {
+              & icacls $f /inheritance:r /grant 'SYSTEM:(F)' /grant 'BUILTIN\Administrators:(F)' | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "icacls failed: $LASTEXITCODE" }
+              $Ansible.Changed = $true
+          }
+
+          $acl2 = Get-Acl -LiteralPath $f
+          "inheritance disabled: {0}; granted: {1}" -f `
+              $acl2.AreAccessRulesProtected,
+              (($acl2.Access | ForEach-Object { $_.IdentityReference.Value }) -join ', ')
       register: "windows_keyfile_acl"
-      changed_when: "'Successfully processed 1 files' in windows_keyfile_acl.stdout"

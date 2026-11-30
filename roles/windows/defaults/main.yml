@@ -147,3 +147,28 @@ windows_scanner_install_naps2: true
 # The STORE package family name, as Get-AppxPackage reports it. NOT the winget
 # id "NAPS2.NAPS2", which is the classic Win32 build and a different package.
 windows_scanner_naps2_package: "NAPS2Software.NAPS2-NotAnotherPDFScanner"
+
+# -------------------------------------------------------------------- power --
+# Manage lid and sleep behaviour at all. Off by default: it is the kind of
+# setting whose owner is the person using the machine, not this role.
+windows_manage_power: false
+
+# What closing the lid does, per power source.
+#   0 = do nothing   1 = sleep   2 = hibernate   3 = shut down
+#
+# PLUGGED IN DEFAULTS TO 0, because a managed laptop has to stay reachable and
+# this host uses modern standby, where asleep means associated to wifi,
+# holding its lease, and answering nothing - a run against it fails as
+# UNREACHABLE while the router still shows a healthy station. Closing the lid
+# blanks the internal panel regardless; that is the display responding to the
+# lid switch, not a power policy.
+#
+# ON BATTERY DEFAULTS TO 1. Not keeping a laptop awake on its own battery
+# because of a management convenience.
+windows_lid_close_action_ac: 0
+windows_lid_close_action_dc: 1
+
+# Unhide the setting in Power Options, so the next person to look sees "When I
+# close the lid" there rather than wondering why the machine ignores the lid.
+# It is hidden by default on this hardware.
+windows_lid_setting_unhide: true

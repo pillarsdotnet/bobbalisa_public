@@ -1,0 +1,88 @@
+---
+# Lid and sleep behaviour.
+#
+# WHY THIS IS MANAGED AT ALL: a laptop that sleeps is a laptop that cannot be
+# managed. This host uses S0 Low Power Idle ("modern standby") - checked with
+# "powercfg /a", which reports S1, S2 and S3 as unsupported by the firmware -
+# and in that state it stays associated to wifi and keeps its DHCP lease while
+# answering nothing. A run against it fails as UNREACHABLE with the host
+# looking perfectly healthy from the router's point of view, which is how an
+# earlier run of this very playbook died halfway.
+#
+# Idle sleep on AC was ALREADY "never" here (STANDBYIDLE AC index 0), so the
+# lid is what remained.
+
+- name: "Set what closing the lid does"
+  # LIDACTION, per power source. 0 = do nothing, 1 = sleep, 2 = hibernate,
+  # 3 = shut down.
+  #
+  # "Do nothing" still blanks the internal panel - that is the display
+  # hardware responding to the lid switch, not a power policy - so the
+  # practical result of 0 on AC is screen off, machine awake and reachable.
+  #
+  # setacvalueindex/setdcvalueindex are used rather than win_regedit because
+  # the scheme has to be re-activated for a change to take effect, and
+  # "powercfg /setactive" is the only supported way to do that. The setting is
+  # also HIDDEN on this machine: "powercfg /query" prints nothing for it,
+  # which is why the task reads it back through /q after unhiding rather than
+  # trusting the write.
+  ansible.windows.win_powershell:
+    parameters:
+      AcAction: "{{ windows_lid_close_action_ac }}"
+      DcAction: "{{ windows_lid_close_action_dc }}"
+      Unhide: "{{ windows_lid_setting_unhide | bool }}"
+    script: |
+      param($AcAction, $DcAction, $Unhide)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      $sub = '4f971e89-eebd-4455-a8de-9e59040e7347'   # SUB_BUTTONS
+      $set = '5ca83367-6e45-459f-a27b-476b1d01c936'   # LIDACTION
+
+      # Read the current pair out of the registry, which is authoritative and
+      # readable whether or not the setting is hidden from the control panel.
+      function Get-LidIndex {
+          $base = "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes"
+          $guid = ((powercfg /getactivescheme) -split ' ')[3]
+          $k = Join-Path $base "$guid\$sub\$set"
+          if (Test-Path $k) {
+              $p = Get-ItemProperty $k
+              [pscustomobject]@{ Ac = $p.ACSettingIndex; Dc = $p.DCSettingIndex }
+          } else {
+              [pscustomobject]@{ Ac = $null; Dc = $null }
+          }
+      }
+
+      $before = Get-LidIndex
+
+      if ($Unhide) {
+          # Makes it appear under Power Options as "When I close the lid".
+          & powercfg /attributes $sub $set -ATTRIB_HIDE | Out-Null
+      }
+
+      if ($before.Ac -ne [int]$AcAction) {
+          & powercfg /setacvalueindex SCHEME_CURRENT $sub $set $AcAction
+          if ($LASTEXITCODE -ne 0) { throw "setacvalueindex failed: $LASTEXITCODE" }
+          $Ansible.Changed = $true
+      }
+      if ($before.Dc -ne [int]$DcAction) {
+          & powercfg /setdcvalueindex SCHEME_CURRENT $sub $set $DcAction
+          if ($LASTEXITCODE -ne 0) { throw "setdcvalueindex failed: $LASTEXITCODE" }
+          $Ansible.Changed = $true
+      }
+
+      if ($Ansible.Changed) {
+          # REQUIRED. Without it the indices are stored and the running scheme
+          # keeps the old behaviour until something else activates a scheme.
+          & powercfg /setactive SCHEME_CURRENT
+          if ($LASTEXITCODE -ne 0) { throw "setactive failed: $LASTEXITCODE" }
+      }
+
+      $after = Get-LidIndex
+      $names = @{ 0 = 'do nothing'; 1 = 'sleep'; 2 = 'hibernate'; 3 = 'shut down' }
+      "lid closed on AC: {0} ({1}); on battery: {2} ({3})" -f `
+          $after.Ac, $names[[int]$after.Ac], $after.Dc, $names[[int]$after.Dc]
+  register: "windows_lid_state"
+
+- name: "Report the lid behaviour"
+  ansible.builtin.debug:
+    msg: "{{ windows_lid_state.output | default([]) }}"
