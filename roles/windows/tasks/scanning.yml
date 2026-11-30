@@ -26,31 +26,70 @@
 # application. The endpoint is recorded below instead, and the profile is made
 # once in the GUI.
 
-- name: "Install NAPS2"
-  when: windows_scanner_install_naps2 | bool
-  # winget rather than a downloaded installer: it resolves the current
-  # version, verifies its hashes and is already present on this edition.
+- name: "Check which NAPS2 is installed"
+  # REPORTS, AND DOES NOT INSTALL BY DEFAULT. Three separate things were
+  # wrong with installing it from here, all measured on lisa-worktop
+  # 2026-11-30:
   #
-  # --accept-*-agreements are not optional in a non-interactive session;
-  # without them winget waits for a keypress nobody will give it and the task
-  # hangs until it times out.
+  # 1. winget is not on PATH for the ansible account and cannot be put there
+  #    usefully. It is a per-user App Installer alias under
+  #    %LOCALAPPDATA%\Microsoft\WindowsApps, and a service account that has
+  #    never signed in interactively has no such alias. The old task would
+  #    have failed with "winget is not recognized" on every run.
+  #
+  # 2. The NAPS2 that is installed here is the Store build,
+  #    NAPS2Software.NAPS2-NotAnotherPDFScanner. The winget id this role used
+  #    to name, NAPS2.NAPS2, is the classic Win32 installer - a different
+  #    package. Installing it would have put a second NAPS2 on the machine
+  #    beside the working one.
+  #
+  # 3. An MSIX package is installed per user. Installing it as ansible would
+  #    give the account that never scans a copy, and the account that does
+  #    scan nothing at all.
+  #
+  # So this reports what is there and leaves installing to whoever is signed
+  # in, which for a Store app is a single click. windows_scanner_install_naps2
+  # turns the check into a hard assertion for a host being built from nothing.
   ansible.windows.win_powershell:
     parameters:
-      Package: "{{ windows_scanner_naps2_package }}"
+      StorePackage: "{{ windows_scanner_naps2_package }}"
     script: |
-      param($Package)
+      param($StorePackage)
       $ProgressPreference = 'SilentlyContinue'
       $Ansible.Changed = $false
-      $listed = (winget list --id $Package --exact --accept-source-agreements 2>&1 | Out-String)
-      if ($listed -notmatch [regex]::Escape($Package)) {
-          $out = (winget install --id $Package --exact --silent `
-                    --accept-package-agreements --accept-source-agreements 2>&1 | Out-String)
-          $Ansible.Changed = $true
-          $out.Trim()
+      $pkg = Get-AppxPackage -AllUsers -Name $StorePackage -ErrorAction SilentlyContinue |
+                 Select-Object -First 1
+      if ($pkg) {
+          "NAPS2 present: {0} {1}" -f $pkg.Name, $pkg.Version
       }
       else {
-          "already installed"
+          "NAPS2 NOT FOUND for any user (looked for Appx package $StorePackage)"
       }
+  register: "windows_naps2_state"
+  changed_when: false
+  # Read-only, so it runs in check mode too. Without this win_powershell is
+  # skipped under --check, .output comes back empty and the assertion below
+  # fails on a host where NAPS2 is in fact installed - which is exactly what
+  # the first dry run reported.
+  check_mode: false
+
+- name: "Report the NAPS2 state"
+  ansible.builtin.debug:
+    msg: "{{ windows_naps2_state.output | default([]) }}"
+
+- name: "Require NAPS2 when this host is meant to scan"
+  # Opt-in, because the only remedy is someone installing it interactively -
+  # failing the play is useful when building a host and noise otherwise.
+  when: "windows_scanner_install_naps2 | bool"
+  ansible.builtin.assert:
+    that:
+      - "windows_naps2_state.output | default([]) | join(' ') is search('NAPS2 present')"
+    fail_msg: >-
+      NAPS2 is not installed for any user on this host. Install the Store
+      build ({{ windows_scanner_naps2_package }}) while signed in as the
+      person who will scan; it cannot be installed usefully from here, for
+      the reasons in this file.
+    success_msg: "NAPS2 is installed."
 
 - name: "Record the scanner endpoint where a human will find it"
   # Deliberately a file and not a registry value or a profile: the next person

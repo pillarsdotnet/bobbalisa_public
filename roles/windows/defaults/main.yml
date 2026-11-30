@@ -22,6 +22,32 @@
 # an unreachable error on its last task rather than cleanly.
 windows_ssh_port: 65432
 
+# The firewall rule's display name. win_firewall_rule matches on this, so it
+# is what decides whether the rule is adopted or a second one appears beside
+# it - set it to the name the host already uses.
+windows_ssh_firewall_rule_name: "Ansible SSH {{ windows_ssh_port }}"
+
+# Who may reach the sshd port. EMPTY IS REFUSED rather than meaning "any",
+# because the permissive reading of an empty list is how hosts quietly end up
+# open - see the assertion in tasks/bootstrap.yml. Normally just the control
+# node. "any" works if that is deliberate.
+windows_ssh_allowed_remote_addresses: []
+
+# Which firewall profiles the sshd rule applies to. ALL THREE, INCLUDING
+# PUBLIC, and that is not laziness.
+#
+# A laptop on home wifi is very often categorised Public - lisa-worktop is,
+# on "Bobbalisa 5", checked 2026-11-30 - and Windows picks that category
+# per network, so it is not something a role can predict. An earlier draft
+# hardcoded domain+private; the dry run showed it rewriting the one working
+# rule to drop the only profile that matched, which would have cut the
+# connection the play was running over.
+#
+# Including Public does not widen anything here, because
+# windows_ssh_allowed_remote_addresses is what limits the rule, and it names
+# a single host. Scope by address, not by profile.
+windows_ssh_firewall_profiles: ["domain", "private", "public"]
+
 # Public keys accepted for the ansible account, as full authorized_keys lines.
 #
 # WHERE THESE GO IS A TRAP WORTH KNOWING. The account is a local
@@ -72,6 +98,36 @@ windows_printer_name: ""
 # does not need - the queue on the server already does the rendering.
 windows_printer_driver: "Microsoft IPP Class Driver"
 
+# Repoint an EXISTING queue of this name onto windows_printer_url.
+#
+# Off, and that is the important part. A queue added through Windows' own
+# "Add a printer" wizard is not the same object as one this role can build,
+# and the difference is not cosmetic:
+#
+#   wizard  -> port "WSD-<guid>" on the WSD Port Monitor, carrying an
+#              "IPP PortId" value, with Location and Comment populated from
+#              the IPP attributes CUPS returned. The endpoint itself is held
+#              by the port monitor and appears in no registry value this role
+#              can read or write - searched, on lisa-worktop, 2026-11-30.
+#   role    -> port named by the http URL, on the Internet Print Provider.
+#
+# So the role cannot reproduce the wizard's queue, and "correcting" the port
+# of a working one would replace a queue that prints with one that may not.
+# Creating a queue when none exists is the automatable half; adopting the one
+# that is already there is the correct behaviour for the other half.
+#
+# Set true only to deliberately move a queue to a new server, and check that
+# it still prints afterwards.
+windows_printer_repoint: false
+
+# Enable Windows' Internet Printing client.
+#
+# Only the URL-named port this role creates needs it. A queue added by the
+# wizard does not: on lisa-worktop this feature is Disabled and that queue
+# prints. Turn it on for a host where this role has to create the queue
+# itself, which is also the host where a reboot is acceptable.
+windows_printer_enable_ipp_feature: false
+
 # ----------------------------------------------------------------- scanning --
 # The eSCL endpoint of the shared scanner, as published by AirSane.
 #
@@ -80,7 +136,14 @@ windows_printer_driver: "Microsoft IPP Class Driver"
 # scanner, and the client that works keeps its configuration per-user.
 windows_scanner_escl_url: ""
 
-# Install NAPS2, which speaks eSCL itself rather than relying on Windows'
+# Require NAPS2, which speaks eSCL itself rather than relying on Windows'
 # driverless scanning. It is the client that actually works here.
+#
+# REQUIRE, not install - the role checks and asserts. See tasks/scanning.yml
+# for the three reasons installing it from Ansible does not work: no winget
+# for a service account, the wrong package identity, and MSIX being per-user.
 windows_scanner_install_naps2: true
-windows_scanner_naps2_package: "NAPS2.NAPS2"
+
+# The STORE package family name, as Get-AppxPackage reports it. NOT the winget
+# id "NAPS2.NAPS2", which is the classic Win32 build and a different package.
+windows_scanner_naps2_package: "NAPS2Software.NAPS2-NotAnotherPDFScanner"

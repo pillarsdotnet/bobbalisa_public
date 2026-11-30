@@ -3,13 +3,29 @@
 # port, the ansible account holding a real administrative token, and a key
 # instead of a password. Run on its own by winbootstrap.yml.
 
-- name: "Install the OpenSSH server feature"
-  # Present on Windows 10 1809 and later as an optional feature, not installed
-  # by default. Named explicitly so a rebuilt machine does not depend on
-  # someone having ticked it in Settings.
-  ansible.windows.win_optional_feature:
-    name: "OpenSSH.Server~~~~0.0.1.0"
-    state: "present"
+- name: "Ensure the OpenSSH server capability is present"
+  # A CAPABILITY, NOT AN OPTIONAL FEATURE. These are two different DISM
+  # namespaces, and win_optional_feature only searches the second, so it
+  # reports "Failed to find feature 'OpenSSH.Server~~~~0.0.1.0'" on a host
+  # where the capability is installed and sshd is running. There is no
+  # win_capability module in ansible.windows as of 3.1.0, hence raw
+  # PowerShell.
+  #
+  # In practice this task can only ever confirm. Reaching this host at all
+  # requires sshd, so the capability is installed by definition before the
+  # play starts - the install branch exists for a host reached some other
+  # way, and for the record of what the host needs.
+  ansible.windows.win_powershell:
+    script: |
+      $ProgressPreference = 'SilentlyContinue'
+      $Ansible.Changed = $false
+      $name = 'OpenSSH.Server~~~~0.0.1.0'
+      $cap = Get-WindowsCapability -Online -Name $name
+      if ($cap.State -ne 'Installed') {
+          Add-WindowsCapability -Online -Name $name | Out-Null
+          $Ansible.Changed = $true
+      }
+      (Get-WindowsCapability -Online -Name $name).State
 
 - name: "Set the sshd listening port"
   # A SINGLE Port line, replaced in place. The packaged sshd_config carries it
@@ -23,17 +39,45 @@
     state: "present"
   notify: "Restart sshd"
 
+- name: "Refuse to open the sshd port to everyone"
+  # The same guard the printing role puts on AirSane's access list, for the
+  # same reason: the permissive value is the empty one, so it cannot be the
+  # default. win_firewall_rule's own default for remoteip is "any".
+  ansible.builtin.assert:
+    that:
+      - "windows_ssh_allowed_remote_addresses | length > 0"
+    fail_msg: >-
+      windows_ssh_allowed_remote_addresses is empty, which would open
+      TCP {{ windows_ssh_port }} to every host on the network. Name the
+      control node, or "any" if that is genuinely wanted.
+    success_msg: >-
+      sshd on {{ windows_ssh_port }} will accept
+      {{ windows_ssh_allowed_remote_addresses | join(', ') }}.
+
 - name: "Allow the sshd port through the firewall"
   # Windows' own OpenSSH install adds a rule for 22 only, so a port change
   # leaves the service listening and unreachable - which looks exactly like a
   # broken host.
+  #
+  # SCOPED TO THE CONTROL NODE, and the name is the one the rule already has
+  # on lisa-worktop rather than a name of this role's choosing. Both matter.
+  # An earlier draft used its own name with remoteip left at the default, and
+  # the dry run on 2026-11-30 showed what that does: a SECOND rule beside the
+  # hand-made "Ansible SSH 65432 (bobse16 only)", this one with
+  # RemoteAddresses='*'. The host would have kept its narrow rule and gained
+  # a wide one, which is the failure mode where nothing looks wrong.
+  #
+  # The profile list is a variable for a sharper reason - see
+  # windows_ssh_firewall_profiles. Hardcoding domain+private here would have
+  # severed this role's own connection the moment it applied.
   community.windows.win_firewall_rule:
-    name: "OpenSSH Server (sshd) {{ windows_ssh_port }}"
+    name: "{{ windows_ssh_firewall_rule_name }}"
     localport: "{{ windows_ssh_port }}"
+    remoteip: "{{ windows_ssh_allowed_remote_addresses | join(',') }}"
     action: "allow"
     direction: "in"
     protocol: "tcp"
-    profiles: ["domain", "private"]
+    profiles: "{{ windows_ssh_firewall_profiles }}"
     state: "present"
     enabled: true
 
