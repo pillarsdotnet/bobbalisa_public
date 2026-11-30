@@ -1,0 +1,85 @@
+---
+# The CLIENT half of the two shared compiler caches, which until 2026-11-29
+# existed only as hand edits on each machine - the mount in /etc/fstab and the
+# environment in ~/.zellij.d/0_export.sh. That is why this role exists: a
+# rebuilt client silently got no shared cache at all, and the only symptom was
+# builds that never registered a hit, which nothing alerts on.
+#
+# The server halves are roles/ccache and roles/sccache. The split between
+# those two is explained there and is not arbitrary; this role is the one
+# place that knows how to CONSUME both, because a single environment file has
+# to carry settings for each.
+#
+# Off everywhere until a host asks for it.
+compiler_cache_client_enabled: false
+
+# ---------------------------------------------------------------- ccache ----
+# Host exporting the ccache object store over NFS, by NAME rather than
+# address: an address here is either a DHCP lease or, worse, a borrowed one.
+# Empty means this host wants no ccache mount.
+compiler_cache_client_ccache_server: ""
+compiler_cache_client_ccache_export: "/srv/ccache"
+compiler_cache_client_ccache_mount: "/mnt/ccache"
+
+# DELIBERATELY DEFENSIVE, and each flag earns its place. A hard NFS mount to
+# an unreachable server blocks every process that touches it, indefinitely,
+# with no error - and this is a CACHE, so unreachable must degrade to a miss:
+#   x-systemd.automount      mount on first access, not at boot
+#   nofail                   never hold up boot if the server is down
+#   soft,timeo=50,retrans=2  fail with an I/O error rather than hang; ccache
+#                            treats a remote-storage error as non-fatal
+#   idle-timeout=600         unmount when unused, so a stale mount cannot sit
+#                            there after the server has gone
+compiler_cache_client_ccache_options: >-
+  _netdev,soft,timeo=50,retrans=2,noatime,nofail,x-systemd.automount,x-systemd.idle-timeout=600
+
+# ccache's remote-storage flags, appended to the mount path:
+#   @umask=000     entries are written by this host as the squashed anonymous
+#                  user and by CI containers as root through a bind mount;
+#                  without it neither can write into the other's directories
+#   @update-mtime  so "ccache --trim-dir" on the server does not evict entries
+#                  that are hot on another machine
+compiler_cache_client_ccache_flags: "|@umask=000|@update-mtime=true"
+
+# --------------------------------------------------------------- sccache ----
+# WebDAV endpoint, by name for the same reason as the ccache server above.
+# Empty means this host sets no sccache variables.
+#
+# Note sccache REPLACES the local disk cache with this rather than layering
+# over it, which is how it differs from ccache: every lookup becomes an HTTP
+# request. On a LAN that is sub-millisecond; SCCACHE_MULTILEVEL_CHAIN exists
+# if local-then-remote layering is ever wanted.
+compiler_cache_client_sccache_endpoint: ""
+
+# ------------------------------------------------- the compiler launchers ---
+# Put sccache in CC and CXX, so plain make and autoconf builds are cached too
+# rather than only cargo.
+#
+# OFF BY DEFAULT, AND THE REASON IS A REAL BUG THIS ESTATE HIT. Setting these
+# makes CC a command WITH AN ARGUMENT:
+#
+#   CC=/usr/bin/sccache /usr/bin/gcc
+#
+# cmake does not accept that. debhelper forwards CC verbatim as
+# -DCMAKE_C_COMPILER, and cmake fails at the project() call - so EVERY cmake
+# package build on the host breaks, with an error that names CMakeLists.txt
+# and never mentions the compiler cache. Measured on bobse16 2026-11-29 while
+# packaging AirSane; its debian/rules now clears CC and CXX and reinstates the
+# cache as -DCMAKE_*_COMPILER_LAUNCHER, which is how cmake supports it.
+#
+# So turning this on is a trade: cached make builds, at the cost of every
+# cmake build needing to clear these two variables. Leave it off on a host
+# that builds cmake projects by hand.
+compiler_cache_client_set_compilers: false
+compiler_cache_client_cc: "/usr/bin/sccache /usr/bin/gcc"
+compiler_cache_client_cxx: "/usr/bin/sccache /usr/bin/g++"
+
+# Where the environment is written. /etc/profile.d, so it applies to every
+# user rather than one person's dotfiles.
+#
+# MIND WHAT THIS DOES NOT COVER: profile.d is read by LOGIN shells. A
+# graphical session picks it up and terminals started inside that session
+# inherit it, so in practice it reaches everything - but a change needs a new
+# session, not just a new terminal, and a non-login shell started outside a
+# session (a cron job, some CI runners) will not see it.
+compiler_cache_client_profile_file: "/etc/profile.d/50-compiler-cache.sh"

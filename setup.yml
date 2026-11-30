@@ -82,6 +82,14 @@
     # speaks WebDAV. See roles/ccache/defaults/main.yml.
     - role: "ccache"
       tags: ["ccache"]
+    # The CLIENT half of both caches above, and it must follow them: on a host
+    # that both serves and consumes, the mount wants the export to exist
+    # first. Until 2026-11-29 this half was hand edits in /etc/fstab and one
+    # person's shell dotfiles, so a rebuilt machine quietly lost its shared
+    # cache and the only symptom was builds that never hit. Off everywhere by
+    # default; see roles/compiler_cache_client/defaults/main.yml.
+    - role: "compiler_cache_client"
+      tags: ["compiler_cache_client", "ccache", "sccache"]
     # Receives the Home Library hourly disaster copy. Installs no library and
     # serves nothing; see roles/library_peer/defaults/main.yml.
     - role: "library_peer"

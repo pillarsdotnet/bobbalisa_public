@@ -1,0 +1,101 @@
+---
+- name: "Use the shared compiler caches on this host"
+  when: compiler_cache_client_enabled | bool
+  block:
+
+    - name: "Require something for this host to point at"
+      # Enabling the role and naming neither cache would write an empty
+      # environment file and look like it had worked.
+      ansible.builtin.assert:
+        that: >-
+          compiler_cache_client_ccache_server | length > 0
+          or compiler_cache_client_sccache_endpoint | length > 0
+        fail_msg: >-
+          compiler_cache_client_enabled is true but neither
+          compiler_cache_client_ccache_server nor
+          compiler_cache_client_sccache_endpoint is set, so this host would
+          consume no cache at all.
+        quiet: true
+
+    - name: "Check the tools the environment names are installed"
+      # Not pedantry. Exporting RUSTC_WRAPPER or CC to a binary that is not
+      # there does not degrade to "no caching" - it breaks EVERY cargo and
+      # make build on the host, with an exec failure that names sccache and
+      # gives no hint that an environment file put it there.
+      when: compiler_cache_client_sccache_endpoint | length > 0
+      block:
+        - name: "Look for sccache"
+          ansible.builtin.stat:
+            path: "/usr/bin/sccache"
+          register: "compiler_cache_client_sccache_bin"
+
+        - name: "Refuse to export a wrapper that is not installed"
+          ansible.builtin.assert:
+            that: "compiler_cache_client_sccache_bin.stat.executable | default(false)"
+            fail_msg: >-
+              /usr/bin/sccache is not installed, but this host is configured
+              to export RUSTC_WRAPPER pointing at it. Add sccache to this
+              host's packages first; exporting it now would break every cargo
+              build rather than merely leaving them uncached.
+            quiet: true
+
+    - name: "Mount the shared ccache store"
+      # state: present writes the fstab entry WITHOUT mounting, which is the
+      # right pairing for x-systemd.automount above: systemd mounts it on
+      # first access instead. "mounted" here would defeat the automount and
+      # hold an NFS mount open from boot.
+      when: compiler_cache_client_ccache_server | length > 0
+      ansible.posix.mount:
+        src: "{{ compiler_cache_client_ccache_server }}:{{ compiler_cache_client_ccache_export }}"
+        path: "{{ compiler_cache_client_ccache_mount }}"
+        fstype: "nfs"
+        opts: "{{ compiler_cache_client_ccache_options }}"
+        state: "present"
+      notify: "Reload systemd for the cache mount"
+
+    - name: "Deploy the compiler cache environment"
+      ansible.builtin.copy:
+        content: |
+          # Managed by Ansible (roles/compiler_cache_client). Do not edit.
+          #
+          # The shared compiler caches, for every user on this host. Read by
+          # LOGIN shells, so a change here needs a new session rather than
+          # just a new terminal.
+          {% if compiler_cache_client_ccache_server | length > 0 %}
+
+          # ccache's secondary storage: the NFS mount from the host
+          # {{ compiler_cache_client_ccache_server }}. The path below tracks the
+          # fstab entry this role writes, so the two cannot drift apart. An
+          # unreachable server degrades to a cache miss rather than a hang -
+          # see the mount options in this role's defaults.
+          export CCACHE_REMOTE_STORAGE="file:{{ compiler_cache_client_ccache_mount }}{{ compiler_cache_client_ccache_flags }}"
+          {% endif %}
+          {% if compiler_cache_client_sccache_endpoint | length > 0 %}
+
+          # sccache fronts rustc. This REPLACES the local disk cache rather
+          # than layering over it, so every lookup becomes an HTTP request
+          # to {{ compiler_cache_client_sccache_endpoint }} - sub-millisecond
+          # on a LAN. SCCACHE_MULTILEVEL_CHAIN exists if local-then-remote
+          # layering is ever wanted.
+          export RUSTC_WRAPPER=/usr/bin/sccache
+          export SCCACHE_WEBDAV_ENDPOINT="{{ compiler_cache_client_sccache_endpoint }}"
+          {% endif %}
+          {% if compiler_cache_client_set_compilers | bool %}
+
+          # sccache for C and C++ as well, so make and autoconf builds are
+          # cached and not only cargo.
+          #
+          # THESE TWO BREAK EVERY CMAKE BUILD ON THIS HOST. They make CC a
+          # command with an argument; debhelper forwards it verbatim as
+          # -DCMAKE_C_COMPILER and cmake rejects a compiler with an argument,
+          # failing at project() with an error that never mentions the cache.
+          # Clear them for a cmake build, as debian/rules does in the airsane
+          # repository, and reinstate the cache with
+          # -DCMAKE_C_COMPILER_LAUNCHER / -DCMAKE_CXX_COMPILER_LAUNCHER.
+          export CC="{{ compiler_cache_client_cc }}"
+          export CXX="{{ compiler_cache_client_cxx }}"
+          {% endif %}
+        dest: "{{ compiler_cache_client_profile_file }}"
+        owner: "root"
+        group: "root"
+        mode: "u=rw,g=r,o=r"

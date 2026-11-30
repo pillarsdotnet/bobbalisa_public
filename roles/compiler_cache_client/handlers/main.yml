@@ -1,0 +1,7 @@
+---
+# A new or changed fstab entry is not visible to systemd until it re-reads
+# it, and the automount unit this entry generates will not exist before then -
+# so without this the mount only starts working after the next boot.
+- name: "Reload systemd for the cache mount"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
