@@ -1,0 +1,117 @@
+---
+# Extra CUPS queues, each one a fixed set of job defaults pointed at a device
+# that already works.
+#
+# WHY A SEPARATE QUEUE RATHER THAN OPTIONS ON EVERY JOB: the ET-2980 only
+# honours borderless when the media type in the job matches the type the
+# printer believes is loaded, which it reports in media-col-ready. Getting that
+# right means remembering two options on every print. A queue carries them, so
+# "print borderless" is a destination rather than a recipe - and the ordinary
+# queue keeps its ordinary defaults.
+
+- name: "Manage extra CUPS queues"
+  when: "printing_cups_queues | length > 0"
+  loop: "{{ printing_cups_queues | dict2items }}"
+  loop_control:
+    loop_var: "cups_queue"
+    label: "{{ cups_queue.key }}"
+  # TWO lpadmin CALLS, AND THAT IS NOT REDUNDANCY. Passing PPD options in the
+  # same call as "-m everywhere" silently discards them: the PPD is generated
+  # during that call, so there is nothing yet for PageSize or MediaType to be
+  # a default of. Measured on acermagic 2026-11-30 - the single-call form
+  # returned rc=0 and left *DefaultMediaType at Stationery. Create first, set
+  # defaults second.
+  #
+  # Idempotency is by before-and-after snapshot rather than by predicting what
+  # lpadmin will do. The snapshot covers both places a default can live: the
+  # queue's PPD, for PPD options, and lpoptions, for IPP attributes ending in
+  # -default. Re-running the second lpadmin when nothing differs is harmless,
+  # so the script always runs it and reports honestly on whether it mattered.
+  ansible.builtin.shell:
+    executable: "/bin/bash"
+    cmd: |
+      set -uo pipefail
+      q={{ cups_queue.key | quote }}
+      ppd=/etc/cups/ppd/"$q".ppd
+
+      snapshot() {
+          lpstat -p "$q" >/dev/null 2>&1 || { echo "ABSENT"; return; }
+          grep -E '^\*Default' "$ppd" 2>/dev/null | sort
+          lpoptions -p "$q" 2>/dev/null | tr ' ' '\n' | sort
+      }
+
+      before=$(snapshot)
+
+      if ! lpstat -p "$q" >/dev/null 2>&1; then
+          lpadmin -p "$q" \
+              -v {{ cups_queue.value.device_uri | quote }} \
+              -m {{ cups_queue.value.model | default('everywhere') | quote }} \
+              -D {{ cups_queue.value.description | default(cups_queue.key) | quote }} \
+              -L {{ cups_queue.value.location | default('') | quote }} \
+              {{ '-E' if cups_queue.value.enabled | default(true) | bool else '' }} || exit 1
+      fi
+
+      lpadmin -p "$q" \
+        {% for opt_key, opt_value in (cups_queue.value.options | default({})).items() %}
+        -o {{ (opt_key ~ '=' ~ opt_value) | quote }} \
+        {% endfor %}
+        -o {{ ('printer-is-shared=' ~ (cups_queue.value.shared | default(true) | bool | lower)) | quote }} || exit 1
+
+      {% if cups_queue.value.enabled | default(true) | bool %}
+      cupsenable "$q" >/dev/null 2>&1 || true
+      cupsaccept "$q" >/dev/null 2>&1 || true
+      {% endif %}
+
+      after=$(snapshot)
+      if [ "$before" = "$after" ]; then echo "QUEUE_OK"; else echo "QUEUE_CHANGED"; fi
+  register: "printing_queue_result"
+  changed_when: "'QUEUE_CHANGED' in printing_queue_result.stdout"
+
+- name: "Confirm each managed queue really has zero margins where that was asked for"
+  # The point of the exercise, so it is asserted rather than assumed. A
+  # borderless PageSize whose ImageableArea is not the full PaperDimension is
+  # a queue that will quietly print with margins - which is the exact failure
+  # this queue exists to avoid, and it gives no error at print time.
+  when: >-
+    printing_cups_queues | length > 0
+    and printing_cups_queues | dict2items
+        | selectattr('value.options', 'defined')
+        | selectattr('value.options.PageSize', 'defined')
+        | selectattr('value.options.PageSize', 'search', 'Borderless')
+        | list | length > 0
+  loop: >-
+    {{ printing_cups_queues | dict2items
+       | selectattr('value.options', 'defined')
+       | selectattr('value.options.PageSize', 'defined')
+       | selectattr('value.options.PageSize', 'search', 'Borderless')
+       | list }}
+  loop_control:
+    loop_var: "cups_queue"
+    label: "{{ cups_queue.key }}"
+  ansible.builtin.shell:
+    executable: "/bin/bash"
+    cmd: |
+      set -uo pipefail
+      q={{ cups_queue.key | quote }}
+      size={{ cups_queue.value.options.PageSize | quote }}
+      ppd=/etc/cups/ppd/"$q".ppd
+      area=$(awk -v s="$size" '$1=="*ImageableArea" && $2==s":" {print $3, $4, $5, $6}' "$ppd" | tr -d '"')
+      dim=$(awk  -v s="$size" '$1=="*PaperDimension" && $2==s":" {print $3, $4}' "$ppd" | tr -d '"')
+      def=$(awk '$1=="*DefaultPageSize:" {print $2}' "$ppd")
+      deft=$(awk '$1=="*DefaultMediaType:" {print $2}' "$ppd")
+      echo "default-size=$def default-type=$deft imageable=[$area] paper=[$dim]"
+      set -- $area
+      [ "$1" = "0" ] && [ "$2" = "0" ] && [ "$3" = "$(echo "$dim" | cut -d' ' -f1)" ] \
+        && [ "$4" = "$(echo "$dim" | cut -d' ' -f2)" ] \
+        || { echo "NOT BORDERLESS"; exit 1; }
+      [ "$def" = "$size" ] || { echo "default page size is not $size"; exit 1; }
+      echo "BORDERLESS_OK"
+  register: "printing_queue_check"
+  changed_when: false
+
+- name: "Report the managed queues"
+  when: "printing_queue_check is defined and printing_queue_check.results is defined"
+  ansible.builtin.debug:
+    msg: >-
+      {{ printing_queue_check.results
+         | map(attribute='stdout_lines') | map('join', ' | ') | list }}

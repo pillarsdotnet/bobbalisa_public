@@ -305,3 +305,30 @@ printing_airsane_access_log: ""
 # one place a name costs nothing: it is a display string, and no client ever
 # resolves it.
 printing_airsane_location: ""
+
+# Extra CUPS queues, beyond whatever queue the printer already has. A mapping
+# of queue name to its settings:
+#
+#   printing_cups_queues:
+#     EPSON_ET_2980_borderless:
+#       device_uri: "ipp://localhost:65431/ipp/print"
+#       description: "Epson ET-2980, borderless"
+#       location: "acermagic"
+#       model: "everywhere"        # driverless; the default
+#       shared: true
+#       enabled: true
+#       options:                   # job defaults for this queue
+#         PageSize: "Letter.Borderless"
+#         MediaType: "PhotographicGlossy"
+#         print-scaling-default: "fill"
+#
+# Keys under "options" go to lpadmin -o as written. Capitalised names are PPD
+# options and become *Default<name> in the queue's PPD, which is what applies
+# to a job arriving over IPP from another machine. Names ending in -default are
+# IPP attributes and land in printers.conf. Do NOT set these with lpoptions
+# instead: as root that writes /etc/cups/lpoptions, which applies to local
+# clients only and would silently not apply to the Windows laptop.
+#
+# Empty means this host gets no extra queues; the existing queue is left alone
+# either way, since this role does not manage it.
+printing_cups_queues: {}
