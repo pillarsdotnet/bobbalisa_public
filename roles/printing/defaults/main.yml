@@ -355,3 +355,9 @@ printing_cups_browsing: false
 # Which protocols to advertise over. Only consulted when
 # printing_cups_browsing is true, and CUPS supports only dnssd here.
 printing_cups_browse_local_protocols: "dnssd"
+
+# CUPS queues to remove from this host, by name. Mostly for renames, which
+# CUPS cannot do in place - name the old queue here and the new one in
+# printing_cups_queues, and one run does both. Removing a queue discards its
+# history and any per-user defaults set against that name.
+printing_cups_queues_absent: []

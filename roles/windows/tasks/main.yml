@@ -7,7 +7,7 @@
 
 - name: "Configure printing to the shared queue"
   ansible.builtin.import_tasks: "printing.yml"
-  when: windows_printer_url | length > 0
+  when: windows_printers | length > 0
 
 - name: "Configure scanning from the shared scanner"
   ansible.builtin.import_tasks: "scanning.yml"

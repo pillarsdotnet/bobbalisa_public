@@ -89,8 +89,21 @@ windows_disable_remote_uac: true
 # on 631 and Windows' own IPP client wants an http:// URL, so
 # "http://<host>:631/printers/<queue>" is the shape that works - not ipp://,
 # which Windows' Add-PrinterPort will not accept.
-windows_printer_url: ""
-windows_printer_name: ""
+# A LIST of printers, each a Windows queue pointed at one CUPS queue:
+#
+#   windows_printers:
+#     - name: "Epson ET-2980"
+#       url: "http://acermagic:631/printers/EPSON_ET_2980"
+#     - name: "Epson ET-2980 (borderless)"
+#       url: "http://acermagic:631/printers/EPSON_ET_2980_borderless"
+#       driver: "Microsoft IPP Class Driver"   # optional
+#       repoint: false                         # optional
+#
+# One entry per QUEUE, not per device: a printer served both ordinarily and
+# borderless needs two, because the difference lives in the far-side queue.
+#
+# Empty means this host gets no printers.
+windows_printers: []
 
 # Windows' built-in driverless IPP driver. Named rather than left to chance
 # because the alternative is Windows hunting for a vendor driver on Windows

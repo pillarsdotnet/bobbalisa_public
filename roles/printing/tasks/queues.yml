@@ -33,6 +33,62 @@
     name: "cups-ipp-utils"
     state: "present"
 
+- name: "Refuse to remove a queue that is also being managed"
+  # CUPS PRINTER NAMES ARE CASE-INSENSITIVE. Verified on bobse16 2026-11-30:
+  # with only EPSON_ET_2980_borderless present, "lpstat -p" matches
+  # Epson_ET_2980_borderless, epson_et_2980_borderless and
+  # EpSoN_eT_2980_BORDERLESS alike. So a "rename" only changes the spelling
+  # CUPS stores, and leaving the old spelling in
+  # printing_cups_queues_absent makes the two tasks fight: the remove task
+  # deletes the queue the manage task just created, for ever, alternating
+  # changed on every run. That is what this guard is for - the symptom is a
+  # play that never settles, not an error.
+  when: "printing_cups_queues_absent | length > 0"
+  ansible.builtin.assert:
+    that:
+      - >-
+        printing_cups_queues_absent | map('lower') | list
+        | intersect(printing_cups_queues | list | map('lower') | list)
+        | length == 0
+    fail_msg: >-
+      {{ printing_cups_queues_absent | map('lower') | list
+         | intersect(printing_cups_queues | list | map('lower') | list)
+         | join(', ') }} appears in both printing_cups_queues_absent and
+      printing_cups_queues. CUPS names are case-insensitive, so these are the
+      same queue and the two tasks would undo each other on every run. Once a
+      rename has been applied, delete the old name from
+      printing_cups_queues_absent.
+    success_msg: "Nothing is both managed and marked for removal."
+
+- name: "Remove CUPS queues that should not exist"
+  # Listed separately from printing_cups_queues rather than as a state key on
+  # each entry, because removal is a one-off: a queue is named here to get rid
+  # of it, and the entry is then deleted from host_vars. Keeping it in the same
+  # mapping as the queues being managed would invite leaving tombstones there
+  # forever.
+  #
+  # RUNS BEFORE the queues are managed, so a rename - which CUPS cannot do in
+  # place - is "remove the old name, create the new one" in a single pass.
+  # Note what a rename costs: the queue's own history and any per-user
+  # defaults people had set against the old name.
+  when: "printing_cups_queues_absent | length > 0"
+  loop: "{{ printing_cups_queues_absent }}"
+  loop_control:
+    loop_var: "cups_queue_name"
+  ansible.builtin.shell:
+    executable: "/bin/bash"
+    cmd: |
+      set -uo pipefail
+      q={{ cups_queue_name | quote }}
+      if lpstat -p "$q" >/dev/null 2>&1; then
+          lpadmin -x "$q" || exit 1
+          echo "QUEUE_REMOVED"
+      else
+          echo "QUEUE_ALREADY_ABSENT"
+      fi
+  register: "printing_queue_removed"
+  changed_when: "'QUEUE_REMOVED' in printing_queue_removed.stdout"
+
 - name: "Manage extra CUPS queues"
   when: "printing_cups_queues | length > 0"
   loop: "{{ printing_cups_queues | dict2items }}"

@@ -1,77 +1,100 @@
 ---
-# Print to the CUPS queue on the host with the printer, over IPP, with no
-# vendor driver. The queue does the rendering; this end only needs a port and
+# Print to the CUPS queues on the host with the printer, over IPP, with no
+# vendor driver. The queue does the rendering; this end needs only a port and
 # Windows' own driverless driver.
+#
+# A LIST, because one printer can map to several queues. The ET-2980 is served
+# both ordinarily and borderless, and the difference between them lives
+# entirely in the queue on the far side - so this end wants one Windows
+# printer per queue, not one per device.
+#
+# ADDING AN http:// PRINTER CANNOT BE AUTOMATED ON THIS HOST, and the attempts
+# are recorded here so nobody repeats them. On lisa-worktop (Windows 10 Home),
+# with the Internet Printing client Enabled and "Internet Print Provider"
+# registered under Print\Providers:
+#
+#   Add-PrinterPort -Name http://host:631/printers/queue
+#       -> CimException "HRESULT 0x800704ec" (Win32 1260, blocked by policy)
+#   Add-Printer -ConnectionName http://host:631/printers/queue
+#       -> the same CimException. This is the DOCUMENTED cmdlet for an http
+#          printer; Add-PrinterPort is for port monitors, and an http URL is
+#          not a port name, so the first form was wrong to begin with.
+#
+# It is not actually a policy: HKLM\SOFTWARE\Policies\...\Printers carries no
+# values at all and PointAndPrint is absent. Restarting the spooler does not
+# help either - tried, on the theory that the port monitor was stale.
+#
+# What DOES work here is Windows' own discovery, which is how the existing
+# ET-2980 queue was made: a WSD-monitor port carrying an IPP PortId,
+# machine-wide, built from the DNS-SD advertisement. Now that acermagic sets
+# Browsing Yes, both of its queues are advertised, so adding another is one
+# pass through Settings > Add device. Entries below are therefore ADOPTED far
+# more often than created, and a create that fails this way is a signal to go
+# and click, not to debug.
 
 - name: "Install the Internet Printing client"
-  # OFF BY DEFAULT, and the comment that used to sit here was wrong.
-  #
-  # It claimed this feature was "required for an http:// printer port to exist
-  # at all". On lisa-worktop the feature is Disabled and the ET-2980 queue
-  # prints - verified 2026-11-30 against the job CUPS logged at the far end.
-  # The working queue goes through the IPP class driver on a WSD-monitor port,
-  # which does not use the Internet Printing client.
-  #
-  # So it is needed only for the URL-named port this role creates when adding
-  # a queue from scratch, and enabling it on a host that already prints is a
-  # change that buys nothing and can ask for a reboot. The task turns itself
-  # on exactly where it is needed.
+  # Off by default. Needed in principle for an http:// port, and NOT needed by
+  # a queue added through Windows' wizard: lisa-worktop's ET-2980 prints with
+  # this Disabled, because it uses the IPP class driver on a WSD-monitor port.
   when: "windows_printer_enable_ipp_feature | bool"
   ansible.windows.win_optional_feature:
     name: "Printing-Foundation-InternetPrinting-Client"
     state: "present"
   register: "windows_ipp_feature"
 
-- name: "Look up the queue that is already there"
-  # Separate, and read-only, so that --check can say truthfully whether
-  # anything would change. A single combined task has to report "changed"
-  # under --check because win_powershell does not run, which on this host
-  # meant a dry run claiming it would alter a queue it then leaves alone.
+- name: "Say so if the printing feature wants a reboot"
+  when:
+    - "windows_printer_enable_ipp_feature | bool"
+    - "windows_ipp_feature.reboot_required | default(false) | bool"
+  ansible.builtin.debug:
+    msg: >-
+      The Internet Printing client was enabled and Windows wants a reboot.
+      A printer added before that reboot may not print.
+
+- name: "Look up the queues that are already there"
+  # Separate, and read-only, so --check can say truthfully whether anything
+  # would change. Without it every printer reports "changed" under --check,
+  # because win_powershell does not run there and the script's own idempotency
+  # never gets a chance to say otherwise.
   ansible.windows.win_powershell:
-    parameters:
-      PrinterName: "{{ windows_printer_name }}"
     script: |
-      param($PrinterName)
       $ProgressPreference = 'SilentlyContinue'
       $Ansible.Changed = $false
-      $p = Get-Printer -Name $PrinterName -ErrorAction SilentlyContinue
-      if ($p) { $p.PortName } else { '' }
-  register: "windows_printer_existing"
+      Get-Printer | ForEach-Object { "$($_.Name)::$($_.PortName)" }
+  register: "windows_printers_existing"
   changed_when: false
   check_mode: false
 
-- name: "Add the IPP printer, or adopt one already present"
+- name: "Adopt each printer, or create one if it can be"
+  # ADOPTION IS THE NORMAL CASE. A queue added by Windows' wizard is a
+  # different object from one this role can build - see the header above and
+  # windows_printer_repoint in this role's defaults. A queue that prints is
+  # left exactly as it is, port included, unless that printer's own "repoint"
+  # says otherwise.
   when: >-
-    (windows_printer_existing.output | default([]) | join('') | trim) == ''
+    windows_printers_existing.output | default([])
+      | select('match', '^' ~ (windows_printer.name | regex_escape) ~ '::')
+      | list | length == 0
     or (
-      windows_printer_repoint | bool
-      and (windows_printer_existing.output | default([]) | join('') | trim)
-          != windows_printer_url
+      (windows_printer.repoint | default(windows_printer_repoint) | bool)
+      and windows_printers_existing.output | default([])
+          | select('equalto', windows_printer.name ~ '::' ~ windows_printer.url)
+          | list | length == 0
     )
-  # Written as one script with its own idempotency rather than two tasks,
-  # because Add-PrinterPort fails outright if the port exists and
-  # Add-Printer fails if the printer does - so each has to be guarded, and
-  # guarding them separately means two round trips to decide nothing.
-  #
-  # ADOPTION IS DELIBERATE. A queue added by Windows' own wizard is a
-  # different object from one this role can build - see windows_printer_repoint
-  # in this role's defaults for the two shapes and why the endpoint of the
-  # wizard's port cannot be read back. A queue that prints is therefore left
-  # exactly as it is, including its port, unless windows_printer_repoint says
-  # otherwise. Printing is the thing being managed here; the mechanism behind
-  # it is not worth breaking for uniformity.
-  #
-  # The changed flag comes from what the script actually did, not from the
-  # exit status, so a re-run reports no change.
+  loop: "{{ windows_printers }}"
+  loop_control:
+    loop_var: "windows_printer"
+    label: "{{ windows_printer.name }}"
   ansible.windows.win_powershell:
     parameters:
-      Url: "{{ windows_printer_url }}"
-      PrinterName: "{{ windows_printer_name }}"
-      DriverName: "{{ windows_printer_driver }}"
-      Repoint: "{{ windows_printer_repoint | bool }}"
+      Url: "{{ windows_printer.url }}"
+      PrinterName: "{{ windows_printer.name }}"
+      DriverName: "{{ windows_printer.driver | default(windows_printer_driver) }}"
+      Repoint: "{{ windows_printer.repoint | default(windows_printer_repoint) | bool }}"
     script: |
       param($Url, $PrinterName, $DriverName, $Repoint)
       $ProgressPreference = 'SilentlyContinue'
+      $ErrorActionPreference = 'Stop'
       $Ansible.Changed = $false
 
       $existing = Get-Printer -Name $PrinterName -ErrorAction SilentlyContinue
@@ -98,4 +121,19 @@
       }
 
       Get-Printer -Name $PrinterName |
-          Select-Object Name, PortName, DriverName, PrinterStatus
+          ForEach-Object { "$($_.Name) | $($_.PortName) | $($_.DriverName) | $($_.PrinterStatus)" }
+
+- name: "Read back the printers"
+  ansible.windows.win_powershell:
+    script: |
+      $ProgressPreference = 'SilentlyContinue'
+      $Ansible.Changed = $false
+      Get-Printer | Where-Object { $_.Name -like '*ET-2980*' } |
+          ForEach-Object { "$($_.Name) | $($_.PortName) | $($_.DriverName)" }
+  register: "windows_printers_final"
+  changed_when: false
+  check_mode: false
+
+- name: "Show the printers"
+  ansible.builtin.debug:
+    msg: "{{ windows_printers_final.output | default([]) }}"
