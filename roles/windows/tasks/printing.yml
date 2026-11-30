@@ -1,0 +1,51 @@
+---
+# Print to the CUPS queue on the host with the printer, over IPP, with no
+# vendor driver. The queue does the rendering; this end only needs a port and
+# Windows' own driverless driver.
+
+- name: "Install the Internet Printing client"
+  # Required for an http:// printer port to exist at all. Without it
+  # Add-PrinterPort accepts the name and printing fails later, which is a
+  # worse failure than refusing up front.
+  ansible.windows.win_optional_feature:
+    name: "Printing-Foundation-InternetPrinting-Client"
+    state: "present"
+  register: "windows_ipp_feature"
+
+- name: "Add the IPP printer"
+  # Written as one script with its own idempotency rather than two tasks,
+  # because Add-PrinterPort fails outright if the port exists and
+  # Add-Printer fails if the printer does - so each has to be guarded, and
+  # guarding them separately means two round trips to decide nothing.
+  #
+  # The changed flag comes from what the script actually did, not from the
+  # exit status, so a re-run reports no change.
+  ansible.windows.win_powershell:
+    parameters:
+      Url: "{{ windows_printer_url }}"
+      PrinterName: "{{ windows_printer_name }}"
+      DriverName: "{{ windows_printer_driver }}"
+    script: |
+      param($Url, $PrinterName, $DriverName)
+      $ProgressPreference = 'SilentlyContinue'
+      $Ansible.Changed = $false
+
+      if (-not (Get-PrinterPort -Name $Url -ErrorAction SilentlyContinue)) {
+          Add-PrinterPort -Name $Url
+          $Ansible.Changed = $true
+      }
+
+      $existing = Get-Printer -Name $PrinterName -ErrorAction SilentlyContinue
+      if (-not $existing) {
+          Add-Printer -Name $PrinterName -DriverName $DriverName -PortName $Url
+          $Ansible.Changed = $true
+      }
+      elseif ($existing.PortName -ne $Url) {
+          # The printer exists but points somewhere else - the case that
+          # matters when the server moves. Repoint rather than recreate, so
+          # the queue name and any per-user defaults survive.
+          Set-Printer -Name $PrinterName -PortName $Url
+          $Ansible.Changed = $true
+      }
+
+      Get-Printer -Name $PrinterName | Select-Object Name, PortName, DriverName

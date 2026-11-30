@@ -1,0 +1,24 @@
+---
+# Bootstrap the Windows hosts: sshd on the agreed port, the ansible account
+# holding a real administrative token, and key authentication in place of a
+# password.
+#
+# SEPARATE FROM winsetup.yml ON PURPOSE. Every task here changes the transport
+# the connection itself depends on, so the run that moves the port finishes
+# against a host that is no longer listening where the inventory says - an
+# unreachable error on the way out is the expected shape of success, and the
+# next run is what proves it. Configuring a printer should not carry that
+# risk, so it lives in the other play.
+#
+# NO "become". Windows modules run as the connecting user, and that user is a
+# local administrator whose token is unfiltered by the registry setting this
+# play applies - see windows_disable_remote_uac. A "become: true" here would
+# ask for runas and need a password this play exists to stop needing.
+- name: "Bootstrap Windows"
+  hosts: "windows"
+  gather_facts: true
+  tasks:
+    - name: "Apply the Windows bootstrap"
+      ansible.builtin.import_role:
+        name: "windows"
+        tasks_from: "bootstrap"

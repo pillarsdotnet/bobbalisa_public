@@ -1,0 +1,10 @@
+---
+# Restarting sshd drops the connection Ansible is running over when the port
+# has just changed. That is unavoidable and is why winbootstrap.yml is a
+# separate play: the run that moves the port ends in an unreachable error on
+# its way out, and the next run - against the new port - is the one that
+# proves it worked.
+- name: "Restart sshd"
+  ansible.windows.win_service:
+    name: "sshd"
+    state: "restarted"

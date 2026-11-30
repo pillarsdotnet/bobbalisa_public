@@ -1,0 +1,14 @@
+---
+# The bootstrap half is NOT imported here. It is a separate entry point
+# (winbootstrap.yml) for the same reason bootstrap.yml is on the Linux side:
+# it changes the transport this very connection depends on - the sshd port and
+# the authorised keys - so it wants running deliberately, not as a side effect
+# of configuring a printer.
+
+- name: "Configure printing to the shared queue"
+  ansible.builtin.import_tasks: "printing.yml"
+  when: windows_printer_url | length > 0
+
+- name: "Configure scanning from the shared scanner"
+  ansible.builtin.import_tasks: "scanning.yml"
+  when: windows_scanner_escl_url | length > 0

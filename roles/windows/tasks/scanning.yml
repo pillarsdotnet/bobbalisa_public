@@ -1,0 +1,74 @@
+---
+# Scan from the shared scanner over eSCL.
+#
+# THIS IS LESS AUTOMATIC THAN PRINTING, and the reason is worth recording
+# rather than rediscovering.
+#
+# Windows' own driverless scanning could not add this scanner. Measured
+# 2026-11-29 against AirSane on the host with the printer: discovery worked -
+# Windows found the device by mDNS - and "Add device" then failed twice.
+# AirSane's access log shows WHY it is not a server-side problem: thirteen
+# connections arrived from this laptop and not one of them sent an HTTP
+# request line, so Windows never got as far as asking the scanner anything.
+# The eSCL endpoint answers ScannerCapabilities and ScannerStatus with valid
+# XML to every other client on the network.
+#
+# This machine runs Windows 10 Home, where driverless scanning depends on the
+# June 2022 update or later and on the device matching a class driver, so the
+# most likely explanation is that the match never happened. It is not
+# something this role can fix from the Linux side.
+#
+# NAPS2 works, because it implements eSCL itself and does no driver matching.
+# So that is what is installed. Note what is NOT done here: NAPS2 keeps its
+# scan profiles per-user, in %APPDATA%\NAPS2, in a file it rewrites on exit.
+# Templating another user's profile from here would mean writing into their
+# roaming profile behind their back and losing it the next time they close the
+# application. The endpoint is recorded below instead, and the profile is made
+# once in the GUI.
+
+- name: "Install NAPS2"
+  when: windows_scanner_install_naps2 | bool
+  # winget rather than a downloaded installer: it resolves the current
+  # version, verifies its hashes and is already present on this edition.
+  #
+  # --accept-*-agreements are not optional in a non-interactive session;
+  # without them winget waits for a keypress nobody will give it and the task
+  # hangs until it times out.
+  ansible.windows.win_powershell:
+    parameters:
+      Package: "{{ windows_scanner_naps2_package }}"
+    script: |
+      param($Package)
+      $ProgressPreference = 'SilentlyContinue'
+      $Ansible.Changed = $false
+      $listed = (winget list --id $Package --exact --accept-source-agreements 2>&1 | Out-String)
+      if ($listed -notmatch [regex]::Escape($Package)) {
+          $out = (winget install --id $Package --exact --silent `
+                    --accept-package-agreements --accept-source-agreements 2>&1 | Out-String)
+          $Ansible.Changed = $true
+          $out.Trim()
+      }
+      else {
+          "already installed"
+      }
+
+- name: "Record the scanner endpoint where a human will find it"
+  # Deliberately a file and not a registry value or a profile: the next person
+  # to set up a scanning client needs the URL, and the only durable place to
+  # put it is somewhere obvious. NAPS2's own profile is per-user and rewritten
+  # by the application - see the note at the top of this file.
+  ansible.windows.win_copy:
+    content: |
+      The shared scanner on this network speaks eSCL (AirScan) at
+
+          {{ windows_scanner_escl_url }}
+
+      Managed by Ansible (roles/windows). To use it from NAPS2:
+        Profiles > New > Driver: ESCL > Choose device, and let discovery run.
+        If discovery finds nothing, check Windows Firewall allows UDP 5353.
+        Manual IP may not accept the non-standard port this scanner uses.
+
+      Windows' own "Add device" path does not work with this scanner on this
+      edition; use NAPS2. One scan at a time - the server refuses concurrent
+      scans rather than queueing them.
+    dest: 'C:\ProgramData\scanner-endpoint.txt'

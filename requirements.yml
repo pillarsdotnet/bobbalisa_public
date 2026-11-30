@@ -20,3 +20,16 @@ collections:
     version: "3.3.0"
   - name: "community.general"
     version: "13.2.0"
+  # The Windows modules, for winsetup.yml and roles/windows. The split between
+  # the two is not intuitive and cost a syntax check to find: ansible.windows
+  # has win_service, win_regedit, win_optional_feature, win_group_membership,
+  # win_copy, win_command and win_powershell, while win_lineinfile and
+  # win_firewall_rule live in community.windows despite their Linux
+  # counterparts being core. Check with "ansible-doc -l <collection>" rather
+  # than guessing from the name. Both are needed by the syntax
+  # check as well as at run time - see the note above about an unknown module
+  # being fatal to the check while unknown module options only warn.
+  - name: "ansible.windows"
+    version: "3.1.0"
+  - name: "community.windows"
+    version: "3.0.0"

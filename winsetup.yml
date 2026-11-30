@@ -1,0 +1,20 @@
+---
+# Configure the Windows hosts: what they share with the rest of the estate.
+#
+# WHY A SEPARATE PLAYBOOK AND NOT A ROLE IN setup.yml: that play sets
+# "become: true" and runs the Linux roles unconditionally, and every one of
+# them - apt, systemd, the lot - fails on Windows at the first task. Ansible
+# has no supported Windows control node either, so this runs FROM a Linux host
+# against Windows, over SSH, which Windows ships as an optional feature.
+#
+# The bootstrap is imported first, as setup.yml imports bootstrap.yml, so a
+# single command brings a host from "reachable" to "configured". Run
+# winbootstrap.yml on its own when only the transport needs attention.
+- name: "Windows bootstrap"
+  ansible.builtin.import_playbook: "winbootstrap.yml"
+
+- name: "Windows setup"
+  hosts: "windows"
+  gather_facts: true
+  roles:
+    - "windows"

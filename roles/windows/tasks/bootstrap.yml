@@ -1,0 +1,98 @@
+---
+# What has to be true before anything else here works: sshd on the agreed
+# port, the ansible account holding a real administrative token, and a key
+# instead of a password. Run on its own by winbootstrap.yml.
+
+- name: "Install the OpenSSH server feature"
+  # Present on Windows 10 1809 and later as an optional feature, not installed
+  # by default. Named explicitly so a rebuilt machine does not depend on
+  # someone having ticked it in Settings.
+  ansible.windows.win_optional_feature:
+    name: "OpenSSH.Server~~~~0.0.1.0"
+    state: "present"
+
+- name: "Set the sshd listening port"
+  # A SINGLE Port line, replaced in place. The packaged sshd_config carries it
+  # commented out, so the regexp matches either form and the file keeps its
+  # shape rather than growing a second directive - sshd takes every Port line
+  # it finds and would listen on both.
+  community.windows.win_lineinfile:
+    path: 'C:\ProgramData\ssh\sshd_config'
+    regexp: '^\s*#?\s*Port\s+'
+    line: "Port {{ windows_ssh_port }}"
+    state: "present"
+  notify: "Restart sshd"
+
+- name: "Allow the sshd port through the firewall"
+  # Windows' own OpenSSH install adds a rule for 22 only, so a port change
+  # leaves the service listening and unreachable - which looks exactly like a
+  # broken host.
+  community.windows.win_firewall_rule:
+    name: "OpenSSH Server (sshd) {{ windows_ssh_port }}"
+    localport: "{{ windows_ssh_port }}"
+    action: "allow"
+    direction: "in"
+    protocol: "tcp"
+    profiles: ["domain", "private"]
+    state: "present"
+    enabled: true
+
+- name: "Enable and start sshd"
+  ansible.windows.win_service:
+    name: "sshd"
+    start_mode: "auto"
+    state: "started"
+
+- name: "Make the ansible account a local administrator"
+  ansible.windows.win_group_membership:
+    name: "Administrators"
+    members:
+      - "{{ ansible_user }}"
+    state: "present"
+
+- name: "Let a local account keep its administrative token over the network"
+  when: windows_disable_remote_uac | bool
+  # See the long note in this role's defaults. Without it, group membership
+  # says Administrators while the token is filtered, and tasks needing
+  # elevation fail with access denied and no explanation.
+  ansible.windows.win_regedit:
+    path: 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+    name: "LocalAccountTokenFilterPolicy"
+    data: 1
+    type: "dword"
+    state: "present"
+
+- name: "Authorise keys for the administrative account"
+  when: windows_authorized_keys | length > 0
+  block:
+
+    - name: "Deploy administrators_authorized_keys"
+      # NOT ~/.ssh/authorized_keys. For a member of Administrators, the
+      # packaged sshd_config's "Match Group administrators" block redirects
+      # AuthorizedKeysFile here, and the per-user file is ignored outright -
+      # a key written there changes nothing and gives no error.
+      ansible.windows.win_copy:
+        content: |
+          {% for windows_key in windows_authorized_keys %}
+          {{ windows_key }}
+          {% endfor %}
+        dest: 'C:\ProgramData\ssh\administrators_authorized_keys'
+
+    - name: "Restrict the key file to SYSTEM and Administrators"
+      # LOAD-BEARING, AND IT FAILS SILENTLY WITHOUT THIS. sshd refuses to read
+      # an authorized_keys file that any other account can write, and from the
+      # client side the only symptom is that it still asks for a password.
+      # win_copy leaves the file inheriting ProgramData's ACL, which includes
+      # Authenticated Users, so the ACL has to be replaced rather than added
+      # to - hence /inheritance:r before the two grants.
+      ansible.windows.win_command:
+        argv:
+          - "icacls.exe"
+          - 'C:\ProgramData\ssh\administrators_authorized_keys'
+          - "/inheritance:r"
+          - "/grant"
+          - "SYSTEM:(F)"
+          - "/grant"
+          - "BUILTIN\\Administrators:(F)"
+      register: "windows_keyfile_acl"
+      changed_when: "'Successfully processed 1 files' in windows_keyfile_acl.stdout"

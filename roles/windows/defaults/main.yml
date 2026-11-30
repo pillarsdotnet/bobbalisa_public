@@ -1,0 +1,86 @@
+---
+# The Windows half of this estate: one laptop, managed as a target rather than
+# a control node. Ansible has no supported Windows control node - the only way
+# to run it ON a Windows machine is inside WSL - so the host is driven from a
+# Linux control node over SSH, which Windows ships as an optional feature.
+#
+# SSH RATHER THAN WinRM, deliberately. WinRM is the traditional transport and
+# needs either Basic auth over plain HTTP, which sends the password in clear,
+# or an HTTPS listener with a certificate to manage. OpenSSH on Windows takes
+# the same key-based authentication as every other host here, so the key
+# material and the habits are shared rather than special-cased.
+#
+# A SEPARATE PLAY, NOT A ROLE IN setup.yml: that play sets "become: true" and
+# runs Linux roles, every one of which would fail here. See winsetup.yml.
+
+# Port sshd listens on. The estate convention, matching every other host.
+#
+# CHANGING THIS CUTS THE CONNECTION ANSIBLE IS USING. The port is written to
+# sshd_config and the service restarted, so a run that changes it finishes
+# against a host that is no longer listening where the inventory says. Change
+# the inventory in the same commit, and expect the run that moves it to end in
+# an unreachable error on its last task rather than cleanly.
+windows_ssh_port: 65432
+
+# Public keys accepted for the ansible account, as full authorized_keys lines.
+#
+# WHERE THESE GO IS A TRAP WORTH KNOWING. The account is a local
+# administrator, and OpenSSH on Windows ships an sshd_config ending in
+#
+#   Match Group administrators
+#       AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys
+#
+# so for any member of Administrators the per-user ~/.ssh/authorized_keys is
+# IGNORED. A key written there looks right, changes nothing, and the only
+# symptom is that password authentication is still required. The tasks write
+# to the shared file instead, and fix its ACL - sshd refuses to read it if any
+# account beyond SYSTEM and Administrators has access, and refuses SILENTLY
+# as far as the client can tell.
+windows_authorized_keys: []
+
+# Disable UAC's remote restrictions for local accounts, so the ansible
+# account's administrative token survives a network logon.
+#
+# WHAT THIS ACTUALLY DOES, because the name is opaque: without it, a local
+# administrator logging on over the network gets a FILTERED token - group
+# membership says Administrators, the privileges are stripped - so a task that
+# needs elevation fails with access denied and nothing explains why. Setting
+# LocalAccountTokenFilterPolicy to 1 hands out the unfiltered token.
+#
+# THIS IS A REAL REDUCTION IN SECURITY and worth stating plainly: it removes a
+# control that exists to stop a stolen local-admin password being used
+# remotely. It is accepted here because the account exists only to be used
+# that way, and because the alternative - EnableLUA=0 - is far worse: that
+# switches UAC off for the whole machine, interactive sessions included,
+# breaks Store applications, and needs a reboot. This setting is scoped to
+# network logons by local accounts and needs no reboot.
+windows_disable_remote_uac: true
+
+# ----------------------------------------------------------------- printing --
+# The CUPS queue to print to, as served over IPP by the host with the printer.
+#
+# Empty means this host gets no printer. The URL form matters: CUPS serves IPP
+# on 631 and Windows' own IPP client wants an http:// URL, so
+# "http://<host>:631/printers/<queue>" is the shape that works - not ipp://,
+# which Windows' Add-PrinterPort will not accept.
+windows_printer_url: ""
+windows_printer_name: ""
+
+# Windows' built-in driverless IPP driver. Named rather than left to chance
+# because the alternative is Windows hunting for a vendor driver on Windows
+# Update, which for this printer means a large Epson package that this machine
+# does not need - the queue on the server already does the rendering.
+windows_printer_driver: "Microsoft IPP Class Driver"
+
+# ----------------------------------------------------------------- scanning --
+# The eSCL endpoint of the shared scanner, as published by AirSane.
+#
+# Empty means this host gets no scanner. See tasks/scanning.yml for why this
+# is less automatic than printing: Windows' own eSCL client could not add this
+# scanner, and the client that works keeps its configuration per-user.
+windows_scanner_escl_url: ""
+
+# Install NAPS2, which speaks eSCL itself rather than relying on Windows'
+# driverless scanning. It is the client that actually works here.
+windows_scanner_install_naps2: true
+windows_scanner_naps2_package: "NAPS2.NAPS2"

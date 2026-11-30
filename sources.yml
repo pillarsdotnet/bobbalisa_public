@@ -1,7 +1,11 @@
 ---
 - name: "Sources"
   become: true
-  hosts: all
+  # "all:!windows", not "all". Adding a Windows host to the inventory put it
+  # in "all" like every other host, and every task in this play - apt,
+  # systemd, the lot - fails on Windows at the first step. The Windows hosts
+  # have their own entry points: winbootstrap.yml and winsetup.yml.
+  hosts: "all:!windows"
   gather_facts: true
   roles:
     - "bootstrap"
