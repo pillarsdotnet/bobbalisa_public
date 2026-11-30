@@ -332,3 +332,10 @@ printing_airsane_location: ""
 # Empty means this host gets no extra queues; the existing queue is left alone
 # either way, since this role does not manage it.
 printing_cups_queues: {}
+
+# Install the "borderless" CUPS backend, which submits jobs with explicit
+# zero media-col margins. Needed only where a printer refuses to print to the
+# edge unless the job says so outright - see the script's own header for the
+# evidence, and roles/printing/files/cups-backend-borderless for the device
+# URI it expects.
+printing_cups_borderless_backend: false

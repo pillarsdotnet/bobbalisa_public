@@ -1,0 +1,127 @@
+#!/bin/bash
+# CUPS backend: submit a job to an IPP printer with EXPLICIT zero media-col
+# margins, which is the only way this printer will print to the edge.
+#
+# WHY THIS EXISTS. The ET-2980 decides borderless from the media-col in the
+# job. CUPS cannot express that: lpadmin accepts
+# "-o media-col-default={...}" with rc=0 and stores nothing, the generated PPD
+# maps "Letter" and "Letter.Borderless" to the identical setpagedevice call so
+# only ImageableArea differs, and for a JPEG the PPD's filter chain is a
+# pass-through, so no filter ever reads ImageableArea. Proven on acermagic
+# 2026-11-30 by pointing a probe queue with the same PPD at a local
+# ippeveprinter: the Create-Job request carried no media or media-col at all,
+# so the printer applied its own bordered default. Printing the same JPEG
+# directly with media-col margins of 0 came out truly borderless.
+#
+# DEVICE URI
+#   borderless://HOST:PORT/RESOURCE?x=21590&y=27940&media-type=photographic-glossy
+# x and y are hundredths of a millimetre; both query parameters are optional.
+#
+# The media type MUST match what the printer reports in media-col-ready - the
+# paper type it believes is loaded - or it silently re-adds the margins. The
+# paper itself can be anything; only the declaration has to match.
+
+set -u
+
+# No arguments: CUPS is asking what devices this backend offers.
+if [ "$#" -eq 0 ]; then
+    echo 'network borderless "Unknown" "Borderless IPP (explicit zero margins)"'
+    exit 0
+fi
+
+JOB_ID=${1:-}; USER_NAME=${2:-}; TITLE=${3:-}; COPIES=${4:-1}; FILE=${6:-}
+
+die() { echo "ERROR: $*" >&2; exit 1; }   # CUPS logs ERROR: and stops the job
+info() { echo "INFO: $*" >&2; }
+
+command -v ipptool >/dev/null 2>&1 || die "ipptool not found (install cups-ipp-utils)"
+[ -n "${DEVICE_URI:-}" ] || die "DEVICE_URI is not set"
+
+# ---- parse the device URI ------------------------------------------------
+rest=${DEVICE_URI#borderless://}
+query=""
+case "$rest" in *\?*) query=${rest#*\?}; rest=${rest%%\?*};; esac
+hostport=${rest%%/*}
+resource=${rest#"$hostport"}
+[ -n "$resource" ] || resource=/ipp/print
+
+X=21590; Y=27940; MTYPE=photographic-glossy
+old_ifs=$IFS; IFS='&'
+for kv in $query; do
+    case "$kv" in
+        x=*)          X=${kv#x=} ;;
+        y=*)          Y=${kv#y=} ;;
+        media-type=*) MTYPE=${kv#media-type=} ;;
+    esac
+done
+IFS=$old_ifs
+case "$X$Y" in *[!0-9]*) die "x and y must be integers (hundredths of a mm)";; esac
+
+# ---- the job data -------------------------------------------------------
+TMP=""
+cleanup() { [ -n "$TMP" ] && rm -f "$TMP"; }
+trap cleanup EXIT
+if [ -z "$FILE" ]; then
+    TMP=$(mktemp /tmp/borderless-XXXXXX) || die "cannot create a temporary file"
+    cat > "$TMP" || die "cannot read the job from stdin"
+    FILE=$TMP
+fi
+[ -s "$FILE" ] || die "the job file is empty"
+
+# Auto-type from the magic bytes. CUPS has already converted to whatever the
+# PPD's filter chain produced, so this only has to recognise what can arrive.
+magic=$(head -c 8 "$FILE" | od -An -tx1 | tr -d ' \n')
+case "$magic" in
+    ffd8ff*)             FMT=image/jpeg ;;
+    52615332*|52615333*) FMT=image/pwg-raster ;;   # "RaS2" / "RaS3"
+    554e4952*)           FMT=image/urf ;;          # "UNIR"
+    *)                   FMT=application/octet-stream ;;
+esac
+info "job $JOB_ID: $FMT, ${X}x${Y} (hundredths mm), media-type=$MTYPE, margins 0"
+
+# ---- submit -------------------------------------------------------------
+REQ=$(mktemp /tmp/borderless-req-XXXXXX) || die "cannot create a request file"
+trap 'cleanup; rm -f "$REQ"' EXIT
+cat > "$REQ" <<IPPT
+{
+    NAME "borderless submit"
+    OPERATION Print-Job
+    GROUP operation-attributes-tag
+    ATTR charset attributes-charset utf-8
+    ATTR naturalLanguage attributes-natural-language en
+    ATTR uri printer-uri \$uri
+    ATTR name requesting-user-name "${USER_NAME:-cups}"
+    ATTR name job-name "${TITLE:-untitled}"
+    ATTR mimeMediaType document-format $FMT
+    GROUP job-attributes-tag
+    ATTR integer copies ${COPIES:-1}
+    ATTR collection media-col {
+        MEMBER collection media-size {
+            MEMBER integer x-dimension $X
+            MEMBER integer y-dimension $Y
+        }
+        MEMBER integer media-top-margin 0
+        MEMBER integer media-left-margin 0
+        MEMBER integer media-right-margin 0
+        MEMBER integer media-bottom-margin 0
+        MEMBER keyword media-type $MTYPE
+        MEMBER keyword media-source main
+    }
+    ATTR keyword print-scaling fill
+    FILE $FILE
+    STATUS successful-ok
+}
+IPPT
+
+out=$(ipptool -t "ipp://$hostport$resource" "$REQ" 2>&1)
+rc=$?
+echo "$out" | sed 's/^/DEBUG: /' >&2
+
+if [ "$rc" -ne 0 ] || ! printf '%s' "$out" | grep -q '\[PASS\]'; then
+    # The status line is the useful part for whoever reads the CUPS log.
+    printf '%s' "$out" | grep -iE 'status-code|STATUS|FAIL' | head -3 | sed 's/^/ERROR: /' >&2
+    die "the printer rejected the job"
+fi
+
+info "job $JOB_ID submitted"
+exit 0

@@ -9,6 +9,30 @@
 # "print borderless" is a destination rather than a recipe - and the ordinary
 # queue keeps its ordinary defaults.
 
+- name: "Install the borderless CUPS backend"
+  # A backend rather than queue options, because CUPS has no way to express
+  # what this printer needs - see the long note at the top of the script. The
+  # mode matters: CUPS refuses to run a backend that is group- or
+  # world-writable, and runs one owned by root with mode 0500 or 0700 as root,
+  # which is what reaching the device needs.
+  when: "printing_cups_borderless_backend | bool"
+  ansible.builtin.copy:
+    src: "cups-backend-borderless"
+    dest: "/usr/lib/cups/backend/borderless"
+    owner: "root"
+    group: "root"
+    mode: "u=rwx,g=,o="
+  notify: "Restart cups"
+
+- name: "Require ipptool for the borderless backend"
+  # The backend shells out to it. Named here rather than left to chance
+  # because a missing ipptool fails every job with an ERROR: line in the CUPS
+  # log and nothing on paper.
+  when: "printing_cups_borderless_backend | bool"
+  ansible.builtin.apt:
+    name: "cups-ipp-utils"
+    state: "present"
+
 - name: "Manage extra CUPS queues"
   when: "printing_cups_queues | length > 0"
   loop: "{{ printing_cups_queues | dict2items }}"
@@ -43,8 +67,14 @@
       before=$(snapshot)
 
       if ! lpstat -p "$q" >/dev/null 2>&1; then
+          # Created against creation_device_uri when one is given, because
+          # "-m everywhere" has to interrogate a real IPP device to generate
+          # the PPD and cannot do that through a custom backend scheme. The
+          # final device_uri is set in the second call below, which converges
+          # it on every run - so changing the URI in host_vars is enough and
+          # the queue does not have to be deleted by hand.
           lpadmin -p "$q" \
-              -v {{ cups_queue.value.device_uri | quote }} \
+              -v {{ (cups_queue.value.creation_device_uri | default(cups_queue.value.device_uri)) | quote }} \
               -m {{ cups_queue.value.model | default('everywhere') | quote }} \
               -D {{ cups_queue.value.description | default(cups_queue.key) | quote }} \
               -L {{ cups_queue.value.location | default('') | quote }} \
@@ -52,6 +82,7 @@
       fi
 
       lpadmin -p "$q" \
+        -v {{ cups_queue.value.device_uri | quote }} \
         {% for opt_key, opt_value in (cups_queue.value.options | default({})).items() %}
         -o {{ (opt_key ~ '=' ~ opt_value) | quote }} \
         {% endfor %}
