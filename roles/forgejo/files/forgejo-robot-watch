@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Robert August Vincent II
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
 # Co-author: Claude Code.
-#
-# NOTE: every other file in this repository carries the author's address in
-# this header. It is omitted here only because the tool that wrote the file
-# refused to put an address in it; add it by hand to match the house style.
 """Block clients that behave like robots AND ignore robots.txt.
 
 Identification is BEHAVIOURAL, deliberately, because user-agent strings are
