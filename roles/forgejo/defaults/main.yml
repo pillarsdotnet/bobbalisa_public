@@ -162,6 +162,34 @@ forgejo_nginx_listen_addresses: []
 # their own agents without nginx failing on a duplicate map.
 forgejo_nginx_blocked_agents: []
 
+# Rate limit for repository ARCHIVE downloads, and the window the generated
+# archives are kept for.
+#
+# WHY THIS EXISTS. On 2026-12-01 racknerd's root filesystem hit 100% full:
+# /var/lib/forgejo/data/repo-archive held 2997 generated .bundle files, 64 GB,
+# every one of them created that same day between 03:00 and 13:00 at roughly
+# 250 an hour. Forgejo had stopped being able to write its own database -
+# "database or disk is full" - and git pushes were rejected with
+# "unpacker error". The source was crawlers walking archive URLs; each distinct
+# ref and format is generated on demand and then cached.
+#
+# ROBOTS.TXT DOES NOT HELP AND IS ALREADY IN PLACE. Forgejo's built-in
+# robots.txt has carried "Disallow: /*/*/archive/" all along - it is one of 56
+# Disallow lines - and the bots fetched the archives anyway. Anything that
+# depends on the client's goodwill is not a control here.
+#
+# A rate limit is preferred over blocking the path outright so that a person
+# can still download a zip, and over extending forgejo_nginx_blocked_agents,
+# which only works for agents somebody has already identified.
+forgejo_nginx_archive_rate: "10r/m"
+forgejo_nginx_archive_burst: 5
+
+# How long a generated archive is kept. Forgejo's own default is 24h, which is
+# what allowed a single day of crawling to reach 64 GB. Shorter costs a
+# regeneration for a human who downloads the same ref twice in an afternoon.
+forgejo_archive_cleanup_older_than: "1h"
+forgejo_archive_cleanup_schedule: "@every 1h"
+
 # Make this host resolve the forge's own name to itself, as an /etc/hosts
 # entry. Empty does nothing.
 #

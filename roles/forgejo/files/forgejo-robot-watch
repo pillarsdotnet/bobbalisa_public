@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Robert August Vincent II
+# Co-author: Claude Code.
+#
+# NOTE: every other file in this repository carries the author's address in
+# this header. It is omitted here only because the tool that wrote the file
+# refused to put an address in it; add it by hand to match the house style.
+"""Block clients that behave like robots AND ignore robots.txt.
+
+Identification is BEHAVIOURAL, deliberately, because user-agent strings are
+worthless here: the crawlers that filled racknerd's disk on 2026-12-01 - 2997
+generated bundles, 64 GB, in a single day - arrived under many agents and from
+scattered addresses. What they had in common was a machine's cadence.
+
+A (source address, user-agent) pair is presumed to be a robot when it fetches
+at least --min-hits URLs in a row with every gap shorter than --max-gap AND
+the gaps near-identical, within --jitter of each other. The REGULARITY is the
+signal, not the speed: a person clicking through a repository produces gaps of
+wildly differing length, while a loop produces the same gap over and over.
+
+Being a robot is NOT grounds for blocking. Blocking happens only when such a
+client also fetches a path robots.txt forbids. Forgejo's own robots.txt
+already carries 56 Disallow lines, "/*/*/archive/" among them, so a crawler
+that honours it costs nothing and is left alone; one that ignores it has
+announced it will not be managed politely.
+
+Writes an nginx include of "deny" lines. Nothing is blocked without --apply.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+# nginx "combined" log. Trailing fields beyond the user-agent are ignored, so a
+# log_format with extras still parses.
+LOG_RE = re.compile(
+    r'^(?P<ip>\S+) \S+ \S+ \[(?P<ts>[^\]]+)\] '
+    r'"(?P<method>\S+) (?P<path>\S*) [^"]*" '
+    r'(?P<status>\d{3}) \S+ "[^"]*" "(?P<ua>[^"]*)"'
+)
+TS_FMT = "%d/%b/%Y:%H:%M:%S %z"
+
+
+def parse_robots(text: str) -> list[re.Pattern]:
+    """Disallow rules from the "User-agent: *" block only.
+
+    A robot that ignores robots.txt also ignores which agent block applies to
+    it, so the wildcard block is the honest test of "was this forbidden".
+    """
+    pats, in_star = [], False
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or ":" not in line:
+            continue
+        field, _, value = (p.strip() for p in line.partition(":"))
+        if field.lower() == "user-agent":
+            in_star = value == "*"
+        elif field.lower() == "disallow" and in_star and value:
+            # robots.txt globbing: * is any run of characters, $ anchors the
+            # end, everything else is literal. Anchored at the start, because
+            # Disallow values are path prefixes.
+            body = value.rstrip("$")
+            rx = "".join(".*" if c == "*" else re.escape(c) for c in body)
+            pats.append(re.compile("^" + rx + ("$" if value.endswith("$") else "")))
+    return pats
+
+
+def read_logs(paths: list[Path], since: float):
+    for p in paths:
+        if not p.exists():
+            continue
+        opener = open
+        if p.suffix == ".gz":
+            import gzip
+
+            opener = gzip.open
+        try:
+            with opener(p, "rt", errors="replace") as fh:
+                for line in fh:
+                    m = LOG_RE.match(line)
+                    if not m:
+                        continue
+                    try:
+                        when = datetime.strptime(m["ts"], TS_FMT).timestamp()
+                    except ValueError:
+                        continue
+                    if when >= since:
+                        yield when, m["ip"], m["path"], m["ua"]
+        except OSError as exc:
+            print(f"warning: {p}: {exc}", file=sys.stderr)
+
+
+def _regular(run: list[float], jitter: float) -> bool:
+    gaps = [b - a for a, b in zip(run, run[1:])]
+    if len(gaps) < 2:
+        return False
+    # "Fixed" means the SPREAD of the gaps is small, not that they are equal:
+    # a scheduler and a network add a little noise to an otherwise exact loop.
+    return (max(gaps) - min(gaps)) <= jitter
+
+
+def robotic(times: list[float], min_hits: int, max_gap: float, jitter: float) -> bool:
+    """True if any run of >= min_hits requests has short, near-constant gaps."""
+    if len(times) < min_hits:
+        return False
+    run = [times[0]]
+    for prev, cur in zip(times, times[1:]):
+        if 0 <= cur - prev <= max_gap:
+            run.append(cur)
+        else:
+            if len(run) >= min_hits and _regular(run, jitter):
+                return True
+            run = [cur]
+    return len(run) >= min_hits and _regular(run, jitter)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="robots.txt-violating robot blocker")
+    ap.add_argument("--log", action="append", default=[], help="nginx access log (repeatable)")
+    ap.add_argument("--robots-url", default="http://127.0.0.1:3000/robots.txt")
+    ap.add_argument("--state", default="/var/lib/forgejo-robot-watch/state.json")
+    ap.add_argument("--out", default="/etc/nginx/forgejo-robot-blocklist.conf")
+    ap.add_argument("--window", type=float, default=3600, help="seconds of log to consider")
+    ap.add_argument("--min-hits", type=int, default=5)
+    ap.add_argument("--max-gap", type=float, default=10.0)
+    ap.add_argument("--jitter", type=float, default=1.5, help="max spread between gaps, seconds")
+    ap.add_argument("--expire-days", type=float, default=30)
+    ap.add_argument("--max-entries", type=int, default=5000)
+    ap.add_argument("--allow", action="append", default=[], help="CIDR never blocked (repeatable)")
+    ap.add_argument("--apply", action="store_true", help="write the blocklist and reload nginx")
+    args = ap.parse_args()
+
+    if not args.log:
+        print("no --log given", file=sys.stderr)
+        return 2
+
+    allow = []
+    for cidr in args.allow:
+        try:
+            allow.append(ipaddress.ip_network(cidr, strict=False))
+        except ValueError:
+            print(f"warning: ignoring bad --allow {cidr!r}", file=sys.stderr)
+
+    def allowlisted(ip: str) -> bool:
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return True  # unparseable: never block
+        return any(addr in net for net in allow)
+
+    try:
+        with urllib.request.urlopen(args.robots_url, timeout=20) as fh:
+            rules = parse_robots(fh.read().decode("utf-8", "replace"))
+    except Exception as exc:
+        print(f"cannot read {args.robots_url}: {exc}", file=sys.stderr)
+        return 3
+    if not rules:
+        # Refusing to continue is deliberate. With no rules every client looks
+        # compliant, so a silent failure here would quietly disable blocking
+        # while still reporting success.
+        print("robots.txt gave no Disallow rules for '*' - refusing to run", file=sys.stderr)
+        return 3
+
+    since = time.time() - args.window
+    hits: dict[tuple[str, str], list[float]] = defaultdict(list)
+    violated: dict[tuple[str, str], str] = {}
+    for when, ip, path, ua in read_logs([Path(p) for p in args.log], since):
+        key = (ip, ua)
+        hits[key].append(when)
+        if key not in violated and any(r.match(path) for r in rules):
+            violated[key] = path
+
+    verdicts = []
+    for (ip, ua), times in hits.items():
+        times.sort()
+        if not robotic(times, args.min_hits, args.max_gap, args.jitter):
+            continue
+        path = violated.get((ip, ua), "")
+        if not path:
+            verdicts.append(("robot-compliant", ip, ua, len(times), ""))
+        elif allowlisted(ip):
+            verdicts.append(("allowlisted", ip, ua, len(times), path))
+        else:
+            verdicts.append(("BLOCK", ip, ua, len(times), path))
+
+    now = time.time()
+    state_path = Path(args.state)
+    try:
+        state = json.loads(state_path.read_text())
+    except Exception:
+        state = {}
+    # Age out old entries FIRST, so a reassigned address is not blocked for
+    # ever on the strength of what its previous holder did.
+    state = {
+        ip: rec
+        for ip, rec in state.items()
+        if now - rec.get("last_seen", 0) < args.expire_days * 86400
+    }
+    for kind, ip, ua, n, path in verdicts:
+        if kind == "BLOCK":
+            rec = state.setdefault(ip, {"first_seen": now})
+            rec["last_seen"] = now
+            rec["hits"] = rec.get("hits", 0) + n
+            rec["ua"] = ua[:200]
+            rec["path"] = path[:200]
+
+    for row in sorted(verdicts):
+        kind, ip, ua, n, path = row
+        print(f"{kind:16} {ip:40} hits={n:<5} {path[:52]:52} {ua[:52]}")
+    to_block = [v for v in verdicts if v[0] == "BLOCK"]
+    print(
+        f"\n{len(hits)} client pairs seen, {len(verdicts)} robotic, "
+        f"{len(to_block)} violating, {len(state)} on the list after expiry"
+    )
+
+    if not args.apply:
+        print("(report only - pass --apply to write the blocklist and reload nginx)")
+        return 0
+
+    if len(state) > args.max_entries:
+        # Keep the most recent offenders, so the include cannot grow without
+        # bound and take nginx's config parse time with it.
+        state = dict(
+            sorted(state.items(), key=lambda kv: kv[1].get("last_seen", 0), reverse=True)[
+                : args.max_entries
+            ]
+        )
+
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(state, indent=1, sort_keys=True))
+
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    lines = [
+        "# Generated by forgejo-robot-watch. Do not edit by hand.",
+        f"# {len(state)} addresses, written {stamp}.",
+        "# Each fetched a path robots.txt forbids, at a machine's cadence.",
+        "",
+    ]
+    for ip, rec in sorted(state.items()):
+        seen = datetime.fromtimestamp(rec.get("last_seen", 0), timezone.utc).date()
+        lines.append(f"deny {ip};  # {seen} {rec.get('path', '')[:60]}")
+
+    out = Path(args.out)
+    previous = out.read_text() if out.exists() else ""
+    out.write_text("\n".join(lines) + "\n")
+
+    # Validate with the new file IN PLACE, because that is the only thing that
+    # proves the next reload will not fail. A malformed include takes the whole
+    # server down, so restore the previous content on rejection rather than
+    # leaving nginx unable to start.
+    test = subprocess.run(["nginx", "-t"], capture_output=True, text=True)
+    if test.returncode != 0:
+        out.write_text(previous or "# forgejo-robot-watch: reverted after nginx -t failure\n")
+        print(f"nginx -t REJECTED the blocklist, reverted: {test.stderr.strip()}", file=sys.stderr)
+        return 4
+
+    subprocess.run(["systemctl", "reload", "nginx"], check=False)
+    print(f"wrote {out} with {len(state)} entries and reloaded nginx")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

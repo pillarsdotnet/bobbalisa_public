@@ -1,0 +1,40 @@
+# Managed by kubuntu_bootstrap_ansible (roles/forgejo). Do not edit by hand.
+[Unit]
+Description=Block clients that behave like robots and ignore robots.txt
+Documentation=file:///usr/local/sbin/forgejo-robot-watch
+After=nginx.service forgejo.service
+
+[Service]
+# The host's own primary address is allowlisted from facts rather than
+# configured: forgejo-runner polls FetchTask from it at a perfectly regular
+# cadence - 39,439 hits in one measured day - so it is textbook robotic, and
+# blocking it would stop all CI.
+#
+# ansible_facts.default_ipv4, not ansible_default_ipv4: this repository does
+# not inject facts as top-level variables, and the bare name fails with
+# "'ansible_default_ipv4' is undefined".
+#
+# Explanatory prose stays HERE and never inside the ExecStart continuation
+# below: a Jinja comment there renders as a blank line, which silently ends
+# the continuation and truncates the command.
+Type=oneshot
+# Needs root: it reads nginx's logs, writes an include under /etc/nginx and
+# reloads the service.
+ExecStart=/usr/local/sbin/forgejo-robot-watch \
+    --log /var/log/nginx/access.log \
+    --log /var/log/nginx/access.log.1 \
+    --robots-url http://{{ forgejo_http_addr }}:{{ forgejo_http_port }}/robots.txt \
+    --window {{ forgejo_robot_watch_window }} \
+    --min-hits {{ forgejo_robot_watch_min_hits }} \
+    --max-gap {{ forgejo_robot_watch_max_gap }} \
+    --jitter {{ forgejo_robot_watch_jitter }} \
+    --expire-days {{ forgejo_robot_watch_expire_days }} \
+{% for cidr in forgejo_robot_watch_allow %}
+    --allow {{ cidr }} \
+{% endfor %}
+    --allow {{ ansible_facts.default_ipv4.address }}/32 \
+{% if forgejo_robot_watch_apply %}
+    --apply
+{% else %}
+    --window {{ forgejo_robot_watch_window }}
+{% endif %}

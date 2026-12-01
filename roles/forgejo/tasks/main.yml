@@ -200,6 +200,42 @@
         label: "{{ item.option }}={{ item.value | bool | lower }}"
       notify: "Restart Forgejo"
 
+    # Bound the generated-archive cache. Same guard and mechanism as the keys
+    # above: edit them, leave the rest of app.ini alone.
+    #
+    # Forgejo generates a repository archive on demand and caches it under
+    # data/repo-archive, deleting anything older than OLDER_THAN - whose
+    # default is 24h. On 2026-12-01 that was enough for crawlers to leave 2997
+    # bundles totalling 64 GB and fill racknerd's root filesystem, at which
+    # point Forgejo logged "database or disk is full" and git pushes were
+    # rejected with "unpacker error". The nginx rate limit is the primary
+    # control; this is the backstop that bounds the cache whoever asks.
+    #
+    # RUN_AT_START so a host that comes up with a full cache clears it without
+    # waiting out the schedule.
+    - name: "Bound how long generated repository archives are cached"
+      when: "forgejo_appini.stat.exists"
+      community.general.ini_file:
+        group: "{{ forgejo_group }}"
+        mode: "u=rw,g=r,o="
+        option: "{{ item.option }}"
+        owner: "root"
+        path: "{{ forgejo_config_dir }}/app.ini"
+        section: "cron.archive_cleanup"
+        value: "{{ item.value }}"
+      loop:
+        - option: "ENABLED"
+          value: "true"
+        - option: "RUN_AT_START"
+          value: "true"
+        - option: "SCHEDULE"
+          value: "{{ forgejo_archive_cleanup_schedule }}"
+        - option: "OLDER_THAN"
+          value: "{{ forgejo_archive_cleanup_older_than }}"
+      loop_control:
+        label: "{{ item.option }}={{ item.value }}"
+      notify: "Restart Forgejo"
+
     # Surgical rather than templated: /etc/hosts carries the distribution's
     # own entries and possibly another role's, so this edits one line and
     # leaves the rest alone.

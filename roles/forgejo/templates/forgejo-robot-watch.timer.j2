@@ -1,0 +1,13 @@
+# Managed by kubuntu_bootstrap_ansible (roles/forgejo). Do not edit by hand.
+[Unit]
+Description=Hourly scan for robots that ignore robots.txt
+
+[Timer]
+# Hourly, offset off the hour so it does not land with logrotate or the
+# forge's own cron. Persistent so a reboot does not skip a run.
+OnCalendar=*-*-* *:37:00
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target

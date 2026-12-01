@@ -57,6 +57,13 @@ server {
 
 {% endif %}
     location / {
+        # Applies to archive downloads ONLY: $forgejo_archive_key is empty for
+        # every other URI and nginx skips limit_req on an empty key, so the
+        # forge, the git endpoints and the package registry are untouched. See
+        # the map in conf.d/forgejo-blocked-agents.conf - crawlers filled this
+        # host's disk with 64 GB of generated bundles in a single day, with
+        # robots.txt already disallowing the path.
+        limit_req zone=forgejo_archive burst={{ forgejo_nginx_archive_burst }} nodelay;
         proxy_pass http://{{ forgejo_http_addr }}:{{ forgejo_http_port }};
         # 1.1, not the proxy default of 1.0: keepalive to the backend, and
         # chunked request bodies, which large package uploads use.
