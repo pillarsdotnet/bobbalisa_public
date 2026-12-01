@@ -25,7 +25,34 @@ bootstrap_serial_speed: 115200
 bootstrap_ssh_agent_forwarding: "yes"
 bootstrap_ssh_password: "no"
 bootstrap_ssh_port: 65432
-bootstrap_ssh_pubkey: "~/.ssh/id_pillarsdotnet.pub"
+bootstrap_ssh_pubkey: "~/.ssh/id_bobvincent.pub"
+
+# Public keys to REMOVE from the ansible account, as full authorized_keys
+# lines.
+#
+# THIS LIST IS NOT OPTIONAL TIDYING. ansible.posix.authorized_key with
+# state=present adds a key and never removes one, and exclusive=yes is not
+# used here, so a retired key stays authorised on every host forever - the
+# fleet keeps accepting it and nothing reports that it does. A key this
+# estate has stopped using must be named here or it is not actually gone.
+bootstrap_ssh_pubkeys_revoked: []
+
+# The ansible account's .ssh directory. Taken from the user module's own
+# result rather than hardcoded to /home/ansible, with a fallback for a
+# check-mode run on a host where the account does not exist yet.
+bootstrap_ansible_user_ssh_dir: >-
+  {{ (bootstrap_ansible_user.home | default("/home/ansible")) ~ "/.ssh" }}
+
+# Appended to sshd's PubkeyAcceptedAlgorithms, with a leading "+".
+#
+# ssh-mldsa44-ed25519 is the hybrid ML-DSA-44 + Ed25519 authentication key
+# type. OpenSSH 10.x implements it but leaves it OUT of the default
+# PubkeyAcceptedAlgorithms, on both ends. Without this the server never
+# offers it in server-sig-algs, the client then SKIPS the key
+# ("corresponding algorithm not in PubkeyAcceptedAlgorithms") and the only
+# symptom is Permission denied (publickey) - with no hint that the key was
+# never sent. Needs OpenSSH 10.0+ at BOTH ends.
+bootstrap_ssh_pubkey_algorithms: "+ssh-mldsa44-ed25519@openssh.com"
 bootstrap_ssh_x11_forwarding: "no"
 # NetworkManager wifi.powersave: 2 = disable, 3 = enable.
 bootstrap_wifi_powersave: "2"

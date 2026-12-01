@@ -7,6 +7,7 @@
     - "lxd"
     - "power"
 - name: "Create ansible user"
+  register: "bootstrap_ansible_user"
   ansible.builtin.user:
     name: "ansible"
     shell: "/bin/bash"
@@ -16,11 +17,53 @@
     content: "%sudo  ALL=(ALL)  NOPASSWD: ALL\n"
     dest: "/etc/sudoers.d/10-installer"
     mode: "u=r,g=r,o="
+# NOT ansible.posix.authorized_key, and this is not a style choice.
+#
+# That module validates the key type against a hardcoded VALID_SSH2_KEY_TYPES
+# allowlist. As of ansible.posix 2.2.2 the list still carries ssh-dss but has
+# no ML-DSA entry, so the estate key is rejected outright:
+#
+#   invalid key specified: ssh-mldsa44-ed25519@openssh.com AAAA...
+#
+# The task FAILS; it does not warn and carry on. lineinfile does not care what
+# a key line contains, so it is the way through until the collection catches
+# up. Revisit if a later ansible.posix learns the type.
+#
+# Matching is on the base64 blob, which is the key's real identity. Matching
+# the whole line would append a duplicate whenever only the comment changed,
+# and matching the type alone would overwrite an unrelated key of the same
+# type.
+- name: "Ensure the ansible user's .ssh directory exists"
+  # authorized_key used to do this; lineinfile will not.
+  #
+  # The group comes from the account, not from a literal: the primary
+  # group of "ansible" is "users" on some hosts here and "ansible" on
+  # others, so a hardcoded group rewrites ownership on half the estate
+  # every run.
+  ansible.builtin.file:
+    path: "{{ bootstrap_ansible_user_ssh_dir }}"
+    state: "directory"
+    owner: "ansible"
+    group: "{{ bootstrap_ansible_user.group | default(omit) }}"
+    mode: "u=rwx,g=,o="
 - name: "Deploy SSH Key to ansible user"
-  ansible.posix.authorized_key:
-    user: "ansible"
-    key: "{{ lookup('file', bootstrap_ssh_pubkey) }}"
-    state: "present"
+  ansible.builtin.lineinfile:
+    path: "{{ bootstrap_ansible_user_ssh_dir }}/authorized_keys"
+    regexp: "{{ lookup('file', bootstrap_ssh_pubkey).split()[1] | regex_escape }}"
+    line: "{{ lookup('file', bootstrap_ssh_pubkey) | trim }}"
+    create: true
+    owner: "ansible"
+    group: "{{ bootstrap_ansible_user.group | default(omit) }}"
+    mode: "u=rw,g=,o="
+- name: "Remove retired SSH keys from the ansible user"
+  # AFTER the deploy task above, never before it. Reversing the two would
+  # leave a window - and, if the deploy failed, an authorized_keys with
+  # nothing in it - on a host reachable only by key.
+  ansible.builtin.lineinfile:
+    path: "{{ bootstrap_ansible_user_ssh_dir }}/authorized_keys"
+    regexp: "{{ item.split()[1] | regex_escape }}"
+    state: "absent"
+  loop: "{{ bootstrap_ssh_pubkeys_revoked }}"
 - name: "Hide ansible user from gui login"
   when: bootstrap_gui | bool
   block:

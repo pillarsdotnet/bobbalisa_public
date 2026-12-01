@@ -13,9 +13,44 @@
     mode: "u=rw,g=r,o=r"
   notify: "Restart ssh.service"
 - name: "PasswordAuthentication"
+  # THE "10-" PREFIX IS THE WHOLE POINT OF THIS TASK, not decoration.
+  #
+  # sshd reads /etc/ssh/sshd_config.d/*.conf in lexical order and keeps
+  # the FIRST value it sees for a keyword. racknerd is a cloud image and
+  # carries 50-cloud-init.conf, which sets "PasswordAuthentication yes".
+  # A digit sorts before a letter, so that file beat the unprefixed name
+  # this task used to write, and the host accepted passwords on a public
+  # IP while the role reported success. Measured 2026-11-30: sshd -T said
+  # "PasswordAuthentication yes" with this role's "no" sitting right
+  # there in the directory, unread.
+  #
+  # Only this keyword is prefixed, because only this keyword is contested
+  # - racknerd's cloud-init drop-in sets nothing else, and renaming the
+  # Port drop-in to chase a hypothetical conflict is how a fleet locks
+  # itself out. Prefix another one when something actually fights it.
   ansible.builtin.copy:
     content: "PasswordAuthentication {{ bootstrap_ssh_password }}\n"
-    dest: "/etc/ssh/sshd_config.d/PasswordAuthentication.conf"
+    dest: "/etc/ssh/sshd_config.d/10-PasswordAuthentication.conf"
+    mode: "u=rw,g=r,o=r"
+  notify: "Restart ssh.service"
+- name: "Remove the superseded unprefixed PasswordAuthentication drop-in"
+  # Left behind on every host the old name was deployed to. Harmless
+  # where it is now outranked, but two files setting one keyword is a
+  # trap for the next person reading the directory.
+  ansible.builtin.file:
+    path: "/etc/ssh/sshd_config.d/PasswordAuthentication.conf"
+    state: "absent"
+  notify: "Restart ssh.service"
+- name: "PubkeyAcceptedAlgorithms"
+  # ORDERING TRAP: sshd reads /etc/ssh/sshd_config.d/*.conf in lexical
+  # order and keeps the FIRST value it sees for a keyword, so a cloud image
+  # drop-in named 50-cloud-init.conf beats any file whose name starts with a
+  # letter - see the PasswordAuthentication task below, which was defeated
+  # exactly that way. No cloud-init drop-in sets THIS keyword, so the name
+  # below wins today; give it a numeric prefix below 50 if one ever does.
+  ansible.builtin.copy:
+    content: "PubkeyAcceptedAlgorithms {{ bootstrap_ssh_pubkey_algorithms }}\n"
+    dest: "/etc/ssh/sshd_config.d/PubkeyAcceptedAlgorithms.conf"
     mode: "u=rw,g=r,o=r"
   notify: "Restart ssh.service"
 - name: "Change SSH Port"
