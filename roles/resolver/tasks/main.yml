@@ -23,6 +23,44 @@
         src: "resolved.conf.j2"
       notify: "Restart the system resolver"
 
+    # Separate from the file above, and applied even when that file is left
+    # alone: FallbackDNS is a global-only setting, and a portable host that
+    # wants no network-specific servers written into resolved.conf still wants
+    # no public fallback. A drop-in is parsed after resolved.conf, so this
+    # also overrides a FallbackDNS line already in that file.
+    # The directory is not shipped by the package on every release, and copy
+    # does not create a missing parent.
+    - name: "Make sure the resolver has a drop-in directory"
+      when: "resolver_disable_public_fallback | bool"
+      ansible.builtin.file:
+        group: "root"
+        mode: "u=rwx,g=rx,o=rx"
+        owner: "root"
+        path: "/etc/systemd/resolved.conf.d"
+        state: "directory"
+
+    - name: "Disable the fallback nameservers"
+      when: "resolver_disable_public_fallback | bool"
+      ansible.builtin.copy:
+        content: |
+          # Managed by kubuntu_bootstrap_ansible (roles/resolver).
+          #
+          # An empty FallbackDNS disables systemd-resolved's built-in fallback
+          # list, which is Cloudflare and Google. Not listing a public
+          # resolver in DNS= does NOT do this: the built-in list is consulted
+          # whenever resolved decides the configured servers are unavailable,
+          # and on a split-horizon network it answers internal names with
+          # external addresses and caches them. See
+          # resolver_disable_public_fallback in the role defaults for what
+          # that looked like on bobse16.
+          [Resolve]
+          FallbackDNS=
+        dest: "/etc/systemd/resolved.conf.d/10-no-public-fallback.conf"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+        owner: "root"
+      notify: "Restart the system resolver"
+
     # NetworkManager keeps its own per-link servers, and systemd-resolved
     # prefers those of the default-route link over the global ones. Leaving
     # them unset here is how a host ends up with a correct resolved.conf and
