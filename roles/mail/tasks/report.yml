@@ -1,0 +1,36 @@
+---
+# The records that have to be published by hand, printed with the values this
+# host actually holds rather than as a template to fill in.
+#
+# WHY THIS IS NOT AUTOMATED: the zone for this domain lives at the registrar's
+# DNS, not on this host. knot here is a hidden primary for the delegated
+# _acme-challenge zones ONLY - see roles/knot - so there is nothing on this
+# machine that can write an MX or a DKIM record.
+
+- name: "Read the DKIM public key"
+  # ONE LINE, AND NO PIPELINE THROUGH THE PRIVATE KEY. An earlier version of
+  # this task folded a multi-line command with YAML ">-", which put a newline
+  # before a pipe; bash then ran "openssl rsa -in <key>" on its own, and
+  # because the task failed Ansible printed its stdout - THE PRIVATE KEY -
+  # into the run log. That key had to be rotated. Do not reintroduce a form
+  # where a parse error can leave the private key on stdout.
+  #
+  # "openssl pkey -pubout -outform DER | base64" is the whole p= value
+  # directly: DKIM publishes base64 of the DER SubjectPublicKeyInfo, which is
+  # exactly what the PEM body is, so there is nothing to strip.
+  ansible.builtin.shell:
+    cmd: "set -o pipefail && openssl pkey -in {{ mail_dkim_key_path }}/{{ mail_domain }}.{{ mail_dkim_selector }}.key -pubout -outform DER | base64 -w0"
+    executable: "/bin/bash"
+  register: "mail_dkim_pub"
+  changed_when: false
+
+- name: "Show the DNS records still to publish"
+  ansible.builtin.debug:
+    msg:
+      - "A      {{ mail_hostname }}.  ->  {{ mail_listen_address }}   (already in place)"
+      - "PTR    {{ mail_listen_address }}  ->  {{ mail_hostname }}.   (set by the provider)"
+      - "MX     {{ mail_domain }}.  10 {{ mail_hostname }}.   <- publish LAST, after testing"
+      - "TXT    {{ mail_domain }}.  v=spf1 a:{{ mail_hostname }} ~all"
+      - "TXT    {{ mail_dkim_selector }}._domainkey.{{ mail_domain }}.  v=DKIM1; k=rsa; p={{ mail_dkim_pub.stdout }}"
+      - "TXT    _dmarc.{{ mail_domain }}.  v=DMARC1; p=none; rua=mailto:postmaster@{{ mail_domain }}; fo=1"
+      - "Tighten SPF to -all and DMARC to quarantine then reject only after the rua reports look clean."

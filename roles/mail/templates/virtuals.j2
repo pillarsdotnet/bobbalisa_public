@@ -1,0 +1,29 @@
+# {{ ansible_managed }}
+#
+# Virtual recipients, in aliases(5) format: key, then one or MANY destinations
+# separated by commas.
+#
+# A FILE TABLE, NOT AN INLINE ONE, and that distinction is the whole reason
+# this file exists. Written inline in smtpd.conf as
+#
+#     table virtuals { "bob@d" = "bob, someone@gmail.com" }
+#
+# the quoted value is taken as a SINGLE destination, so every recipient was
+# refused at RCPT time with "550 Invalid recipient" - the address looked
+# unknown when in fact its expansion was unparseable. The manual documents the
+# comma-separated list for the file form, which splits correctly.
+#
+# THE LOCAL HALF IS THE SYSTEM USER, not the bare mailbox name. OpenSMTPD
+# validates a local expansion target with getpwnam even when the delivery
+# action carries "user", so expanding to "bob" - which is a Dovecot user and
+# not a system one - refused every recipient at RCPT time with
+# "550 Invalid recipient". Expanding to the one real system user satisfies
+# that check, and "rcpt-to" on the action is what keeps Dovecot receiving the
+# original address rather than "{{ mail_vmail_user }}".
+#
+# The remote half is re-injected and matches the outbound rule in smtpd.conf.
+{% for address, acct in mail_accounts | dictsort %}
+{%   set fwd = mail_forwards[address] | default('') %}
+{{ address }}{{ "\t" }}{{ mail_vmail_user }}{% if fwd %}, {{ fwd }}{% endif %}
+
+{% endfor %}

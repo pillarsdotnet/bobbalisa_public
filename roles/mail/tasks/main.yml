@@ -1,0 +1,104 @@
+---
+# Order matters here more than in most roles, and each step below says why it
+# sits where it does.
+
+- name: "Insist the role has what it needs before touching a running mail server"
+  # FIRST, AND FAIL LOUDLY. Half-applying this role leaves a host that accepts
+  # mail and cannot deliver it, which loses mail rather than merely breaking a
+  # service. Every value these tasks cannot invent is checked up front.
+  ansible.builtin.assert:
+    that:
+      - "mail_domain | length > 0"
+      - "mail_hostname | length > 0"
+      - "mail_listen_address | length > 0"
+      - "mail_tls_cert | length > 0"
+      - "mail_tls_key | length > 0"
+      - "mail_srs_key | length > 0"
+      - "mail_accounts | length > 0"
+      - "mail_accounts.values() | map(attribute='password_hash', default='') | select('equalto', '') | list | length == 0"
+    fail_msg: >-
+      roles/mail needs mail_domain, mail_hostname, mail_listen_address, the TLS
+      pair, mail_srs_key and at least one account with a non-empty
+      password_hash. The hashes live in group_vars/all/vault.yml.
+    success_msg: >-
+      {{ mail_accounts | length }} account(s) for {{ mail_domain }} on
+      {{ mail_hostname }}.
+
+- name: "Confirm the certificate is already issued"
+  # A SEPARATE, PRIOR CHECK rather than a condition inside the templating.
+  # Both daemons refuse to start without a readable certificate, and
+  # OpenSMTPD's failure arrives as "pki: unable to load certificate" with the
+  # service then dead and port 25 unanswered - so finding out here, before
+  # anything is rewritten, is the difference between a clear message and a
+  # dark MX.
+  #
+  # The role does not issue it: certbot on this host authenticates by
+  # dns-rfc2136 against the hidden knot primary, which needs a delegated
+  # _acme-challenge zone and its own TSIG key per certificate. That is a
+  # deliberate change in roles/knot plus an NS record at the registrar, not
+  # something to do as a side effect of configuring a mailbox.
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ mail_tls_cert }}"
+    - "{{ mail_tls_key }}"
+  register: "mail_tls_stat"
+  failed_when: "not mail_tls_stat.stat.exists"
+
+- name: "Install the mail software"
+  ansible.builtin.import_tasks: "packages.yml"
+
+- name: "Create the mailbox owner and its tree"
+  ansible.builtin.import_tasks: "accounts.yml"
+
+- name: "Refuse to restart anything while mail is in the queue"
+  # BEFORE the configuration tasks, not beside them. OpenSMTPD cannot reload -
+  # "systemctl reload" is rejected outright on this unit - so every change
+  # here ends in a restart, and a restart with envelopes in the queue risks
+  # the delivery in flight. A check in the same task as the action is not a
+  # gate.
+  ansible.builtin.command: "smtpctl show queue"
+  register: "mail_queue"
+  changed_when: false
+  failed_when: "mail_queue.stdout | trim | length > 0"
+
+- name: "Configure Dovecot"
+  # BEFORE OpenSMTPD, so the LMTP socket exists by the time OpenSMTPD is
+  # pointed at it. The reverse order leaves a window where mail is accepted
+  # and cannot be delivered.
+  ansible.builtin.import_tasks: "dovecot.yml"
+
+- name: "Restart what changed before anything else can fail"
+  # NOT COSMETIC, and this cost a broken run to learn. Handlers fire at the END
+  # of a play, so when a later task failed - the DNS report, of all things -
+  # the play aborted with new configuration on disk and both daemons still
+  # running the old one. The next run then saw every file as already correct,
+  # notified nothing, and left them stale: OpenSMTPD went on announcing the
+  # previous domain's hostname and Dovecot went on listening on plaintext 143,
+  # with "doveconf -n" reporting the new settings all the while.
+  #
+  # Flushing here makes each section's restart a consequence of that section,
+  # not of the play surviving to its end.
+  ansible.builtin.meta: "flush_handlers"
+
+- name: "Configure rspamd"
+  # Also before OpenSMTPD: the filter has to be runnable before a listener
+  # declares it, or every session fails on a filter that will not start.
+  ansible.builtin.import_tasks: "rspamd.yml"
+
+- name: "Restart what changed before anything else can fail"
+  # See the note on the first of these, after the Dovecot section.
+  ansible.builtin.meta: "flush_handlers"
+
+- name: "Configure OpenSMTPD"
+  ansible.builtin.import_tasks: "smtpd.yml"
+
+- name: "Restart what changed before anything else can fail"
+  # See the note on the first of these, after the Dovecot section.
+  ansible.builtin.meta: "flush_handlers"
+
+- name: "Open the ports"
+  ansible.builtin.import_tasks: "firewall.yml"
+
+- name: "Report what still has to happen in DNS"
+  ansible.builtin.import_tasks: "report.yml"

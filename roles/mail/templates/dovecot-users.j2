@@ -1,0 +1,26 @@
+# {{ ansible_managed }}
+#
+# Dovecot passwd-file, serving as BOTH passdb and userdb.
+#
+# TWO THINGS HAD TO BE RIGHT TOGETHER, and getting one without the other
+# produced two different misleading failures:
+#
+# 1. FULL POSITIONAL COLUMNS, not just user:hash. A passwd-file passdb is
+#    happy with two fields, but the USERDB needs uid, gid and home. With two
+#    fields LMTP refused every delivery with "550 5.1.1 User doesn't exist"
+#    while "doveadm auth test" still passed, because that exercises only the
+#    passdb.
+#
+# 2. KEYED ON THE BARE LOCAL PART, because Dovecot strips the domain before
+#    the lookup. Measured from its own auth debug: LMTP asks for the full
+#    address and the lookup then uses the local part -
+#      auth: master in: USER ... bob@{{ mail_domain }} protocol=lmtp
+#      auth(bob): passwd-file: lookup: user=bob
+#    so a file keyed on full addresses can never match. Keying on the local
+#    part also means a client may log in as either form.
+#
+# Columns: user:password:uid:gid:gecos:home:shell:extra
+{% for address, acct in mail_accounts | dictsort %}
+{%   set local = address.split('@')[0] %}
+{{ local }}:{{ acct.password_hash }}:{{ mail_vmail_uid }}:{{ mail_vmail_gid }}::{{ mail_vmail_home }}/{{ local }}::
+{% endfor %}

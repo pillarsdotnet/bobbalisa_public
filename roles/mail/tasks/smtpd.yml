@@ -1,0 +1,49 @@
+---
+- name: "Create the table directory"
+  ansible.builtin.file:
+    path: "/etc/mail"
+    state: "directory"
+    owner: "root"
+    group: "root"
+    mode: "0755"
+
+- name: "Deploy the virtual recipients, credentials and sender restrictions"
+  # 0640 root:opensmtpd. The credentials file holds password hashes and is read
+  # by OpenSMTPD's lookup process, which runs as that user - so the daemon can
+  # read it and no local account can.
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/mail/{{ item }}"
+    owner: "root"
+    group: "opensmtpd"
+    mode: "0640"
+  loop:
+    - "credentials"
+    - "senders"
+    - "virtuals"
+  notify: "Restart opensmtpd"
+
+- name: "Deploy smtpd.conf"
+  # backup: true deliberately. This replaces a configuration that was written
+  # by hand and has been serving a different domain, and the previous file is
+  # the only record of how that worked.
+  #
+  # validate runs "smtpd -n -f %s", so a template that would not parse fails
+  # the task and the live file is never replaced. OpenSMTPD cannot reload, so
+  # a bad config here means a restart into a dead MX - this is the check that
+  # prevents it.
+  ansible.builtin.template:
+    src: "smtpd.conf.j2"
+    dest: "/etc/smtpd.conf"
+    owner: "root"
+    group: "root"
+    mode: "0644"
+    backup: true
+    validate: "smtpd -n -f %s"
+  notify: "Restart opensmtpd"
+
+- name: "Enable OpenSMTPD"
+  ansible.builtin.systemd_service:
+    name: "opensmtpd"
+    state: "started"
+    enabled: true

@@ -1,0 +1,19 @@
+---
+# OpenSMTPD has no reload: "systemctl reload opensmtpd" fails with "Job type
+# reload is not applicable for unit opensmtpd.service". Measured here
+# 2026-12-01. So it is a restart, which is why every task that touches its
+# configuration runs behind the queue gate in tasks/main.yml.
+- name: "Restart opensmtpd"
+  ansible.builtin.systemd_service:
+    name: "opensmtpd"
+    state: "restarted"
+
+- name: "Restart dovecot"
+  ansible.builtin.systemd_service:
+    name: "dovecot"
+    state: "restarted"
+
+- name: "Restart rspamd"
+  ansible.builtin.systemd_service:
+    name: "rspamd"
+    state: "restarted"

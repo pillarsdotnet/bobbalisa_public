@@ -1,0 +1,66 @@
+# {{ ansible_managed }}
+#
+# Mail for {{ mail_domain }} on {{ mail_hostname }}.
+#
+# DO NOT EDIT ON THE HOST. roles/mail owns this file; see that role's defaults
+# for why each piece is shaped the way it is.
+
+srs key "{{ mail_srs_key }}"
+
+pki {{ mail_hostname }} cert "{{ mail_tls_cert }}"
+pki {{ mail_hostname }} key  "{{ mail_tls_key }}"
+
+# rspamd both filters and DKIM-signs. One filter rather than a separate
+# signer, because rspamd's dkim_signing module already does it and a second
+# daemon in the path is a second thing to debug.
+filter "rspamd" proc-exec "filter-rspamd"
+
+# Virtual recipients come from a FILE table, not an inline one - see the
+# header of virtuals.j2 for the "550 Invalid recipient" this cost.
+table virtuals file:/etc/mail/virtuals
+
+# Submission credentials, and the addresses each account may send as.
+#
+# THE SECOND TABLE IS NOT CALLED "senders". That is a reserved keyword - it is
+# the listen option below that consumes the table - and using it as a table
+# name is a syntax error on the table line AND on the listen line that refers
+# to it. Caught by this template's validate; the misleading part is that the
+# error points at the table, not at the collision.
+table credentials    file:/etc/mail/credentials
+table allowedsenders file:/etc/mail/senders
+
+table aliases file:/etc/aliases
+
+# ONE DIRECTIVE PER LINE, however long. smtpd.conf does NOT accept a backslash
+# continuation: wrapping these two listen lines for readability produced
+# "syntax error" on each of them, caught by this template's own validate
+# before the file was written.
+#
+# Port 25: the MX. Opportunistic TLS, because a sending server that cannot do
+# TLS must still be able to deliver - refusing it loses mail rather than
+# securing it.
+listen on {{ mail_listen_address }} port 25 tls pki {{ mail_hostname }} hostname "{{ mail_hostname }}" filter "rspamd"
+
+# Port 587: submission. tls-require, because this is OUR traffic and there is
+# no interoperability argument for letting a password cross in clear text.
+# "senders <allowedsenders>" stops an authenticated account sending as another.
+listen on {{ mail_listen_address }} port 587 tls-require pki {{ mail_hostname }} auth <credentials> senders <allowedsenders> hostname "{{ mail_hostname }}" filter "rspamd"
+
+listen on socket
+
+# "rcpt-to" IS LOAD-BEARING: without it the LMTP session's RCPT TO is the
+# expansion target - "{{ mail_vmail_user }}" - and Dovecot looks up the wrong
+# user. With it, Dovecot receives the original address, which is what its
+# passwd-file is keyed on.
+#
+# "user {{ mail_vmail_user }}" delivers every virtual mailbox as one system
+# user, so no address needs a shell account. Without it OpenSMTPD would look
+# the expanded local name up with getpwnam and fail.
+action "deliver"   lmtp "{{ mail_lmtp_socket }}" rcpt-to user {{ mail_vmail_user }} virtual <virtuals>
+action "outbound"  relay srs helo {{ mail_hostname }}
+action "local"     mbox alias <aliases>
+
+match from any   for domain "{{ mail_domain }}" action "deliver"
+match from local for local                      action "local"
+match auth from any for any                     action "outbound"
+match from local for any                        action "outbound"

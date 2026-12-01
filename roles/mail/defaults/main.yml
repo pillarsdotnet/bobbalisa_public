@@ -1,0 +1,129 @@
+---
+# Mail for one domain on one host: OpenSMTPD at the edge, rspamd filtering and
+# signing, Dovecot holding the mailboxes, and a forwarded copy to an external
+# address per account.
+#
+# WHY STORE AND FORWARD RATHER THAN FORWARD ONLY. A forward-only server keeps
+# no copy, so a rejection at the far end destroys the message and bounces it to
+# whoever sent it. That is a bad trade when the far end is a mailbox somebody
+# else controls and can restrict. Here the Maildir on this host is the
+# authoritative copy and the forward is a convenience, so losing the external
+# mailbox costs nothing but convenience.
+#
+# EVERY DESIGN CHOICE BELOW WAS CHECKED against the installed manuals rather
+# than remembered, because the two daemons changed incompatibly in the versions
+# Ubuntu 26.10 ships:
+#
+#   - Dovecot 2.4 renamed "mail_location" to mail_driver + mail_path, renamed
+#     ssl_cert/ssl_key to ssl_server_cert_file/ssl_server_key_file, and moved
+#     to %{var} templating. A 2.3-era config does not parse.
+#   - OpenSMTPD 7.8 delivery actions take "user username" to deliver every
+#     virtual user as one system user, which is what makes virtual mailboxes
+#     work without a shell account per address.
+mail_enabled: false
+
+# The domain this host accepts mail for.
+mail_domain: ""
+
+# The name this host calls itself: the pki name, the HELO it announces, the
+# name on its certificate, and the name its PTR must resolve to.
+#
+# ALL FOUR HAVE TO AGREE or deliverability suffers in ways that are hard to
+# attribute. Forward-confirmed reverse DNS means the PTR names this host and
+# that name resolves back to the same address; receivers check it and nothing
+# in a rejection message says so.
+mail_hostname: ""
+
+# The address OpenSMTPD binds. Named explicitly rather than "listen on all"
+# because this host also carries a libvirt bridge and a docker bridge, and a
+# mail daemon has no business on either.
+mail_listen_address: ""
+
+# Certificate and key. The role ASSERTS these exist rather than issuing them:
+# certbot here authenticates with dns-rfc2136 against the hidden knot primary,
+# one delegated _acme-challenge zone per certificate with its own TSIG key, and
+# minting a new zone is a deliberate change in roles/knot plus an NS record at
+# the registrar's DNS. Doing that silently from here would be the wrong place
+# for it.
+mail_tls_cert: ""
+mail_tls_key: ""
+
+# The accounts. One entry per address:
+#
+#   mail_accounts:
+#     "bob@example.org":
+#       password_hash: "{SHA512-CRYPT}$6$..."
+#
+# THE HASH BELONGS IN THE VAULT, not here, and it is the only secret this role
+# needs. Generate it from the password without ever writing the password down:
+#
+#   op item get <id> --fields label=password --reveal | openssl passwd -6 -stdin
+#
+# then prefix it with "{SHA512-CRYPT}". The prefix is deliberate: it makes the
+# value self-describing to Dovecot, so the configuration does not depend on a
+# default_password_scheme setting that somebody could later change underneath
+# it. The prefix is stripped for OpenSMTPD, whose credentials table wants the
+# bare crypt string.
+mail_accounts: {}
+
+# Where each account's mail is ALSO sent, as address -> external address. An
+# account absent from this map gets a mailbox and no forwarded copy.
+#
+# SEPARATE FROM mail_accounts ON PURPOSE. The hashes above are secret and live
+# in the vault; a forwarding address is not secret and belongs somewhere a
+# person can read it without decrypting anything. Keeping them in one mapping
+# would drag the readable half into the vault, where changes are invisible to
+# review.
+mail_forwards: {}
+
+# The system user that owns every mailbox, and where they live.
+#
+# ONE USER FOR ALL OF THEM. OpenSMTPD's "user" option on a delivery action
+# exists for exactly this - "virtual hosting where a single username is in
+# charge of handling delivery for all virtual users" - and it means no address
+# needs a shell account. Dovecot is told the same uid.
+mail_vmail_user: "vmail"
+mail_vmail_group: "vmail"
+mail_vmail_uid: 5000
+mail_vmail_gid: 5000
+mail_vmail_home: "/var/vmail"
+
+# The SRS key, for rewriting the envelope sender of a forwarded message.
+#
+# WITHOUT THIS, FORWARDING BREAKS SPF. A forwarded message arrives at the far
+# end from this host's address while still carrying the original sender's
+# domain in MAIL FROM, which that domain's SPF record does not authorise. SRS
+# rewrites the envelope sender into this domain so the check passes, and
+# reverses it if the message bounces. Vault it: it is a secret, and changing it
+# invalidates the reverse path of anything in flight.
+mail_srs_key: ""
+
+# Where OpenSMTPD reaches Dovecot. The default is Dovecot's own default socket
+# for the "lmtp" unix_listener under its base_dir.
+mail_lmtp_socket: "/run/dovecot/lmtp"
+
+# Ports to open, with the comment ufw records against each rule. 25 is already
+# open on this host for the MX; the other two are new.
+mail_firewall_ports:
+  - port: "587"
+    comment: "SMTP submission (authenticated)"
+  - port: "993"
+    comment: "IMAPS"
+
+# The DKIM selector published in DNS as <selector>._domainkey.<domain>.
+#
+# DATED, not "default" or "mail". A selector is how a key is retired: publish
+# the next one beside the old, move signing to it, then withdraw the old once
+# nothing in flight was signed with it. A selector that names no date gives
+# nobody a reason to believe rotation is possible.
+mail_dkim_selector: "2026a"
+
+# Where rspamd keeps the signing key. GENERATED ON THE HOST and never put in
+# this repository: a DKIM private key is worth exactly as much as the domain's
+# outbound reputation, and a key in version control is a key in every clone.
+# The role creates it if absent and prints the public record to publish.
+mail_dkim_key_path: "/var/lib/rspamd/dkim"
+
+# Milliseconds rspamd may take before OpenSMTPD gives up on it. A filter that
+# hangs must not hold the session open for ever.
+mail_rspamd_timeout: 10000

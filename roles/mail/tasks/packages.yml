@@ -1,0 +1,28 @@
+---
+- name: "Install OpenSMTPD, Dovecot, rspamd and redis"
+  # All from Ubuntu's own archive on 26.10 - no third-party repository is
+  # needed, which was worth checking before planning around one:
+  #   dovecot-core/imapd/lmtpd 1:2.4.4   rspamd 4.0.1
+  #   opensmtpd-filter-rspamd 0.1.8      redis-server 5:8.0.6
+  #
+  # NOT opensmtpd-filter-dkimsign: rspamd signs DKIM itself, so a separate
+  # signer would be a second daemon in the delivery path doing a job that is
+  # already done.
+  ansible.builtin.apt:
+    name:
+      - "opensmtpd"
+      - "opensmtpd-filter-rspamd"
+      - "dovecot-core"
+      - "dovecot-imapd"
+      - "dovecot-lmtpd"
+      - "rspamd"
+      - "redis-server"
+    state: "present"
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: "Enable redis for rspamd's statistics"
+  ansible.builtin.systemd_service:
+    name: "redis-server"
+    state: "started"
+    enabled: true

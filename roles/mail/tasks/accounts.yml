@@ -1,0 +1,60 @@
+---
+- name: "Create the group that owns every mailbox"
+  ansible.builtin.group:
+    name: "{{ mail_vmail_group }}"
+    gid: "{{ mail_vmail_gid }}"
+    system: true
+
+- name: "Create the mailbox owner"
+  # A FIXED UID, not whatever the next free one happens to be. Dovecot's
+  # first_valid_uid/last_valid_uid pin this exact number, and a Maildir tree
+  # restored onto a host where the user was recreated with a different uid is
+  # a tree nothing can read.
+  ansible.builtin.user:
+    name: "{{ mail_vmail_user }}"
+    uid: "{{ mail_vmail_uid }}"
+    group: "{{ mail_vmail_group }}"
+    home: "{{ mail_vmail_home }}"
+    shell: "/usr/sbin/nologin"
+    system: true
+    create_home: false
+
+- name: "Create the mailbox root"
+  ansible.builtin.file:
+    path: "{{ mail_vmail_home }}"
+    state: "directory"
+    owner: "{{ mail_vmail_user }}"
+    group: "{{ mail_vmail_group }}"
+    # 0750, so the tree is not world-readable. Dovecot runs as this user and
+    # needs nothing wider; anything that does is misconfigured.
+    mode: "0750"
+
+- name: "Create each mailbox home"
+  # Dovecot would create these on first delivery, but creating them here means
+  # a brand new account can be logged into and checked BEFORE anybody sends it
+  # anything - which is how you find out the password works without asking
+  # someone to send a test message.
+  ansible.builtin.file:
+    path: "{{ mail_vmail_home }}/{{ item.key.split('@')[0] }}"
+    state: "directory"
+    owner: "{{ mail_vmail_user }}"
+    group: "{{ mail_vmail_group }}"
+    mode: "0700"
+  loop: "{{ mail_accounts | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: "Create each Maildir so a new account works before its first message"
+  # Dovecot autocreates these on first delivery, but creating them here means
+  # a new mailbox can be logged into and checked before anybody sends it
+  # anything - and it makes the first delivery one less thing that has to go
+  # right at the moment mail actually arrives.
+  ansible.builtin.file:
+    path: "{{ mail_vmail_home }}/{{ item.0.key.split('@')[0] }}/Maildir/{{ item.1 }}"
+    state: "directory"
+    owner: "{{ mail_vmail_user }}"
+    group: "{{ mail_vmail_group }}"
+    mode: "0700"
+  loop: "{{ mail_accounts | dict2items | product(['cur', 'new', 'tmp']) | list }}"
+  loop_control:
+    label: "{{ item.0.key }}/{{ item.1 }}"

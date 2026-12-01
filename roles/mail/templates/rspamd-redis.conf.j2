@@ -1,0 +1,6 @@
+# {{ ansible_managed }}
+#
+# rspamd keeps its bayes statistics, fuzzy and ratelimit state in redis. On a
+# host this small it is a local unix socket, not a TCP port: nothing else uses
+# redis here and a listening port would be one more thing to firewall.
+servers = "127.0.0.1:6379";

@@ -1,0 +1,85 @@
+# {{ ansible_managed }}
+#
+# Dovecot 2.4 for {{ mail_domain }}. DO NOT EDIT ON THE HOST.
+#
+# 2.4 SPELLINGS, not 2.3 ones. Checked against the settings this package
+# actually ships, because the old names do not merely warn - Dovecot refuses
+# to start on an unknown setting:
+#   mail_location          -> mail_driver + mail_path
+#   ssl_cert / ssl_key     -> ssl_server_cert_file / ssl_server_key_file
+#   %u / %n                -> %{user} / %{user | username}
+
+protocols = imap lmtp
+
+ssl = required
+ssl_server_cert_file = {{ mail_tls_cert }}
+ssl_server_key_file = {{ mail_tls_key }}
+ssl_min_protocol = TLSv1.2
+
+# Maildir under one owner. "%{user | username}" takes the part before the @,
+# so "bob" and "bob@{{ mail_domain }}" are the same mailbox - which matters
+# because OpenSMTPD hands LMTP the bare local name while a mail client will
+# usually be configured with the full address.
+mail_driver = maildir
+mail_home = {{ mail_vmail_home }}/%{user | username}
+mail_path = %{home}/Maildir
+
+# CLEARED, and this was the last and best-hidden failure. The package's
+# 10-mail.conf sets
+#
+#     mail_inbox_path = /var/mail/%{user}
+#
+# an mbox-era default. With the maildir driver it makes INBOX a path under
+# /var/mail, which is root:mail drwxrwsr-x - so the delivery user cannot
+# create it and every LMTP delivery failed with
+#
+#     Failed to autocreate mailbox: Permission denied
+#
+# while the Maildir itself, its cur/new/tmp and the index log were all created
+# perfectly by the same user moments earlier. Clearing it makes INBOX the
+# Maildir, and delivery then logs "saved mail to INBOX".
+mail_inbox_path =
+
+first_valid_uid = {{ mail_vmail_uid }}
+last_valid_uid = {{ mail_vmail_uid }}
+
+auth_mechanisms = plain login
+
+passdb passwd-file {
+  # The domain is stripped before the lookup - Dovecot does this regardless of
+  # what is set here - so the passwd-file is keyed on the local part and both
+  # "bob" and "bob@{{ mail_domain }}" authenticate. Stated explicitly so the
+  # file's keys and this setting cannot drift apart.
+  auth_username_format = %{user | username}
+  passwd_file_path = /etc/dovecot/users
+}
+
+userdb passwd-file {
+  auth_username_format = %{user | username}
+  passwd_file_path = /etc/dovecot/users
+  # No "fields" block: uid, gid and home come from the file's own columns,
+  # which a passwd-file userdb requires anyway.
+}
+
+service lmtp {
+  unix_listener lmtp {
+    # Owned by the delivery user and nothing wider. OpenSMTPD performs the
+    # delivery as {{ mail_vmail_user }} - see "user" on its deliver action -
+    # so this needs no world-writable socket, which is what most
+    # OpenSMTPD-with-Dovecot recipes reach for.
+    user = {{ mail_vmail_user }}
+    group = {{ mail_vmail_group }}
+    mode = 0600
+  }
+}
+
+service imap-login {
+  # Plaintext IMAP is not merely discouraged here, it is not listening.
+  inet_listener imap {
+    port = 0
+  }
+  inet_listener imaps {
+    port = 993
+    ssl = yes
+  }
+}

@@ -1,0 +1,67 @@
+---
+- name: "Deploy the Dovecot passwd-file"
+  # 0640 root:dovecot. These are password hashes: readable by the daemon that
+  # checks them and by nothing else. Dovecot's auth process runs as root and
+  # drops privileges after reading it.
+  ansible.builtin.template:
+    src: "dovecot-users.j2"
+    dest: "/etc/dovecot/users"
+    owner: "root"
+    group: "dovecot"
+    mode: "0640"
+  notify: "Restart dovecot"
+
+- name: "Deploy the Dovecot configuration"
+  # Into conf.d, which Debian's dovecot.conf includes with a glob, rather than
+  # replacing dovecot.conf itself. That file carries the package's own
+  # dovecot_config_version and dovecot_storage_version declarations, which 2.4
+  # requires and which would have to be duplicated - and kept correct across
+  # upgrades - by anything that replaced it.
+  #
+  # 99- so it is read last and wins over the shipped defaults.
+  ansible.builtin.template:
+    src: "dovecot-local.conf.j2"
+    dest: "/etc/dovecot/conf.d/99-{{ mail_domain | replace('.', '-') }}.conf"
+    owner: "root"
+    group: "root"
+    mode: "0644"
+  notify: "Restart dovecot"
+
+- name: "Stop Dovecot offering system accounts"
+  # auth-system.conf.ext defines "passdb pam" and "userdb passwd", and
+  # 10-auth.conf includes it long BEFORE this role's 99- file. That ordering is
+  # the entire problem: LMTP uses the FIRST userdb and does not fall through on
+  # a miss, so every delivery was refused with
+  #
+  #   550 5.1.1 <bob@...> User doesn't exist
+  #
+  # while "doveadm user bob@..." reported the mailbox perfectly - because
+  # doveadm walks every userdb and LMTP does not. The two disagreeing is what
+  # made this expensive to find.
+  #
+  # Removing it is correct on its own terms as well: on a virtual-only mail
+  # server, no system account should be able to authenticate to IMAP.
+  #
+  # Edited in place rather than templated, because this file is the package's
+  # and carries its own documentation - the same reason roles/knot edits one
+  # line of knot.conf instead of rendering it.
+  ansible.builtin.replace:
+    path: "/etc/dovecot/conf.d/10-auth.conf"
+    regexp: '^!include auth-system\.conf\.ext\s*$'
+    replace: "#!include auth-system.conf.ext   # disabled by roles/mail: virtual users only"
+  notify: "Restart dovecot"
+
+- name: "Check the Dovecot configuration parses"
+  # doveconf EXITS NON-ZERO on an unknown setting, which is the failure mode
+  # that matters here: 2.4 renamed enough settings that a config written from
+  # 2.3 habits parses as garbage. Running it before the restart means a bad
+  # template fails the play instead of taking IMAP down.
+  ansible.builtin.command: "doveconf -n"
+  register: "mail_doveconf"
+  changed_when: false
+
+- name: "Enable Dovecot"
+  ansible.builtin.systemd_service:
+    name: "dovecot"
+    state: "started"
+    enabled: true

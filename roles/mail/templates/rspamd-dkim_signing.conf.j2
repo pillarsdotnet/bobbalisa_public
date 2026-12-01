@@ -1,0 +1,21 @@
+# {{ ansible_managed }}
+#
+# DKIM signing for outbound mail. The private key is generated on this host
+# and is NOT in version control - see mail_dkim_key_path in the role defaults.
+enabled = true;
+selector = "{{ mail_dkim_selector }}";
+path = "{{ mail_dkim_key_path }}/{{ mail_domain }}.{{ mail_dkim_selector }}.key";
+
+# Sign for this domain however the message presents itself. allow_username_mismatch
+# is required because OpenSMTPD hands rspamd an authenticated username that is
+# the bare local part, which does not equal the From address.
+allow_username_mismatch = true;
+use_domain = "header";
+sign_networks = "local";
+
+domain {
+  {{ mail_domain }} {
+    path = "{{ mail_dkim_key_path }}/{{ mail_domain }}.{{ mail_dkim_selector }}.key";
+    selector = "{{ mail_dkim_selector }}";
+  }
+}

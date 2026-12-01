@@ -1,0 +1,9 @@
+# {{ ansible_managed }}
+#
+# Which From/MAIL FROM address each authenticated user may use. Keyed by the
+# name they authenticated as - both forms, matching credentials above.
+{% for address, acct in mail_accounts | dictsort %}
+{%   set local = address.split('@')[0] %}
+{{ local }} {{ address }}
+{{ address }} {{ address }}
+{% endfor %}

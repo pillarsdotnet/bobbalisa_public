@@ -1,0 +1,58 @@
+---
+- name: "Create the DKIM key directory"
+  ansible.builtin.file:
+    path: "{{ mail_dkim_key_path }}"
+    state: "directory"
+    owner: "_rspamd"
+    group: "_rspamd"
+    mode: "0750"
+
+- name: "Generate the DKIM signing key if there is not one"
+  # CREATE ONCE, NEVER OVERWRITE. Regenerating the key silently invalidates
+  # every signature already in the wild and breaks DKIM for anything still in
+  # transit, so "creates:" is load-bearing rather than an optimisation.
+  #
+  # The private key stays on this host. It is not in this repository and must
+  # not be: a DKIM key in version control is a DKIM key in every clone, and it
+  # is worth exactly as much as the domain's outbound reputation.
+  ansible.builtin.command:
+    cmd: >-
+      rspamadm dkim_keygen
+        -s {{ mail_dkim_selector }}
+        -d {{ mail_domain }}
+        -k {{ mail_dkim_key_path }}/{{ mail_domain }}.{{ mail_dkim_selector }}.key
+    creates: "{{ mail_dkim_key_path }}/{{ mail_domain }}.{{ mail_dkim_selector }}.key"
+  register: "mail_dkim_keygen"
+  notify: "Restart rspamd"
+
+- name: "Own the DKIM key as rspamd"
+  ansible.builtin.file:
+    path: "{{ mail_dkim_key_path }}/{{ mail_domain }}.{{ mail_dkim_selector }}.key"
+    owner: "_rspamd"
+    group: "_rspamd"
+    mode: "0400"
+
+- name: "Configure rspamd"
+  # local.d, which rspamd merges over its shipped defaults. Editing the files
+  # under /etc/rspamd directly would be overwritten by the package.
+  ansible.builtin.template:
+    src: "rspamd-{{ item }}.conf.j2"
+    dest: "/etc/rspamd/local.d/{{ item }}.conf"
+    owner: "root"
+    group: "root"
+    mode: "0644"
+  loop:
+    - "redis"
+    - "dkim_signing"
+  notify: "Restart rspamd"
+
+- name: "Check the rspamd configuration parses"
+  ansible.builtin.command: "rspamadm configtest"
+  register: "mail_rspamd_configtest"
+  changed_when: false
+
+- name: "Enable rspamd"
+  ansible.builtin.systemd_service:
+    name: "rspamd"
+    state: "started"
+    enabled: true

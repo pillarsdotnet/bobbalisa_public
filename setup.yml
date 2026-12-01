@@ -55,6 +55,12 @@
     # be added without a full setup run.
     - role: "fileserver"
       tags: ["fileserver"]
+    # Off everywhere but the host that is the MX. Tagged like the two above,
+    # for the same reason: changing a mailbox should not require a full setup
+    # run against a host that also serves DNS, git and a game.
+    - role: "mail"
+      tags: ["mail"]
+      when: "mail_enabled | default(false) | bool"
     # Both off everywhere but the host asked to serve them, and both exist for
     # the same reason as "forgejo" above: a service that normally lives on
     # homelab needs somewhere else to be while that host is away. Tagged for

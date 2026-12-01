@@ -1,0 +1,13 @@
+---
+- name: "Open the submission and IMAPS ports"
+  # 25 is already open on this host for the MX and is deliberately not listed:
+  # re-adding an existing rule is harmless but it would move the comment ufw
+  # records against it, and that comment is how the ruleset explains itself.
+  community.general.ufw:
+    rule: "allow"
+    port: "{{ item.port }}"
+    proto: "tcp"
+    comment: "{{ item.comment }}"
+  loop: "{{ mail_firewall_ports }}"
+  loop_control:
+    label: "{{ item.port }} - {{ item.comment }}"
