@@ -8,3 +8,12 @@
   ansible.windows.win_service:
     name: "sshd"
     state: "restarted"
+
+# The spooler reads its monitors and the Protected Print setting at startup,
+# so those changes do nothing until it restarts. Safe only because
+# print_cleanup.yml refuses to run at all while a job is queued - a restart
+# mid-spool destroys that job.
+- name: "Restart the print spooler"
+  ansible.windows.win_service:
+    name: "Spooler"
+    state: "restarted"

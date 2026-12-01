@@ -1,0 +1,282 @@
+---
+# Remove the remains of printers this host no longer has, and assert that the
+# printers it does have are the ones it is supposed to have.
+#
+# WHY BOTHER WITH RESIDUE THAT NOTHING USES. Because it is read as current.
+# Every name below turned up while diagnosing a real fault and had to be
+# ruled out one at a time: the PrintService/Admin log carries "failed to
+# print on printer EPSONF54848 (ET-2980 Series)" four times, for a queue that
+# has not existed for months, and three of this host's six user hives list a
+# Brother and a Canon among their printers. None of it prints. All of it
+# costs time to dismiss.
+#
+# WHAT IS DELIBERATELY NOT TOUCHED HERE:
+#
+#   - The three printers themselves, and their WSD ports. A WSD port cannot
+#     be recreated by any cmdlet on this host - see the header of printing.yml
+#     and the note in host_vars/lisa-worktop.yml - and removing a printer
+#     garbage-collects its port with it. So this file never deletes a
+#     printer; it reports anything unexpected and leaves the decision to a
+#     person.
+#   - The Ne00:-Ne04: entries under HKLM\...\Windows NT\CurrentVersion\Ports.
+#     Those are a shared pool of per-user network-printer slots, referenced
+#     by the Devices values in several hives at once, and Windows manages
+#     them. Deleting one that another hive still names would break that
+#     hive's default printer for no gain.
+#   - Printer DRIVERS, because there is no third-party one to remove. Checked
+#     in the registry: the only drivers installed are Microsoft's.
+
+- name: "Refuse to touch the spooler while a job is in it"
+  # A separate, prior task on purpose. Several of the changes below restart
+  # the spooler, and a restart while a job is spooling destroys that job. A
+  # check in the same task as the action is not a gate.
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+
+      # An unreachable spooler is its OWN diagnosis, not "no jobs queued" and
+      # not a raw CimException. It happens after the Protected Print setting
+      # changes - see the flush_handlers note in print_logging.yml - and the
+      # remedy is a service restart, so say that rather than making the next
+      # person decode HRESULT 0x800706ba.
+      try { $printers = @(Get-Printer) }
+      catch {
+          $Ansible.Failed = $true
+          return "REFUSING: the spooler is not answering ($($_.Exception.Message.Trim())). " +
+                 "Restart the Spooler service and run this again."
+      }
+
+      $jobs = @()
+      foreach ($p in $printers) {
+          $jobs += @(Get-PrintJob -PrinterName $p.Name -ErrorAction SilentlyContinue)
+      }
+      $Ansible.Failed = $jobs.Count -gt 0
+      if ($jobs.Count -gt 0) {
+          "REFUSING: $($jobs.Count) job(s) queued: " +
+              (($jobs | ForEach-Object { "$($_.PrinterName)/$($_.Id) $($_.DocumentName)" }) -join '; ')
+      }
+      else { "no jobs queued on $($printers.Count) printer(s)" }
+  register: "windows_print_jobs_gate"
+  changed_when: false
+  check_mode: false
+
+- name: "Report the printers that exist"
+  # Read-only, and separate from any change, so --check tells the truth about
+  # this host rather than reporting every printer as "changed".
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      Get-Printer | Sort-Object Name | ForEach-Object { $_.Name }
+  register: "windows_print_present"
+  changed_when: false
+  check_mode: false
+
+- name: "Insist the printer list is exactly what it should be"
+  # An ASSERTION, not a correction, for the WSD reason in the header: a
+  # printer that should not be here needs a person to remove it, because
+  # getting it back is a trip through Settings > Add device.
+  when: "windows_print_keep_printers | length > 0"
+  ansible.builtin.assert:
+    that:
+      - "windows_print_present.output | default([]) | sort == windows_print_keep_printers | sort"
+    fail_msg: >-
+      Expected exactly {{ windows_print_keep_printers | sort | join(', ') }}
+      but this host has {{ windows_print_present.output | default([]) | sort | join(', ') }}.
+      Extra printers must be removed by hand - removing one destroys its WSD
+      port, which no cmdlet here can rebuild.
+    success_msg: >-
+      {{ windows_print_keep_printers | length }} printers, as expected:
+      {{ windows_print_present.output | default([]) | sort | join(', ') }}
+
+- name: "Set the default printer for every real user"
+  # PER USER, because that is the only place Windows keeps it: there is no
+  # machine-wide default printer. So this writes each loaded user hive
+  # directly rather than calling SetDefaultPrinter, which would only ever
+  # affect whichever account Ansible is connected as.
+  #
+  # LegacyDefaultPrinterMode=1 is the half that makes it stick. With it unset
+  # Windows "manages" the default and silently moves it to the last printer
+  # used, so a default set here would last until the next borderless print.
+  #
+  # The port alias in the Device value is read from that hive's own
+  # PrinterPorts/Devices entries rather than guessed: the aliases differ per
+  # user (Ne02: for one account, Ne04: for another) and a wrong one leaves
+  # the user with no working default at all.
+  when: "windows_print_default_printer | length > 0"
+  ansible.windows.win_powershell:
+    parameters:
+      Printer: "{{ windows_print_default_printer }}"
+    script: |
+      param($Printer)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      $out = @()
+
+      foreach ($hive in Get-ChildItem 'Registry::HKEY_USERS') {
+          $sid = $hive.PSChildName
+          # Skip the _Classes shadow hives and the service accounts: nobody
+          # prints as LOCAL SERVICE, and .DEFAULT is a template, not a user.
+          if ($sid -match '_Classes$') { continue }
+          if ($sid -notmatch '^S-1-5-21-') { continue }
+
+          $win = "Registry::HKEY_USERS\$sid\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows"
+          $dev = "Registry::HKEY_USERS\$sid\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Devices"
+          if (-not (Test-Path $win) -or -not (Test-Path $dev)) { continue }
+
+          $spec = (Get-ItemProperty -Path $dev -Name $Printer -ErrorAction SilentlyContinue).$Printer
+          if (-not $spec) { $out += "  $sid : no [$Printer] entry, left alone"; continue }
+
+          $want = "$Printer,$spec"
+          $have = (Get-ItemProperty -Path $win -Name Device -ErrorAction SilentlyContinue).Device
+          if ($have -ne $want) {
+              Set-ItemProperty -Path $win -Name Device -Value $want
+              $Ansible.Changed = $true
+              $out += "  $sid : default [$have] -> [$want]"
+          }
+          else { $out += "  $sid : default already [$want]" }
+
+          $mode = (Get-ItemProperty -Path $win -Name LegacyDefaultPrinterMode -ErrorAction SilentlyContinue).LegacyDefaultPrinterMode
+          if ($mode -ne 1) {
+              Set-ItemProperty -Path $win -Name LegacyDefaultPrinterMode -Value 1 -Type DWord
+              $Ansible.Changed = $true
+              $out += "  $sid : stopped Windows managing the default"
+          }
+      }
+      $out
+  register: "windows_print_default_set"
+
+- name: "Remove per-user leftovers of printers that are gone"
+  # THREE KEYS PER HIVE, and all three have to go together. Devices and
+  # PrinterPorts both list a printer by name, and Printers\Settings keeps a
+  # value per printer the user has opened. Clearing only one leaves the
+  # printer half-present and still visible to something.
+  #
+  # Driven by the keep-list rather than a list of names to delete, so a
+  # printer retired in future needs no change here.
+  when: "windows_print_keep_printers | length > 0"
+  ansible.windows.win_powershell:
+    parameters:
+      Keep: "{{ windows_print_keep_printers }}"
+    script: |
+      param($Keep)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      $out = @()
+
+      foreach ($hive in Get-ChildItem 'Registry::HKEY_USERS') {
+          $sid = $hive.PSChildName
+          if ($sid -match '_Classes$') { continue }
+
+          foreach ($leaf in 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Devices',
+                            'SOFTWARE\Microsoft\Windows NT\CurrentVersion\PrinterPorts',
+                            'Printers\Settings') {
+              $key = "Registry::HKEY_USERS\$sid\$leaf"
+              if (-not (Test-Path $key)) { continue }
+              foreach ($name in @((Get-Item $key).Property)) {
+                  if ($Keep -contains $name) { continue }
+                  Remove-ItemProperty -Path $key -Name $name
+                  $Ansible.Changed = $true
+                  $out += "  removed [$name] from $sid\$leaf"
+              }
+          }
+      }
+      if ($out.Count -eq 0) { "no per-user leftovers" } else { $out }
+  register: "windows_print_peruser_cleaned"
+
+- name: "Remove ports no printer uses"
+  # Named explicitly rather than inferred. A port with no printer is usually
+  # residue, but "usually" is not good enough to delete by rule: the WSD
+  # ports here would match such a rule for a moment during any printer
+  # rebuild, and losing one of those is expensive.
+  #
+  # The task still refuses to remove a port that IS in use, so a stale name
+  # left in the list after the port is reused cannot do damage.
+  when: "windows_print_remove_ports | length > 0"
+  ansible.windows.win_powershell:
+    parameters:
+      Ports: "{{ windows_print_remove_ports }}"
+    script: |
+      param($Ports)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      $out = @()
+
+      $inuse = @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Printers' |
+                 ForEach-Object { (Get-ItemProperty $_.PSPath -Name Port).Port })
+
+      foreach ($p in $Ports) {
+          if ($inuse -contains $p) { $out += "  REFUSED [$p]: a printer still uses it"; continue }
+          $hit = $false
+          foreach ($mon in Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors') {
+              $key = Join-Path $mon.PSPath "Ports\$p"
+              if (Test-Path $key) {
+                  Remove-Item -Path $key -Recurse -Force
+                  $Ansible.Changed = $true
+                  $hit = $true
+                  $out += "  removed port [$p] from monitor [$($mon.PSChildName)]"
+              }
+          }
+          $po = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Ports'
+          if ((Get-Item $po).Property -contains $p) {
+              Remove-ItemProperty -Path $po -Name $p
+              $Ansible.Changed = $true
+              $hit = $true
+              $out += "  removed port [$p] from the Ports list"
+          }
+          if (-not $hit) { $out += "  [$p] already absent" }
+      }
+      $out
+  register: "windows_print_ports_cleaned"
+  notify: "Restart the print spooler"
+
+- name: "Remove port monitors left behind by uninstalled drivers"
+  # A LANGUAGE MONITOR IS LOADED BY THE SPOOLER AT STARTUP, so one whose DLL
+  # went with its driver is not merely untidy - the spooler tries to load it
+  # every time it starts. Both entries here belong to a Canon MG3600 that is
+  # no longer installed.
+  #
+  # Refuses to remove a monitor that any printer or surviving port depends
+  # on, which is why this is safe to leave in the role permanently.
+  when: "windows_print_remove_monitors | length > 0"
+  ansible.windows.win_powershell:
+    parameters:
+      Monitors: "{{ windows_print_remove_monitors }}"
+    script: |
+      param($Monitors)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      $out = @()
+
+      $inuse = @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Printers' |
+                 ForEach-Object { (Get-ItemProperty $_.PSPath -Name Port).Port })
+
+      foreach ($m in $Monitors) {
+          $key = "HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors\$m"
+          if (-not (Test-Path $key)) { $out += "  [$m] already absent"; continue }
+
+          $ports = @()
+          if (Test-Path "$key\Ports") { $ports = @((Get-ChildItem "$key\Ports").PSChildName) }
+          $clash = @($ports | Where-Object { $inuse -contains $_ })
+          if ($clash.Count -gt 0) {
+              $out += "  REFUSED [$m]: owns port(s) in use: $($clash -join ', ')"
+              continue
+          }
+
+          $dll = (Get-ItemProperty $key -Name Driver -ErrorAction SilentlyContinue).Driver
+          Remove-Item -Path $key -Recurse -Force
+          $Ansible.Changed = $true
+          $out += "  removed monitor [$m] (driver was [$dll])"
+      }
+      $out
+  register: "windows_print_monitors_cleaned"
+  notify: "Restart the print spooler"
+
+- name: "Show what the cleanup did"
+  ansible.builtin.debug:
+    msg:
+      default: "{{ windows_print_default_set.output | default([]) }}"
+      per_user: "{{ windows_print_peruser_cleaned.output | default([]) }}"
+      ports: "{{ windows_print_ports_cleaned.output | default([]) }}"
+      monitors: "{{ windows_print_monitors_cleaned.output | default([]) }}"

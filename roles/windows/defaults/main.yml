@@ -185,3 +185,61 @@ windows_lid_close_action_dc: 1
 # close the lid" there rather than wondering why the machine ignores the lid.
 # It is hidden by default on this hardware.
 windows_lid_setting_unhide: true
+
+# ----------------------------------------------------- printing diagnostics --
+# Manage Windows Protected Print Mode: "enabled", "disabled", or "" to leave
+# whatever the host has alone.
+#
+# "" BY DEFAULT because it is a security setting and its owner is the person
+# using the machine. Set it per host, with the reason, and see the long note
+# at the top of tasks/print_logging.yml for what each setting costs - the
+# short version is that WPP sandboxes rendering and bars third-party drivers,
+# and that with it on this estate's Windows host logged print errors and
+# nothing else.
+#
+# IT IS REASSERTED ON EVERY CONVERGE, not set once. Windows enabled WPP on
+# lisa-worktop by itself - EnabledBy=1 with no policy behind it - so a host
+# that wants it off needs something that keeps putting it back.
+windows_print_protected_mode: ""
+
+# Channels to size, and the cap in megabytes. Zero leaves them alone.
+#
+# WHY A BIG NUMBER IS THE RIGHT ANSWER rather than a tidy one: the default is
+# 1MB, which held 1670 records - about eighteen months on a household
+# machine, but only because WPP had suppressed nearly all of them. With job
+# events flowing again a megabyte is a few weeks at most, and the whole value
+# of this log is being able to look back at a fault somebody only mentions
+# later. 100MB of disk against a printing problem nobody can reconstruct is
+# not a close call.
+windows_print_log_channel_mb: 0
+windows_print_log_channels:
+  - "Microsoft-Windows-PrintService/Operational"
+
+# Clear those channels. A ONE-SHOT: this discards the log, so it must never
+# be set in host_vars or the next converge destroys the record the rest of
+# this exists to keep. Pass it on the command line, deliberately:
+#
+#   ansible-playbook winsetup.yml -e windows_print_log_reset=true
+windows_print_log_reset: false
+
+# Remove the registry remains of printers this host no longer has, and assert
+# that the printers it does have are exactly windows_print_keep_printers.
+windows_print_cleanup: false
+
+# The printers this host is supposed to have, by exact name. The cleanup
+# treats every OTHER printer name it finds in a user hive as residue and
+# removes it, so this list is the definition of what is real.
+#
+# It does NOT create or delete printers - see the header of
+# tasks/print_cleanup.yml for why a printer here is only ever asserted.
+windows_print_keep_printers: []
+
+# The printer every user's default points at, by exact name. Empty leaves
+# each user's default alone.
+windows_print_default_printer: ""
+
+# Ports and port monitors to remove, by exact name. Both tasks refuse to
+# remove anything a printer still uses, so a name left here after the fact
+# cannot do harm.
+windows_print_remove_ports: []
+windows_print_remove_monitors: []

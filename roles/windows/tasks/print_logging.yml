@@ -1,0 +1,178 @@
+---
+# Make this host keep a usable record of its own printing.
+#
+# WHY IT HAD NONE. Windows Protected Print Mode was enabled here on
+# 2026-11-24 at 22:35:22 - by Windows itself, not by policy: the WPP key
+# carries EnabledBy=1 and HKLM\SOFTWARE\Policies\...\Printers held no other
+# value. Under WPP this host logs print ERRORS and nothing else. Measured in
+# Microsoft-Windows-PrintService/Operational, where the newest occurrence of
+# every job event type is the same moment, minutes before WPP came on:
+#
+#   id  what                     count  newest
+#   800 printing a document        270  2026-11-24 22:28
+#   801                            258  2026-11-24 22:28
+#   805                            258  2026-11-24 22:28
+#   842                            258  2026-11-24 22:28
+#   307 document printed           243  2026-11-24 22:28
+#
+# Nothing since. The cost was real: on 2026-12-01 four jobs sat in this
+# host's own spooler for about three hours and Windows recorded not one of
+# them, so acermagic's CUPS access_log - which shows the three-hour gap as an
+# ABSENCE - was the only evidence that they ever existed. The one event that
+# did survive is why errors are worth keeping: id 824, "A fatal error
+# occurred while printing job ChristmasPages-LINED-2025-154-MPP.pdf".
+#
+# A SWEEP FOUND NO SUBSTITUTE. Application, System, PrintService/{Admin,
+# Operational}, PrintService-USBMon/Debug, AppModel-Runtime/Admin and
+# TWinUI/Operational were all queried for records naming a job or a queue
+# since 2026-11-30: two hits in total, the 824 above and an 823 "default
+# printer changed". "wevtutil el" lists no WPP channel, so there is nowhere
+# else to look - the events are not being emitted at all.
+#
+# NOTE WHICH EVENTS MATTER FOR THE FAULT WE ACTUALLY HAD. Event 307 fires on
+# COMPLETION, so it would not have caught a job that never completed. 800
+# outnumbers 307 by 27 in the history above, which is the measurable sign
+# that 800 fires earlier in a job's life and survives a job that fails - so
+# turning the events back on does record a job that arrives and then sticks.
+
+- name: "Manage Windows Protected Print Mode"
+  # OFF HERE, DELIBERATELY, and set on every run rather than once: Windows
+  # turned it on by itself, so nothing stops it doing that again, and the
+  # whole point of this file is that the next time it does, the next converge
+  # undoes it.
+  #
+  # WHAT TURNING IT OFF COSTS, so the trade is on the record: WPP sandboxes
+  # rendering and refuses third-party print drivers. The second half costs
+  # nothing measurable here - this host has no third-party print driver
+  # installed at all. Checked in the registry rather than assumed: the only
+  # drivers present are Microsoft's enhanced Point and Print compatibility
+  # driver, IPP Class Driver, Print To PDF, Virtual Print Class Driver and
+  # Universal Print Class Driver. Both printers use the IPP Class Driver,
+  # which is as available with WPP off as with it on.
+  when: "windows_print_protected_mode | length > 0"
+  ansible.windows.win_regedit:
+    path: 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\WPP'
+    name: "WindowsProtectedPrintMode"
+    data: "{{ 1 if windows_print_protected_mode == 'enabled' else 0 }}"
+    type: "dword"
+  notify: "Restart the print spooler"
+
+- name: "Restart the spooler now, not at the end of the play"
+  # NOT OPTIONAL, and this cost a failed run to learn. Writing
+  # WindowsProtectedPrintMode leaves the spooler SERVICE reporting Running
+  # while its RPC endpoint stops answering: measured on lisa-worktop
+  # 2026-12-01, where Get-Printer returned "The spooler service is not
+  # reachable" (HRESULT 0x800706ba) with "Get-Service Spooler" saying
+  # Running in the same breath. Restarting the service cleared it; no reboot
+  # was needed, and no reboot flag was set.
+  #
+  # Handlers normally run at the END of the play, which is too late: every
+  # task after this one talks to the spooler, so the play died on the first
+  # of them with a raw CimException. Flushing here puts the restart between
+  # the change and its consequences.
+  #
+  # Printing is BROKEN between the registry write and this restart, which is
+  # the other reason not to defer it - on a laptop somebody is using, that
+  # window should be seconds.
+  ansible.builtin.meta: "flush_handlers"
+
+- name: "Size the printing event channels"
+  # wevtutil, because nothing else sets this: Limit-EventLog manages CLASSIC
+  # logs only and silently does not apply to a channel like this one.
+  #
+  # Raising maxSize does NOT clear the channel and does not need it cleared -
+  # the existing records stay. Only the reset task below discards anything.
+  #
+  # /rt:false is the half that matters as much as the size. A channel with
+  # retention TRUE stops accepting events when it fills instead of dropping
+  # its oldest, which turns a full log into a silent blind spot. The Debug
+  # channel of this very publisher ships that way - "retention: true,
+  # maxSize: 1052672" - so it is not a hypothetical.
+  when: "windows_print_log_channel_mb | int > 0"
+  loop: "{{ windows_print_log_channels }}"
+  loop_control:
+    loop_var: "windows_print_channel"
+  ansible.windows.win_powershell:
+    parameters:
+      Channel: "{{ windows_print_channel }}"
+      Megabytes: "{{ windows_print_log_channel_mb | int }}"
+    script: |
+      param($Channel, $Megabytes)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+
+      # The service stores whole 64KiB blocks, so ask for a multiple of that
+      # and the value read back afterwards is the value that was set.
+      $want = [int64]$Megabytes * 1MB
+      $want = [int64]([math]::Ceiling($want / 65536) * 65536)
+
+      $conf = @{}
+      foreach ($line in (& wevtutil gl $Channel)) {
+          if ($line -match '^\s*(maxSize|retention|enabled):\s*(\S+)\s*$') {
+              $conf[$Matches[1]] = $Matches[2]
+          }
+      }
+
+      $args = @()
+      if ([int64]$conf['maxSize'] -ne $want) { $args += "/ms:$want" }
+      if ($conf['retention'] -ne 'false')    { $args += '/rt:false' }
+      if ($conf['enabled']   -ne 'true')     { $args += '/e:true' }
+
+      if ($args.Count -gt 0) {
+          & wevtutil sl $Channel @args
+          if ($LASTEXITCODE -ne 0) { throw "wevtutil sl $Channel $args failed ($LASTEXITCODE)" }
+          $Ansible.Changed = $true
+      }
+
+      $after = @{}
+      foreach ($line in (& wevtutil gl $Channel)) {
+          if ($line -match '^\s*(maxSize|retention|enabled):\s*(\S+)\s*$') {
+              $after[$Matches[1]] = $Matches[2]
+          }
+      }
+      "$Channel : maxSize=$($after['maxSize']) retention=$($after['retention']) enabled=$($after['enabled'])"
+  register: "windows_print_channels_set"
+
+- name: "Show the channel settings"
+  ansible.builtin.debug:
+    msg: >-
+      {{ windows_print_channels_set.results | default([])
+         | map(attribute='output') | flatten }}
+
+- name: "Discard the pre-WPP printing history"
+  # A ONE-SHOT, AND IT MUST STAY ONE. Clearing a channel on every converge
+  # would destroy the very record this file exists to collect, so this is
+  # gated on a variable that is false by default and is deliberately NOT set
+  # in host_vars - run it with "-e windows_print_log_reset=true" and only
+  # when discarding the contents is the intent.
+  #
+  # What it discarded here on 2026-12-01: 1670 records reaching back to
+  # 2025-05-29, every one of them from before WPP and most of them naming
+  # queues that no longer exist - "Epson ET-2980 (CUPS)", "EPSON ET-2980
+  # Series (USB)", "EPSONF54848 (ET-2980 Series)", a Brother and a Canon.
+  # There is no backup. That was the request.
+  when:
+    - "windows_print_log_reset | bool"
+    - "windows_print_log_channel_mb | int > 0"
+  loop: "{{ windows_print_log_channels }}"
+  loop_control:
+    loop_var: "windows_print_channel"
+  ansible.windows.win_powershell:
+    parameters:
+      Channel: "{{ windows_print_channel }}"
+    script: |
+      param($Channel)
+      $ErrorActionPreference = 'Stop'
+      $before = (Get-WinEvent -ListLog $Channel).RecordCount
+      & wevtutil cl $Channel
+      if ($LASTEXITCODE -ne 0) { throw "wevtutil cl $Channel failed ($LASTEXITCODE)" }
+      $Ansible.Changed = $true
+      "$Channel : cleared, $before record(s) discarded"
+  register: "windows_print_channels_cleared"
+
+- name: "Say what was discarded"
+  when: "windows_print_log_reset | bool"
+  ansible.builtin.debug:
+    msg: >-
+      {{ windows_print_channels_cleared.results | default([])
+         | map(attribute='output') | flatten }}

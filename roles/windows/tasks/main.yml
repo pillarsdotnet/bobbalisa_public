@@ -9,6 +9,19 @@
   ansible.builtin.import_tasks: "printing.yml"
   when: windows_printers | length > 0
 
+- name: "Keep a record of this host's printing"
+  # After printing.yml, because it is about the queues that file adopts, and
+  # because the Protected Print setting it manages decides whether anything
+  # is logged at all.
+  ansible.builtin.import_tasks: "print_logging.yml"
+  when: >-
+    windows_print_protected_mode | length > 0
+    or windows_print_log_channel_mb | int > 0
+
+- name: "Clear out printers this host no longer has"
+  ansible.builtin.import_tasks: "print_cleanup.yml"
+  when: windows_print_cleanup | bool
+
 - name: "Configure scanning from the shared scanner"
   ansible.builtin.import_tasks: "scanning.yml"
   when: windows_scanner_escl_url | length > 0
