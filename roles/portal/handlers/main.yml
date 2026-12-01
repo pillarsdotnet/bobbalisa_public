@@ -1,0 +1,13 @@
+---
+- name: "Reload nginx for the portal"
+  ansible.builtin.systemd_service:
+    name: "nginx"
+    state: "reloaded"
+
+# Restart, not reload: oauth2-proxy reads its configuration once at startup
+# and has no reload path. A gate still running the previous allowlist is the
+# thing this handler exists to prevent.
+- name: "Restart oauth2-proxy"
+  ansible.builtin.systemd_service:
+    name: "oauth2-proxy"
+    state: "restarted"

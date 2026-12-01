@@ -1,0 +1,48 @@
+# {{ ansible_managed }}
+#
+# NO SECRETS IN THIS FILE. The client secret and the cookie secret arrive as
+# OAUTH2_PROXY_* environment variables from /etc/default/oauth2-proxy, which
+# systemd reads as root before the unit drops to its dynamic user. This file
+# is 0644 and meant to be readable, so that what the gate is doing can be
+# checked without unlocking anything.
+
+# Loopback only. nginx is the thing the network talks to.
+http_address = "{{ portal_oauth_listen }}"
+
+# A gate, not a proxy: nginx asks /oauth2/auth whether a request carries a
+# valid session and proxies the request itself. "static://202" gives
+# oauth2-proxy a trivially satisfiable upstream so it has one at all.
+upstreams = [ "static://202" ]
+
+provider = "google"
+client_id = "{{ portal_oauth_client_id }}"
+redirect_url = "https://{{ portal_server_name }}/oauth2/callback"
+
+# Exactly these addresses, read from a file, because oauth2-proxy has no flag
+# that takes a list of addresses - only email_domains, which would admit every
+# account at the provider.
+authenticated_emails_file = "/etc/oauth2-proxy/authenticated-emails"
+
+# And no domain. Empty means the emails file is the only thing that admits
+# anyone, which is the point.
+email_domains = []
+
+# Straight to Google rather than showing a "Sign in with Google" button first.
+# There is one provider, so the button is a click that asks nothing.
+skip_provider_button = true
+
+# nginx is in front, so trust its X-Forwarded-* and build the redirect from
+# them. Without this, oauth2-proxy sees the loopback connection and builds an
+# http:// redirect, which Google rejects.
+reverse_proxy = true
+
+cookie_secure = true
+cookie_httponly = true
+cookie_samesite = "lax"
+cookie_expire = "{{ portal_cookie_expire }}"
+cookie_refresh = "{{ portal_cookie_refresh }}"
+
+# Hand the signed-in address to the upstream. Nothing behind this gate reads
+# it today; it costs nothing and is what makes per-user behaviour possible
+# later without revisiting the gate.
+set_xauthrequest = true

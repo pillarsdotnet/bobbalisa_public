@@ -1,0 +1,94 @@
+---
+# A Google-authenticated public entry point to this host's local web services.
+#
+# WHAT PROBLEM THIS SOLVES. The printer's Web Config, CUPS and AirSane all
+# listen on this host and are reachable from the LAN without a password, which
+# is the right arrangement for a house. Reaching them from outside it meant an
+# ssh tunnel every time. This role puts one name on the public internet -
+# nginx terminating TLS, oauth2-proxy deciding who gets past it - and proxies
+# the named services behind that single gate.
+#
+# WHAT IT IS NOT. It is not a way to publish a service anonymously, and it
+# does not change how anything is reached on the LAN. The services keep
+# listening where they listened; this is a door in front of them, added, not
+# substituted. A visitor who is not on the allowlist gets as far as Google's
+# sign-in page and no further: nginx never forwards the request.
+#
+# Off everywhere until a host asks for it.
+portal_enabled: false
+
+# The public name. Must match the certificate below AND the host part of every
+# redirect URI registered with the OAuth client, or Google refuses the
+# exchange with redirect_uri_mismatch and the only clue is in the browser's
+# address bar.
+portal_server_name: ""
+
+# An EXISTING certificate. Like roles/forgejo, this role does not request one:
+# issuing a certificate is a one-time act with rate limits attached, and a
+# role that runs on every setup pass is the wrong place for it. See
+# roles/knot for the DNS-01 delegation that makes issuance possible for a host
+# that is not reachable on port 80 from outside.
+portal_tls_cert: ""
+portal_tls_key: ""
+
+# Addresses to bind for TLS, as a list. Empty means a wildcard "listen 443".
+#
+# The warning in roles/forgejo/defaults/main.yml applies here in full and is
+# worth repeating, because the failure is disproportionate: on a host where
+# another virtual host already binds 443 BY ADDRESS, a wildcard listen creates
+# a second, conflicting listen group for the same port, and nginx does not
+# merely drop this virtual host - the reload aborts and every other site on
+# the machine goes down with it. "nginx -t" cannot catch it, because -t never
+# binds a socket.
+portal_listen_addresses: []
+
+# The OAuth client. The ID is a public value and lives in plain host_vars; the
+# secret is vaulted and reaches the service through /etc/default/oauth2-proxy,
+# which systemd reads as root before the unit drops to its dynamic user.
+portal_oauth_client_id: ""
+portal_oauth_client_secret: ""
+
+# Signs and encrypts the session cookie. 16, 24 or 32 bytes, base64url:
+#
+#     openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+#
+# Generate it ONCE and vault it. Generating it per run would log every visitor
+# out on every setup pass, and generating it per host would make a second
+# portal a second sign-in rather than the same session.
+portal_cookie_secret: ""
+
+# Exactly who may through, as full email addresses. There is deliberately no
+# domain option here: oauth2-proxy's --email-domain would admit every account
+# at a provider, which for a household's Google addresses means everybody.
+#
+# An empty list is refused rather than defaulted. A gate that admits nobody is
+# useless and a gate that admits anybody is worse, so the role insists the
+# question be answered.
+portal_allowed_emails: []
+
+# What sits behind the gate, in nginx "location" order. Each entry:
+#
+#   - path: "/"                          # location prefix
+#     upstream: "http://127.0.0.1:65431" # scheme://host:port, no trailing /
+#     host_header: "localhost"           # optional; see below
+#     websocket: false                   # optional; adds Upgrade handling
+#
+# host_header EXISTS BECAUSE OF THE PRINTER. The ET-2980's embedded server
+# answers a request whose Host is anything but "localhost" with a 302 to
+# http://localhost:65431/ - so proxying with nginx's usual $host produces an
+# endless redirect, and the page never loads. Passing the Host the device
+# expects, and rewriting its Location headers back on the way out, is the
+# whole fix. Omit it and $host is passed, which is what a normal upstream
+# wants.
+portal_locations: []
+
+# Where oauth2-proxy listens. Loopback only, always: nginx is what the network
+# talks to, and a gate reachable around its own front door is not a gate.
+portal_oauth_listen: "127.0.0.1:4180"
+
+# Session lifetime. A week, refreshed hourly against Google - long enough that
+# a phone kept in a pocket is not signing in daily, short enough that removing
+# somebody from the allowlist takes effect within the hour rather than within
+# the month.
+portal_cookie_expire: "168h"
+portal_cookie_refresh: "1h"

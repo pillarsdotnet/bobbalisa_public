@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+#
+# Secrets for oauth2-proxy. systemd reads this as root (see the unit's
+# EnvironmentFile) before the service drops to its dynamic user, which is what
+# lets the file be 0600 root-owned while the service itself runs as nobody in
+# particular.
+#
+# Everything that is NOT a secret lives in /etc/oauth2-proxy/oauth2-proxy.cfg,
+# which is readable, so the gate's behaviour can be checked without unlocking
+# anything.
+OAUTH2_PROXY_CLIENT_SECRET={{ portal_oauth_client_secret }}
+OAUTH2_PROXY_COOKIE_SECRET={{ portal_cookie_secret }}

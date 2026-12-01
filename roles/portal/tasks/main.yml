@@ -1,0 +1,240 @@
+---
+# See defaults/main.yml for what this role is and what it deliberately is not.
+- name: "Publish local services behind a Google sign-in"
+  when: "portal_enabled | bool"
+  block:
+    # Every one of these has a failure mode that looks like something else, so
+    # they are checked here rather than discovered later:
+    #
+    #   no server name     -> nginx serves this vhost as the default server
+    #                         for the port, catching names it knows nothing
+    #                         about
+    #   no certificate     -> nginx -t fails and takes every other site on the
+    #                         host down with the reload
+    #   no client secret   -> oauth2-proxy exits at startup, nginx answers 500
+    #                         to every request, and the service looks broken
+    #                         rather than unconfigured
+    #   no cookie secret   -> same, and worse if a default were invented: a
+    #                         predictable key signs forgeable sessions
+    #   no allowed emails  -> the emails file is empty, so NOBODY gets in and
+    #                         the sign-in loop has no visible explanation
+    #   no locations       -> a certificate, a gate and nothing behind it
+    - name: "Check the portal has everything it cannot invent"
+      ansible.builtin.assert:
+        fail_msg: >-
+          portal_enabled is true but one of portal_server_name,
+          portal_tls_cert, portal_tls_key, portal_oauth_client_id,
+          portal_oauth_client_secret, portal_cookie_secret,
+          portal_allowed_emails or portal_locations is unset. These are site
+          wiring with no safe default; see roles/portal/defaults/main.yml.
+        quiet: true
+        that:
+          - "portal_server_name | length > 0"
+          - "portal_tls_cert | length > 0"
+          - "portal_tls_key | length > 0"
+          - "portal_oauth_client_id | length > 0"
+          - "portal_oauth_client_secret | length > 0"
+          - "portal_cookie_secret | length > 0"
+          - "portal_allowed_emails | length > 0"
+          - "portal_locations | length > 0"
+
+    # oauth2-proxy refuses to start on a cookie secret of the wrong length,
+    # and the message it gives names the decoded byte count rather than the
+    # string - so check it here, where the variable is in hand and the remedy
+    # (the openssl line in the defaults) is one comment away.
+    #
+    # Counted as characters rather than decoded. Decoding is what this wants
+    # to measure, but the value is base64URL with the padding stripped, which
+    # is exactly what b64decode refuses - and because an assert's fail_msg is
+    # rendered whether or not the assertion holds, a decode here fails the
+    # task even when the secret is correct. 16, 24 and 32 bytes are 22, 32 and
+    # 43 unpadded characters; padding is stripped first so a padded value
+    # passes too.
+    - name: "Check the cookie secret is 16, 24 or 32 bytes of base64url"
+      ansible.builtin.assert:
+        fail_msg: >-
+          portal_cookie_secret is
+          {{ portal_cookie_secret | regex_replace('=+$', '') | length }}
+          base64url characters; oauth2-proxy wants 16, 24 or 32 BYTES, which
+          is 22, 32 or 43. Generate one with:
+          openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+        quiet: true
+        that:
+          - "portal_cookie_secret | regex_replace('=+$', '') | length in [22, 32, 43]"
+
+    # The certificate is this role's responsibility to USE, not to obtain, and
+    # a missing one is the single most likely reason a portal run fails. Check
+    # it before nginx does, because nginx's reply is a rejected configuration
+    # that also refuses every unrelated site on the host.
+    - name: "Check the certificate this vhost will name exists"
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ portal_tls_cert }}"
+        - "{{ portal_tls_key }}"
+      register: "portal_cert_stat"
+
+    - name: "Report a certificate path that does not exist"
+      ansible.builtin.assert:
+        fail_msg: >-
+          {{ item.item }} does not exist on this host. This role does not
+          request certificates; issue one first - by DNS-01 against our own
+          primary, which is what roles/knot exists for - and then re-run.
+        quiet: true
+        that:
+          - "item.stat.exists"
+      loop: "{{ portal_cert_stat.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: "Install nginx and the authentication gateway"
+      ansible.builtin.apt:
+        auto_install_module_deps: true
+        name:
+          - "nginx"
+          - "oauth2-proxy"
+        state: "present"
+
+    # The allowlist. 0644 rather than 0600 because the unit runs as a
+    # DynamicUser - a different uid on every start - so there is no account to
+    # own a private copy. These are the household's own addresses rather than
+    # a credential, and the file is useless to anyone who cannot also present
+    # a Google session for one of them.
+    - name: "Deploy the allowlist"
+      ansible.builtin.copy:
+        content: "{{ portal_allowed_emails | join('\n') }}\n"
+        dest: "/etc/oauth2-proxy/authenticated-emails"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+        owner: "root"
+      notify: "Restart oauth2-proxy"
+
+    - name: "Deploy the gateway configuration"
+      ansible.builtin.template:
+        dest: "/etc/oauth2-proxy/oauth2-proxy.cfg"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+        owner: "root"
+        src: "oauth2-proxy.cfg.j2"
+      notify: "Restart oauth2-proxy"
+
+    # 0600 and root-owned. systemd reads an EnvironmentFile as root, before
+    # the unit drops privileges, so the service never needs to be able to read
+    # this itself. no_log because the task's diff would otherwise print the
+    # client secret into the run output.
+    - name: "Deploy the gateway secrets"
+      ansible.builtin.template:
+        dest: "/etc/default/oauth2-proxy"
+        group: "root"
+        mode: "u=rw,g=,o="
+        owner: "root"
+        src: "oauth2-proxy.default.j2"
+      no_log: true
+      notify: "Restart oauth2-proxy"
+
+    - name: "Enable the gateway"
+      ansible.builtin.systemd_service:
+        enabled: true
+        name: "oauth2-proxy"
+        state: "started"
+
+    - name: "Deploy the portal vhost"
+      ansible.builtin.template:
+        dest: "/etc/nginx/sites-available/portal.conf"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+        owner: "root"
+        src: "nginx-portal.conf.j2"
+      notify: "Reload nginx for the portal"
+
+    - name: "Enable the portal vhost"
+      ansible.builtin.file:
+        dest: "/etc/nginx/sites-enabled/portal.conf"
+        src: "/etc/nginx/sites-available/portal.conf"
+        state: "link"
+      notify: "Reload nginx for the portal"
+
+    # The same arrangement as roles/forgejo, and for the same reason: the only
+    # place a vhost can honestly be tested is inside the real nginx.conf,
+    # where the certificates it names and the ports it claims actually exist.
+    # "validate:" on the template above cannot do it - that option tests a
+    # temporary copy in isolation, and injecting a file into nginx's main
+    # context fails for every possible vhost, valid or not.
+    - name: "Check the whole configuration with the vhost linked in"
+      block:
+        - name: "Test the nginx configuration"
+          ansible.builtin.command:
+            argv: ["nginx", "-t"]
+          changed_when: false
+      rescue:
+        - name: "Unlink the vhost so a later reload cannot fail on it"
+          ansible.builtin.file:
+            path: "/etc/nginx/sites-enabled/portal.conf"
+            state: "absent"
+
+        - name: "Report the configuration this vhost would have broken"
+          ansible.builtin.fail:
+            msg: >-
+              nginx rejected its configuration with the portal vhost linked
+              in, so the link has been removed and nothing was reloaded. The
+              usual causes are a certificate path that does not exist yet and
+              a listen address already held by another process - see
+              portal_listen_addresses in this role's defaults for the way the
+              second one fails.
+
+    - name: "Enable nginx"
+      ansible.builtin.systemd_service:
+        enabled: true
+        name: "nginx"
+        state: "started"
+
+    # Flush here rather than at the end of the play. The verification below
+    # asks the running services questions, and a handler that has not fired
+    # yet means it asks them of the previous configuration.
+    - name: "Apply the configuration before verifying it"
+      ansible.builtin.meta: "flush_handlers"
+
+    # The one check worth making unconditionally: that the gate actually
+    # refuses an anonymous request. A misplaced auth_request publishes
+    # everything behind this vhost to the internet, and the symptom of that
+    # mistake is a page that loads - which is indistinguishable from success.
+    #
+    # curl with --resolve rather than the uri module, and loopback rather than
+    # the name's own address. The point is to test THIS host's nginx, and on
+    # this host the public name may resolve either to the LAN address or,
+    # through the public CNAME, to the site's WAN address - which a host
+    # cannot reach by hairpin to itself. The first form of that check passed
+    # once and then failed with "No route to host" on the next run, having
+    # tested nothing about the portal. --resolve pins the address while
+    # leaving SNI, the Host header and certificate validation exactly as a
+    # real client would send them.
+    - name: "Confirm the gate refuses an anonymous request"
+      ansible.builtin.command:
+        argv:
+          - "curl"
+          - "--silent"
+          - "--show-error"
+          - "--max-time"
+          - "20"
+          - "--resolve"
+          - "{{ portal_server_name }}:443:127.0.0.1"
+          - "--output"
+          - "/dev/null"
+          - "--write-out"
+          - "%{http_code} %{redirect_url}"
+          - "https://{{ portal_server_name }}{{ portal_locations[0].path }}"
+      changed_when: false
+      register: "portal_anon"
+
+    - name: "Confirm the refusal is a redirect to the sign-in and not the service"
+      ansible.builtin.assert:
+        fail_msg: >-
+          An anonymous request to
+          https://{{ portal_server_name }}{{ portal_locations[0].path }}
+          was answered with "{{ portal_anon.stdout }}" rather than a 302 to
+          the sign-in path. The gate is not in front of this location. Treat
+          everything behind this vhost as published until this passes.
+        quiet: true
+        that:
+          - "portal_anon.stdout is match('^30[27] ')"
+          - "'/oauth2/start' in portal_anon.stdout"

@@ -1,0 +1,144 @@
+# {{ ansible_managed }}
+#
+# The public door to this host's local web services. TLS here, authorisation
+# by oauth2-proxy, and the services themselves untouched on their own ports.
+#
+# READ THE auth_request BLOCK BEFORE CHANGING ANYTHING. Every protected
+# location depends on it, and the failure mode of getting it wrong is a
+# service published to the internet with no authentication at all, which looks
+# exactly like a service that is working.
+
+# Port 80 exists only to send callers to port 443. It is NOT the ACME path:
+# certificates for this name are issued by DNS-01 against our own primary
+# (see roles/knot), precisely so that issuance does not depend on this
+# host being reachable on port 80 from outside.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{ portal_server_name }};
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+{% if portal_listen_addresses | length > 0 %}
+{% for addr in portal_listen_addresses %}
+    listen {{ addr }}:443 ssl;
+{% endfor %}
+{% else %}
+    listen 443 ssl;
+    listen [::]:443 ssl;
+{% endif %}
+    http2 on;
+    server_name {{ portal_server_name }};
+
+    ssl_certificate {{ portal_tls_cert }};
+    ssl_certificate_key {{ portal_tls_key }};
+
+    # No HSTS header here on purpose. This name shares a parent domain with
+    # services that are reached by plain http on the LAN, and HSTS is set per
+    # host rather than per name only if includeSubDomains is used - which it
+    # is not, and should not be.
+
+    # The gate's own endpoints: sign-in, callback, sign-out. NOT behind
+    # auth_request - a visitor arriving here by definition has no session yet,
+    # and protecting the sign-in page with the sign-in page is a redirect
+    # loop.
+    location /oauth2/ {
+        proxy_pass http://{{ portal_oauth_listen }};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Uri $request_uri;
+    }
+
+    # The subrequest every protected location asks. internal, so it cannot be
+    # fetched directly; 200 means "this request carries a valid session", 401
+    # means it does not.
+    #
+    # The empty body and the stripped Content-Length matter: this is a
+    # subrequest of whatever the visitor actually asked for, which may be a
+    # POST with a body, and passing that body along to the auth endpoint
+    # wastes it and can make the subrequest hang.
+    location = /oauth2/auth {
+        internal;
+        proxy_pass http://{{ portal_oauth_listen }};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Uri $request_uri;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+    }
+
+    # Where a 401 from the subrequest sends the visitor, carrying the page
+    # they were actually after so the sign-in returns them to it.
+    #
+    # rd IS RELATIVE ON PURPOSE. An absolute https://$host$request_uri is the
+    # obvious spelling and oauth2-proxy refuses it: without whitelist_domains
+    # it rejects any absolute redirect as "domain / port not in whitelist",
+    # logs it, and silently falls back to "/" - so every deep link signed in
+    # fine and then landed on the front page. Measured here 2026-11-30. A
+    # relative rd needs no whitelist, which is also one less list to keep in
+    # step with the server name.
+    #
+    # KNOWN LIMIT: $request_uri is not percent-encoded here, so a destination
+    # that carries its own query string loses it - "?x=1" becomes a parameter
+    # of /oauth2/start rather than part of rd, and the sign-in lands on the
+    # path without the query. nginx has no built-in way to escape a variable
+    # into a query parameter, and the alternatives (an absolute rd with
+    # whitelist_domains, or a third-party escaping module) hit the same
+    # encoding problem or add a dependency. Accepted deliberately: the only
+    # thing published here is an appliance whose own links carry no query
+    # string, and the cost when it bites is one click, not a failure.
+    location @oauth2_signin {
+        return 302 /oauth2/start?rd=$request_uri;
+    }
+
+{% for loc in portal_locations %}
+    location {{ loc.path }} {
+        auth_request /oauth2/auth;
+        error_page 401 = @oauth2_signin;
+
+        # The signed-in address, lifted off the auth subrequest's response and
+        # handed to the upstream.
+        auth_request_set $portal_user  $upstream_http_x_auth_request_user;
+        auth_request_set $portal_email $upstream_http_x_auth_request_email;
+        proxy_set_header X-Forwarded-User  $portal_user;
+        proxy_set_header X-Forwarded-Email $portal_email;
+
+        proxy_pass {{ loc.upstream }};
+{% if loc.host_header is defined and loc.host_header | length > 0 %}
+        # This upstream insists on a particular Host; see portal_locations in
+        # the role defaults for the device that forced this option to exist.
+        proxy_set_header Host {{ loc.host_header }};
+{% else %}
+        proxy_set_header Host $host;
+{% endif %}
+{% if loc.redirect_from is defined and loc.redirect_from | length > 0 %}
+        # Rewrite the Location headers the upstream builds from the Host it
+        # was given, or the browser is sent to a name that means nothing to
+        # it. Spelled out rather than derived: the value an appliance puts in
+        # its redirects is a fact about the appliance, and guessing it from
+        # the proxy_pass URL is how this ends up almost working.
+        proxy_redirect {{ loc.redirect_from }} /;
+{% endif %}
+        proxy_redirect {{ loc.upstream }}/ /;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+{% if loc.websocket | default(false) %}
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+{% endif %}
+        proxy_read_timeout 120s;
+    }
+{% endfor %}
+}

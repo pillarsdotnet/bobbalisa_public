@@ -98,6 +98,15 @@
     # serves nothing; see roles/library_peer/defaults/main.yml.
     - role: "library_peer"
       tags: ["library_peer"]
+    # The public, Google-authenticated door to a host's local web services.
+    # Off everywhere but the host asked to publish one; see
+    # roles/portal/defaults/main.yml. LAST of the service roles on purpose:
+    # it proxies what those roles installed, and its own verification asks the
+    # running services whether the gate actually refuses an anonymous request.
+    # Tagged because a change to who may in, or to what is published, should
+    # not need a full setup run.
+    - role: "portal"
+      tags: ["portal"]
     - "terminal"
   post_tasks:
     # Package installation can add or enable units after bootstrap has run.
