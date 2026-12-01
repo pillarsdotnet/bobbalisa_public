@@ -182,6 +182,89 @@
   register: "printing_queue_result"
   changed_when: "'QUEUE_CHANGED' in printing_queue_result.stdout"
 
+- name: "Force a full-bleed ImageableArea on the sizes a client will actually ask for"
+  # WHY THIS EXISTS, because rewriting a generated PPD looks like vandalism.
+  #
+  # Windows' "Microsoft IPP Class Driver" sends PageSize=Letter on every job
+  # and cannot be talked out of it. Its own "Borderless printing" feature
+  # lives in the per-job DEVMODE: it reverts to Off between jobs, and a
+  # per-user DEVMODE outranks the machine-wide Printing Defaults that an
+  # administrator sets. Measured on lisa-worktop 2026-11-30 - jobs 37, 38 and
+  # 39 in this host's CUPS log every one carried PageSize=Letter, whatever the
+  # laptop had been told, and the setting reverted as soon as the image viewer
+  # reopened.
+  #
+  # CUPS honours that request faithfully, so gstoraster rasterises into
+  # Letter's ImageableArea - inset 8.5pt, almost exactly 3mm - and bakes a
+  # white frame into the raster. The borderless backend then correctly sends
+  # margins 0 and the printer prints that baked-in frame to the sheet edge.
+  # Nothing downstream can recover it; the white is pixels by then.
+  #
+  # Making Letter's ImageableArea identical to Letter.Borderless makes CUPS
+  # resolve the client's Letter to the full-bleed size instead. Measured: with
+  # this in place a job still carrying PageSize=Letter rasterised as
+  # -scupsPageSizeName=Letter.Borderless and printed to the paper edge with
+  # no Windows-side setting at all.
+  #
+  # ONLY FOR A QUEUE THAT ASKS FOR IT. On an ordinary queue a client asking
+  # for Letter means Letter with its margins, and this would be simply wrong.
+  # It also has to run on every converge rather than once: "-m everywhere"
+  # regenerates the PPD whenever the queue is recreated, which silently
+  # restores the margins.
+  when:
+    - "printing_cups_queues | length > 0"
+    - >-
+      printing_cups_queues | dict2items
+      | selectattr('value.force_fullbleed', 'defined')
+      | list | length > 0
+  loop: >-
+    {{ printing_cups_queues | dict2items
+       | selectattr('value.force_fullbleed', 'defined')
+       | list }}
+  loop_control:
+    loop_var: "cups_queue"
+    label: "{{ cups_queue.key }}"
+  notify: "Restart cups"
+  ansible.builtin.shell:
+    executable: "/bin/bash"
+    cmd: |
+      set -uo pipefail
+      q={{ cups_queue.key | quote }}
+      ppd=/etc/cups/ppd/"$q".ppd
+      [ -f "$ppd" ] || { echo "NO_PPD"; exit 1; }
+
+      changed=0
+      for size in {{ cups_queue.value.force_fullbleed | map('quote') | join(' ') }}; do
+          # PaperDimension is the sheet; a full-bleed ImageableArea is exactly
+          # "0 0 <width> <height>" of it. Read the target rather than hardcode
+          # 612x792, so this works for A4 and the photo sizes too.
+          dim=$(awk -v s="$size" \
+              '$1=="*PaperDimension" && $2==s":" {print $3, $4}' "$ppd" | tr -d '"')
+          [ -n "$dim" ] || { echo "NO_SUCH_SIZE:$size"; exit 1; }
+          want="0 0 $(echo "$dim" | cut -d' ' -f1) $(echo "$dim" | cut -d' ' -f2)"
+
+          have=$(awk -v s="$size" \
+              '$1=="*ImageableArea" && $2==s":" {print $3, $4, $5, $6}' "$ppd" | tr -d '"')
+          [ -n "$have" ] || { echo "NO_IMAGEABLE:$size"; exit 1; }
+
+          if [ "$have" = "$want" ]; then
+              echo "ALREADY:$size [$want]"
+              continue
+          fi
+
+          # A PPD size name can carry a dot - "Letter.Borderless" - which is a
+          # metacharacter to sed, so escape it rather than matching any char.
+          size_re=$(printf '%s' "$size" | sed 's/[][\\.*^$/]/\\&/g')
+          sed -i "s|^\*ImageableArea ${size_re}: .*|*ImageableArea $size: \"$want\"|" "$ppd" \
+              || exit 1
+          changed=1
+          echo "FORCED:$size [$have] -> [$want]"
+      done
+
+      if [ "$changed" = "1" ]; then echo "PPD_CHANGED"; else echo "PPD_OK"; fi
+  register: "printing_fullbleed"
+  changed_when: "'PPD_CHANGED' in printing_fullbleed.stdout"
+
 - name: "Confirm each managed queue really has zero margins where that was asked for"
   # The point of the exercise, so it is asserted rather than assumed. A
   # borderless PageSize whose ImageableArea is not the full PaperDimension is

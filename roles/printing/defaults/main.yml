@@ -321,6 +321,27 @@ printing_airsane_location: ""
 #         PageSize: "Letter.Borderless"
 #         MediaType: "PhotographicGlossy"
 #         print-scaling-default: "fill"
+#       force_fullbleed: ["Letter"] # see below
+#
+# "force_fullbleed" is a list of PPD page-size names whose ImageableArea is
+# rewritten to the whole PaperDimension after the queue is created. It exists
+# for ONE problem: a client that asks for a bordered size and cannot be told
+# otherwise.
+#
+# Windows' Microsoft IPP Class Driver is that client. It sends PageSize=Letter
+# on every job; its "Borderless printing" feature is per-job DEVMODE state
+# that reverts between jobs, and a per-user DEVMODE beats the machine-wide
+# Printing Defaults an administrator sets. CUPS then rasterises into Letter's
+# inset ImageableArea and bakes a 3mm white frame into the raster, which the
+# zero-margin backend faithfully prints to the sheet edge. Listing "Letter"
+# here makes CUPS resolve that request to the full-bleed size instead, so the
+# queue is borderless no matter what the client asks for or forgets to ask
+# for. Measured on acermagic and lisa-worktop, 2026-11-30.
+#
+# Set it ONLY on a queue that exists to print borderless. On an ordinary queue
+# a request for Letter means Letter with its margins, and this would be a lie.
+# The task runs on every converge, not once, because "-m everywhere"
+# regenerates the PPD whenever the queue is recreated.
 #
 # Keys under "options" go to lpadmin -o as written. Capitalised names are PPD
 # options and become *Default<name> in the queue's PPD, which is what applies
