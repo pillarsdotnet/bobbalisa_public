@@ -55,6 +55,15 @@ server {
         return 403;
     }
 
+{% if forgejo_robot_watch_enabled %}
+    # Addresses blocked by forgejo-robot-watch: each behaved like a loop AND
+    # fetched a path robots.txt forbids. Generated hourly; the file always
+    # exists, because an nginx include of a missing file is a hard config
+    # error and would take the vhost down the first time the timer had not
+    # yet run.
+    include /etc/nginx/forgejo-robot-blocklist.conf;
+{% endif %}
+
 {% endif %}
     location / {
         # Applies to archive downloads ONLY: $forgejo_archive_key is empty for

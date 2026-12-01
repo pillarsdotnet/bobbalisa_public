@@ -190,6 +190,41 @@ forgejo_nginx_archive_burst: 5
 forgejo_archive_cleanup_older_than: "1h"
 forgejo_archive_cleanup_schedule: "@every 1h"
 
+# Hourly robot blocker. Identification is behavioural - a (source, agent) pair
+# that fetches min_hits URLs in a row with gaps under max_gap AND the gaps
+# within jitter of each other is a loop, not a person. Blocking happens only
+# if such a client also fetched a path robots.txt forbids.
+#
+# MEASURED on racknerd over 24h of logs before enabling: 969,342 client pairs,
+# 48 judged robotic, 20 of those violating robots.txt. Nineteen were plainly
+# malicious - /api/.env, /api/.git/config, /api/package.json, /api/datasources,
+# /api/mcp - and one was a FALSE POSITIVE that would have broken CI: a docker
+# container at 172.18.0.2 running "Debian APT-HTTP/1.3" against the package
+# registry. robots.txt disallows /api/ to keep search engines out, but the
+# registry LIVES under /api/packages/, so every apt client on this estate
+# "violates" it by design. Hence 172.16.0.0/12 below, and hence why the
+# allowlist is not optional.
+#
+# It does NOT catch the archive crawl that filled this disk: that came from
+# thousands of addresses doing three to five requests each, so no single pair
+# ever reaches min_hits. Per-source controls cannot see a distributed crawler;
+# forgejo_archive_cleanup_older_than is what bounds that.
+forgejo_robot_watch_enabled: true
+forgejo_robot_watch_apply: true
+forgejo_robot_watch_window: 3600
+forgejo_robot_watch_min_hits: 5
+forgejo_robot_watch_max_gap: 10
+forgejo_robot_watch_jitter: 1.5
+forgejo_robot_watch_expire_days: 30
+# Never blocked. The forge's own address is here because forgejo-runner polls
+# FetchTask constantly - 39,439 hits in the measured day, textbook robotic -
+# and blocking it would stop all CI.
+forgejo_robot_watch_allow:
+  - "127.0.0.1/8"
+  - "::1/128"
+  - "10.0.0.0/24"
+  - "172.16.0.0/12"
+
 # Make this host resolve the forge's own name to itself, as an /etc/hosts
 # entry. Empty does nothing.
 #

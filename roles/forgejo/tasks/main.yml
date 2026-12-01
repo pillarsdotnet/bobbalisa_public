@@ -250,6 +250,37 @@
         state: "present"
       when: "forgejo_local_hosts_address | length > 0"
 
+    - name: "Install the robot watcher"
+      when: "forgejo_robot_watch_enabled | bool"
+      block:
+        - name: "Install the robot-watch script"
+          ansible.builtin.copy:
+            dest: "/usr/local/sbin/forgejo-robot-watch"
+            group: "root"
+            mode: "u=rwx,g=rx,o=rx"
+            owner: "root"
+            src: "forgejo-robot-watch"
+
+        - name: "Install the robot-watch unit and timer"
+          ansible.builtin.template:
+            dest: "/etc/systemd/system/{{ item }}"
+            group: "root"
+            mode: "u=rw,g=r,o=r"
+            owner: "root"
+            src: "{{ item }}.j2"
+          loop:
+            - "forgejo-robot-watch.service"
+            - "forgejo-robot-watch.timer"
+          # No notify: the systemd_service task below passes daemon_reload,
+          # and this role has no "Reload systemd" handler to call.
+
+        - name: "Enable the robot-watch timer"
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+            enabled: true
+            name: "forgejo-robot-watch.timer"
+            state: "started"
+
     - name: "Serve Forgejo through nginx"
       when: "forgejo_nginx_enabled | bool"
       ansible.builtin.import_tasks: "nginx.yml"
