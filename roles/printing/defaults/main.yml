@@ -17,6 +17,36 @@
 # resolve to those addresses.
 printing_cups_server_aliases: []
 
+# A SIBLING TRAP, AND THE SAME SHAPE: the queue is healthy and the client
+# cannot reach it. Before debugging CUPS, confirm the client can resolve the
+# server's address at all.
+#
+# On 2026-12-01 a job from lisa-worktop failed with the printer, both queues
+# and acermagic all healthy and idle. The router's Wi-Fi driver had wedged
+# its hardware station table, after which it forwarded unicast between
+# wireless stations and silently dropped everything group-addressed to them.
+# ARP and mDNS are both group-addressed, so a client that still held an ARP
+# entry for the server kept printing, while a client that had to resolve one
+# could not reach it at all - and the client that had most recently rebooted,
+# starting with an empty ARP cache, looked like the one at fault.
+#
+# WHAT TELLS THE TWO APART, and it is decisive either way: acermagic's CUPS
+# access_log held ZERO requests from the client for the whole outage. No
+# access_log entry means the job never arrived and the fault is below CUPS;
+# anything in the error_log instead is a real queue fault. Job state is no
+# use here for the reason the borderless notes already give - a job that
+# printed nothing still lists as completed.
+#
+# The check, from any host on the LAN:
+#
+#   sudo ip neigh flush to <server> && ping -c3 <server>
+#
+# FAILED, with the server demonstrably up, is that fault and nothing in this
+# role. Only a router reboot clears it; "wifi reload" does not. The
+# diagnosis, the before-and-after measurements and the watchdog that now
+# catches it live in the w1700k repository, RUNBOOK.md, under "The radio
+# wedges its station table".
+
 # Addresses cupsd listens on, one "Listen" line each. The default reproduces
 # what "Port 631" did - every address, v4 and v6 - so a host that says nothing
 # behaves as before.
