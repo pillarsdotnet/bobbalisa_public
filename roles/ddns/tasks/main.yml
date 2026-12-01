@@ -17,14 +17,25 @@
           - "ddns_names | rejectattr('key', 'defined') | list | length == 0"
           - "ddns_names | map(attribute='key') | select('equalto', '') | list | length == 0"
 
-    # dig comes from dnsutils and curl is relied on too; neither is guaranteed
-    # on a headless host.
+    # dig and curl are both relied on and neither is guaranteed on a headless
+    # host.
+    #
+    # bind9-dnsutils, NOT dnsutils. "dnsutils" is a bare virtual name on
+    # current Ubuntu - "apt-cache showpkg dnsutils" lists no versions and
+    # nothing providing it, only reverse-depends - so asking for it installed
+    # nothing while reporting changed on every single run. That was two faults
+    # at once: a permanent false "changed", which makes the signal worthless,
+    # and a dependency this task exists to guarantee that it was not actually
+    # guaranteeing. dig worked on acermagic only because bind9-dnsutils
+    # happened to be installed for other reasons; on a host without it the
+    # role would have installed nothing, said it changed something, and left
+    # the script to fail on its first dig.
     - name: "Install what the update script calls"
       ansible.builtin.apt:
         auto_install_module_deps: true
         name:
           - "curl"
-          - "dnsutils"
+          - "bind9-dnsutils"
         state: "present"
 
     - name: "Install the update script"
