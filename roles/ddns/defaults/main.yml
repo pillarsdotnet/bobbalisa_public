@@ -33,3 +33,34 @@ ddns_names: []
 # How often to check. The check is one HTTPS request and one DNS lookup, and
 # sends an update only when they disagree, so this is cheap.
 ddns_interval: "10min"
+
+# Warn when a managed record publishes a TTL longer than this many seconds,
+# and refuse the play while it does. Zero disables the check entirely.
+#
+# WHY THIS IS CHECKED AT ALL. The TTL is how long the rest of the internet
+# keeps believing an address after it stops being true, so on a dynamic record
+# it is the length of the outage following an ISP address change - however
+# promptly the updater above does its job. It is also invisible: nothing in a
+# normal day looks at it, the record resolves correctly the whole time, and
+# the damage is only visible during the one event it governs.
+#
+# Measured on 2026-12-01: homelab.bobbalisa.org, the record everything outside
+# the house resolves to find the house - including the hourly Home Library
+# disaster copy - was publishing a TTL of 86400. A full day. Nobody had looked
+# since it was created, and nothing would have.
+#
+# 900 rather than 300, so that a deliberate choice between five minutes and
+# fifteen does not trip it, while the 86400 case does.
+#
+# WHAT SETS IT TO 86400 IS NOT SETTLED. Hurricane Electric's documented
+# behaviour is the opposite: ticking the dynamic-DNS box forces the TTL to
+# 300 and the value to localhost, and third-party notes on their dyndns
+# endpoint say 300 is fixed for such records. 86400 is the default in HE's
+# MANUAL record form, which makes a hand edit through the web UI the most
+# likely way a record acquires it - not elapsed time. This zone's other
+# records sit at 900 and 172800, so 86400 was never a zone-wide default being
+# reapplied. The report that it drifts back on its own is a real observation
+# and the vendor-side story disagrees with it, which is precisely why the
+# script now records the value it sees and logs every change: the next
+# occurrence arrives with a date on it instead of an impression.
+ddns_ttl_warn_above: 900

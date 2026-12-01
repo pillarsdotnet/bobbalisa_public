@@ -35,6 +35,17 @@
         owner: "root"
         src: "he-ddns-update.j2"
 
+    # Holds one file per record with the TTL last seen, so the script can log
+    # a change rather than a reading. Not under /etc: it is state the host
+    # observes, not configuration anyone sets.
+    - name: "Create the directory the observed TTLs are recorded in"
+      ansible.builtin.file:
+        group: "root"
+        mode: "0755"
+        owner: "root"
+        path: "/var/lib/he-ddns"
+        state: "directory"
+
     - name: "Create the key directory"
       ansible.builtin.file:
         group: "root"
@@ -77,6 +88,57 @@
         enabled: true
         name: "he-ddns.timer"
         state: "started"
+
+    # Asked here as well as in the script, and allowed to FAIL the play, for
+    # the same reason the keys are proved below: a warning in a log nobody
+    # reads is how this went unnoticed in the first place. A run of the play
+    # is the one moment somebody is watching.
+    #
+    # BEFORE the update, not after, so that a bad key cannot hide a bad TTL.
+    # Either order hides the other, and this way round is correct because the
+    # two faults are not equally visible: a rejected key turns the unit red
+    # every ten minutes and names the record in the journal, while a long TTL
+    # is silent until the one event it governs. The loud one can afford to be
+    # reported second. This check is a read and cannot be affected by the
+    # update it now precedes.
+    #
+    # The authoritative server, not a resolver - a recursive answer counts
+    # down, so it would report whatever is left of the TTL rather than the
+    # TTL. "ttl + 0" yields 0 when the name has no A record at all, which is a
+    # different fault and is not this check's business.
+    - name: "Read the authoritative TTL of each managed record"
+      ansible.builtin.shell:
+        cmd: >-
+          set -o pipefail;
+          dig +noall +answer @ns1.he.net "{{ item.name }}.{{ ddns_domain }}" A
+          | awk '$4 == "A" { ttl = $2 } END { print ttl + 0 }'
+        executable: "/bin/bash"
+      changed_when: false
+      check_mode: false
+      loop: "{{ ddns_names }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: "ddns_ttl_read"
+      when: "ddns_ttl_warn_above | int > 0"
+
+    - name: "Refuse a TTL long enough to outlast an address change"
+      ansible.builtin.assert:
+        fail_msg: >-
+          {{ item.item.name }}.{{ ddns_domain }} publishes a TTL of
+          {{ item.stdout | trim }} seconds, above ddns_ttl_warn_above
+          ({{ ddns_ttl_warn_above }}). This record is how things outside find
+          this site, so that is how long they would keep the old address after
+          the ISP rotates it - the updater's promptness cannot shorten it.
+          Fix it at dns.he.net by editing the record's TTL, or set
+          ddns_ttl_warn_above to 0 to stop checking.
+        quiet: true
+        that:
+          - >-
+            (item.stdout | int) == 0 or
+            (item.stdout | int) <= (ddns_ttl_warn_above | int)
+      loop: "{{ ddns_ttl_read.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.name }}"
 
     # Run it once now rather than waiting out the first interval, and fail the
     # play if the key is wrong: HE answers a bad key with "badauth", which the

@@ -4,6 +4,12 @@
 # Keep HE dynamic DNS pointed at this site's public IPv4. One record per key
 # file: /etc/he-ddns/NAME.key updates NAME.{{ ddns_domain }}. Updates only on
 # change, so HE sees no redundant traffic.
+#
+# Also records each record's published TTL in /var/lib/he-ddns/NAME.ttl and
+# logs it whenever it changes. That is not decoration: the TTL governs how
+# long an address change takes to reach the world, it is invisible the rest of
+# the time, and one of these records was found publishing 86400 on 2026-12-01.
+# See ddns_ttl_warn_above in the role defaults.
 set -euo pipefail
 # Without this an empty key directory makes the loop run once with the literal
 # glob, and the read below then fails under "set -e" - a confusing way to
@@ -23,7 +29,35 @@ for keyfile in "${keyfiles[@]}"; do
   key=$(tr -d "\n" <"$keyfile")
   # Asked of the authoritative server directly, not a resolver: a cached
   # answer would make a stale record look current for the length of its TTL.
-  current=$(dig +short @ns1.he.net "$host" A | tail -1)
+  #
+  # One query, read for both the address and the TTL, so the two can never
+  # describe different answers.
+  answer=$(dig +noall +answer @ns1.he.net "$host" A \
+    | awk '$4 == "A" { t = $2; a = $5 } END { if (a != "") print t, a }')
+  ttl=${answer%% *}
+  current=${answer##* }
+
+  # The TTL is how long the rest of the internet keeps believing an address
+  # after it stops being true - so on a dynamic record it is the length of the
+  # outage that follows an address change, however promptly this script runs.
+  # Nothing else ever looks at it, so it is recorded here. Logged only on
+  # CHANGE, which keeps a 10-minute timer from filling the journal while still
+  # putting a date on every drift.
+  if [ -n "$ttl" ]; then
+    ttlfile="/var/lib/he-ddns/$(basename "$keyfile" .key).ttl"
+    last=$(cat "$ttlfile" 2>/dev/null || true)
+    if [ "$ttl" != "$last" ]; then
+      logger -t he-ddns "$host TTL ${last:-unrecorded} -> $ttl"
+      printf '%s\n' "$ttl" >"$ttlfile"
+    fi
+{% if ddns_ttl_warn_above | int > 0 %}
+    if [ "$ttl" -gt {{ ddns_ttl_warn_above | int }} ]; then
+      logger -p user.warning -t he-ddns \
+        "$host publishes TTL $ttl: after an address change, resolvers outside will keep the old address for up to that long"
+    fi
+{% endif %}
+  fi
+
   [ "$ip" = "$current" ] && continue
   resp=$(curl -fsS https://dyn.dns.he.net/nic/update \
     -d "hostname=$host" --data-urlencode "password=$key" -d "myip=$ip")
