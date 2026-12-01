@@ -47,6 +47,26 @@ forgejo_http_port: 3000
 # The public identity of the instance. These are the only settings that must
 # change when an instance moves hosts, which is why the restore patches them
 # rather than templating the whole file - see the note on secrets below.
+# Let "git push" create a repository that does not exist yet, instead of
+# failing with "Could not read from remote repository" - which is also what a
+# genuinely wrong URL says, so the two are indistinguishable until you check
+# the server.
+#
+# ON by default here because this estate pushes new repositories often enough
+# that creating each one through the web UI or the API first is the slower
+# half of starting one. The cost is real but small: a typo in a remote URL
+# silently creates a repository named after the typo rather than failing, so
+# an occasional empty stray turns up in the list. Private is Forgejo's
+# default for a push-created repository, so a typo does not publish anything.
+#
+# Needs a Forgejo restart, which this role notifies. A restart interrupts any
+# CI job in flight - check "no jobs running" before converging a busy forge.
+forgejo_push_create_user: true
+# The organisation equivalent, left OFF. Nothing here pushes to an
+# organisation namespace, and an unintended repository under a shared
+# namespace is harder to notice than one under your own.
+forgejo_push_create_org: false
+
 forgejo_app_name: "Forgejo"
 forgejo_domain: ""
 forgejo_root_url: ""

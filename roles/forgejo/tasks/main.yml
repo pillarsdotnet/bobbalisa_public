@@ -177,6 +177,29 @@
         value: "{{ forgejo_app_name }}"
       notify: "Restart Forgejo"
 
+    # Same guard and the same reason as APP_NAME above: edit the key, leave
+    # the rest of app.ini alone. Here "section" IS named, because these
+    # genuinely belong under [repository] - unlike APP_NAME, which lives at
+    # the top of the file with no section header at all.
+    - name: "Let a push create the repository it names"
+      when: "forgejo_appini.stat.exists"
+      community.general.ini_file:
+        group: "{{ forgejo_group }}"
+        mode: "u=rw,g=r,o="
+        option: "{{ item.option }}"
+        owner: "root"
+        path: "{{ forgejo_config_dir }}/app.ini"
+        section: "repository"
+        value: "{{ item.value | bool | lower }}"
+      loop:
+        - option: "ENABLE_PUSH_CREATE_USER"
+          value: "{{ forgejo_push_create_user }}"
+        - option: "ENABLE_PUSH_CREATE_ORG"
+          value: "{{ forgejo_push_create_org }}"
+      loop_control:
+        label: "{{ item.option }}={{ item.value | bool | lower }}"
+      notify: "Restart Forgejo"
+
     # Surgical rather than templated: /etc/hosts carries the distribution's
     # own entries and possibly another role's, so this edits one line and
     # leaves the rest alone.
