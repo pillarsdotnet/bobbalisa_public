@@ -27,13 +27,23 @@
 - name: "Stop rsyslog writing the firewall log a second and third time"
   when: "bootstrap_rsyslog_discard_ufw | bool"
   block:
-    # Only where rsyslog is installed. On a host where it is masked the
-    # directory is usually still present, and a rule there is inert rather
-    # than wrong - but there is no reason to leave one behind either.
-    - name: "Is rsyslog configured on this host?"
+    # Only where rsyslog is installed. On a host where it is merely masked the
+    # rule is inert rather than wrong, but there is no reason to leave one
+    # behind either.
+    #
+    # THE BINARY, NOT THE DIRECTORY. /etc/rsyslog.d outlives the package:
+    # measured on racknerd 2026-12-01, after "apt-get purge rsyslog" the
+    # directory remained holding 20-ufw.conf, owned by ufw, and
+    # 21-cloudinit.conf, owned by cloud-init-base. Purging rsyslog cannot
+    # remove another package's conffiles, so a directory test reports rsyslog
+    # present on a host that has not had it for weeks, and this role then
+    # writes a rule nothing will ever read. /usr/sbin/rsyslogd belongs to the
+    # package and goes on "remove" as well as "purge", so it answers the
+    # question actually being asked.
+    - name: "Is rsyslog installed on this host?"
       ansible.builtin.stat:
-        path: "/etc/rsyslog.d"
-      register: "bootstrap_rsyslog_dir"
+        path: "/usr/sbin/rsyslogd"
+      register: "bootstrap_rsyslogd"
 
     - name: "Discard the firewall's messages before any file rule sees them"
       ansible.builtin.copy:
@@ -50,5 +60,15 @@
         group: "root"
         mode: "0644"
         owner: "root"
-      when: "bootstrap_rsyslog_dir.stat.exists"
+      when: "bootstrap_rsyslogd.stat.exists"
       notify: "Restart rsyslog"
+
+    # And take it away where rsyslog has gone, which the directory test could
+    # never do: it saw the leftover directory, decided rsyslog was there, and
+    # rewrote the rule instead. No notify - there is no unit left to restart,
+    # and the handler's failed_when: false would hide that rather than say so.
+    - name: "Take the rule away again where rsyslog has gone"
+      ansible.builtin.file:
+        path: "/etc/rsyslog.d/10-ufw-discard.conf"
+        state: "absent"
+      when: "not bootstrap_rsyslogd.stat.exists"
