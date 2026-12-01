@@ -15,11 +15,53 @@
 #
 # DEVICE URI
 #   borderless://HOST:PORT/RESOURCE?x=21590&y=27940&media-type=photographic-glossy
-# x and y are hundredths of a millimetre; both query parameters are optional.
+# x and y are hundredths of a millimetre; every query parameter is optional.
+# "busy-wait" is below.
 #
 # The media type MUST match what the printer reports in media-col-ready - the
 # paper type it believes is loaded - or it silently re-adds the margins. The
 # paper itself can be anything; only the declaration has to match.
+#
+# WAITING FOR THE PRINTER, and why a backend that does not wait reorders the
+# queue. This printer takes ONE job at a time and answers Print-Job with
+# server-error-busy while it is working on another. The first version of this
+# script submitted once and exited, which left CUPS to apply the queue's error
+# policy - retry-job - and that HOLDS the rejected job for JobRetryInterval
+# (300 seconds by default) while leaving the queue free. Any job arriving
+# inside that hold therefore printed FIRST.
+#
+# Measured on acermagic 2026-12-01, four jobs from lisa-worktop:
+#
+#   created   document                 printer
+#   11:21:28  Journal14.jpg            accepted 11:22:45
+#   11:21:40  Journal17.jpg            busy 11:22:47, held, printed 12:05:31
+#   11:21:51  Journal19.jpg            busy 11:22:49, held, printed 12:12:00
+#   11:26:41  ChristmasPages-...pdf    queue idle, so straight through
+#
+# The newest job came out first and the oldest 50 minutes last, with the
+# printer healthy, both queues idle and nothing in any log but "the printer
+# rejected the job". The ordinary ipp backend never shows this because it
+# retries on busy itself: the plain queue carried a job through the very same
+# contention at 11:22:00 without an error.
+#
+# This version waits. It polls printer-state until the printer is free,
+# submits, and on a busy answer goes back to waiting - for up to "busy-wait"
+# seconds in total, after which it fails exactly as it used to and the error
+# policy takes over. So the worst case is no worse than before.
+#
+# WHAT IS MEASURED AND WHAT IS BELT AND BRACES. The busy answer is measured;
+# it is the status this printer really returns, and retrying it is what
+# guarantees the ordering. Whether the printer also reports
+# printer-state=processing while working is NOT measured - seeing that means
+# occupying the printer, which costs a sheet of paper - so the poll is an
+# optimisation that avoids re-sending the file over USB while a print is
+# streaming. Either path alone is sufficient; a printer that stays "idle"
+# throughout simply falls back to the retry.
+#
+# WHY AN HOUR by default: the longest legitimate occupancy measured here is 32
+# minutes - the ChristmasPages job above, which streamed to the printer from
+# 11:26:41 to 11:59:07. A cap below that would reintroduce the exact
+# reordering this exists to stop.
 
 set -u
 
@@ -46,20 +88,24 @@ resource=${rest#"$hostport"}
 [ -n "$resource" ] || resource=/ipp/print
 
 X=21590; Y=27940; MTYPE=photographic-glossy
+BUSY_WAIT=3600          # total seconds to wait out a busy printer; see above
+BUSY_POLL=10            # seconds between polls, matching the ipp backend's
 old_ifs=$IFS; IFS='&'
 for kv in $query; do
     case "$kv" in
         x=*)          X=${kv#x=} ;;
         y=*)          Y=${kv#y=} ;;
         media-type=*) MTYPE=${kv#media-type=} ;;
+        busy-wait=*)  BUSY_WAIT=${kv#busy-wait=} ;;
     esac
 done
 IFS=$old_ifs
 case "$X$Y" in *[!0-9]*) die "x and y must be integers (hundredths of a mm)";; esac
+case "$BUSY_WAIT" in ''|*[!0-9]*) die "busy-wait must be an integer (seconds)";; esac
 
 # ---- the job data -------------------------------------------------------
-TMP=""
-cleanup() { [ -n "$TMP" ] && rm -f "$TMP"; }
+TMP=""; REQ=""; PST=""
+cleanup() { rm -f ${TMP:+"$TMP"} ${REQ:+"$REQ"} ${PST:+"$PST"}; }
 trap cleanup EXIT
 if [ -z "$FILE" ]; then
     TMP=$(mktemp /tmp/borderless-XXXXXX) || die "cannot create a temporary file"
@@ -81,7 +127,6 @@ info "job $JOB_ID: $FMT, ${X}x${Y} (hundredths mm), media-type=$MTYPE, margins 0
 
 # ---- submit -------------------------------------------------------------
 REQ=$(mktemp /tmp/borderless-req-XXXXXX) || die "cannot create a request file"
-trap 'cleanup; rm -f "$REQ"' EXIT
 cat > "$REQ" <<IPPT
 {
     NAME "borderless submit"
@@ -113,15 +158,84 @@ cat > "$REQ" <<IPPT
 }
 IPPT
 
-out=$(ipptool -t "ipp://$hostport$resource" "$REQ" 2>&1)
-rc=$?
-echo "$out" | sed 's/^/DEBUG: /' >&2
+# ---- wait out a busy printer --------------------------------------------
+PST=$(mktemp /tmp/borderless-pst-XXXXXX) || die "cannot create a request file"
+cat > "$PST" <<'IPPT'
+{
+    NAME "borderless printer-state"
+    OPERATION Get-Printer-Attributes
+    GROUP operation-attributes-tag
+    ATTR charset attributes-charset utf-8
+    ATTR naturalLanguage attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR keyword requested-attributes printer-state,queued-job-count
+    STATUS successful-ok
+}
+IPPT
 
-if [ "$rc" -ne 0 ] || ! printf '%s' "$out" | grep -q '\[PASS\]'; then
+# Echo "<printer-state> <queued-job-count>", or fail if the printer cannot be
+# asked. A failure here is NOT fatal: an unanswerable printer is the submit's
+# problem to report, with the real status code, rather than the wait's to
+# guess at.
+printer_state() {
+    local out state count
+    out=$(ipptool -tv "ipp://$hostport$resource" "$PST" 2>/dev/null) || return 1
+    state=$(printf '%s\n' "$out" | sed -n 's/.*printer-state (enum) = //p' | head -1)
+    count=$(printf '%s\n' "$out" | sed -n 's/.*queued-job-count (integer) = //p' | head -1)
+    [ -n "$state" ] || return 1
+    case "$count" in ''|*[!0-9]*) count=0 ;; esac
+    printf '%s %s' "$state" "$count"
+}
+
+# Block until the printer reports idle, or until the deadline. Advisory only -
+# the caller submits either way and lets the status code decide.
+wait_for_printer() {
+    local deadline=$1 st state count last="" nextlog=0 now
+    while :; do
+        st=$(printer_state) || return 0
+        state=${st%% *}; count=${st##* }
+        [ "$state" = "idle" ] && return 0
+        now=$(date +%s)
+        if [ "$state" != "$last" ] || [ "$now" -ge "$nextlog" ]; then
+            info "the printer is $state with $count job(s) queued; waiting for it"
+            last=$state; nextlog=$((now + 60))
+        fi
+        [ "$now" -lt "$deadline" ] || return 1
+        sleep "$BUSY_POLL"
+    done
+}
+
+# ---- submit -------------------------------------------------------------
+# The ipptool output is dumped ONCE, for whichever attempt ends the loop. An
+# hour of polls is up to 360 attempts and dumping each would bury the one that
+# matters, since CUPS writes these DEBUG lines to error_log only when the job
+# eventually fails.
+deadline=$(( $(date +%s) + BUSY_WAIT ))
+attempt=0
+while :; do
+    attempt=$((attempt + 1))
+    wait_for_printer "$deadline"
+
+    out=$(ipptool -t "ipp://$hostport$resource" "$REQ" 2>&1)
+    rc=$?
+
+    if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q '\[PASS\]'; then
+        echo "$out" | sed 's/^/DEBUG: /' >&2
+        break
+    fi
+
+    if printf '%s' "$out" | grep -q 'server-error-busy' &&
+       [ "$(date +%s)" -lt "$deadline" ]; then
+        info "the printer rejected job $JOB_ID as busy (attempt $attempt); waiting"
+        sleep "$BUSY_POLL"
+        continue
+    fi
+
+    echo "$out" | sed 's/^/DEBUG: /' >&2
     # The status line is the useful part for whoever reads the CUPS log.
     printf '%s' "$out" | grep -iE 'status-code|STATUS|FAIL' | head -3 | sed 's/^/ERROR: /' >&2
     die "the printer rejected the job"
-fi
+done
 
-info "job $JOB_ID submitted"
+info "job $JOB_ID submitted on attempt $attempt"
 exit 0

@@ -410,6 +410,16 @@ printing_cups_queues: {}
 # edge unless the job says so outright - see the script's own header for the
 # evidence, and roles/printing/files/cups-backend-borderless for the device
 # URI it expects.
+#
+# IT WAITS FOR THE PRINTER, and the device URI's "busy-wait" parameter is how
+# long. A printer that takes one job at a time answers a second one with
+# server-error-busy, and a backend that treats that as a failure does not just
+# delay the job - it REORDERS the queue, because the error policy retry-job
+# holds the rejected job for 300 seconds and leaves the queue free for
+# whatever arrives next. Measured here 2026-12-01: two jobs sent at 11:21
+# printed at 12:05 and 12:12, behind one sent at 11:26. The script's header
+# carries the full timeline. "busy-wait=0" restores the old submit-once
+# behaviour.
 printing_cups_borderless_backend: false
 
 # Advertise this host's shared queues on the LAN over DNS-SD, so clients can
