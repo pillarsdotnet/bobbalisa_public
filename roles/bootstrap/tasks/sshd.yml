@@ -41,17 +41,19 @@
     path: "/etc/ssh/sshd_config.d/PasswordAuthentication.conf"
     state: "absent"
   notify: "Restart ssh.service"
-- name: "PubkeyAcceptedAlgorithms"
-  # ORDERING TRAP: sshd reads /etc/ssh/sshd_config.d/*.conf in lexical
-  # order and keeps the FIRST value it sees for a keyword, so a cloud image
-  # drop-in named 50-cloud-init.conf beats any file whose name starts with a
-  # letter - see the PasswordAuthentication task below, which was defeated
-  # exactly that way. No cloud-init drop-in sets THIS keyword, so the name
-  # below wins today; give it a numeric prefix below 50 if one ever does.
-  ansible.builtin.copy:
-    content: "PubkeyAcceptedAlgorithms {{ bootstrap_ssh_pubkey_algorithms }}\n"
-    dest: "/etc/ssh/sshd_config.d/PubkeyAcceptedAlgorithms.conf"
-    mode: "u=rw,g=r,o=r"
+- name: "Remove the PubkeyAcceptedAlgorithms drop-in"
+  # DELETED, not updated, and the file must go rather than be rewritten.
+  #
+  # 10.5 needed "+ssh-mldsa44-ed25519@openssh.com" because the vendored name
+  # was absent from its compiled default (measured: zero mldsa entries).
+  # 10.6 carries the IANA-registered ssh-mldsa44-ed25519 in
+  # KEX_DEFAULT_PK_ALG, so no override is needed - and leaving the old
+  # spelling behind is FATAL, not merely stale: 10.6 sshd reports
+  # "Bad key types" and fails sshd -t, so the daemon does not come back after
+  # the upgrade. On a host reachable only by key that is a lockout.
+  ansible.builtin.file:
+    path: "/etc/ssh/sshd_config.d/PubkeyAcceptedAlgorithms.conf"
+    state: "absent"
   notify: "Restart ssh.service"
 - name: "Change SSH Port"
   ansible.builtin.copy:

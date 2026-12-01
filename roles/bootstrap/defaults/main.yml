@@ -43,16 +43,6 @@ bootstrap_ssh_pubkeys_revoked: []
 bootstrap_ansible_user_ssh_dir: >-
   {{ (bootstrap_ansible_user.home | default("/home/ansible")) ~ "/.ssh" }}
 
-# Appended to sshd's PubkeyAcceptedAlgorithms, with a leading "+".
-#
-# ssh-mldsa44-ed25519 is the hybrid ML-DSA-44 + Ed25519 authentication key
-# type. OpenSSH 10.x implements it but leaves it OUT of the default
-# PubkeyAcceptedAlgorithms, on both ends. Without this the server never
-# offers it in server-sig-algs, the client then SKIPS the key
-# ("corresponding algorithm not in PubkeyAcceptedAlgorithms") and the only
-# symptom is Permission denied (publickey) - with no hint that the key was
-# never sent. Needs OpenSSH 10.0+ at BOTH ends.
-bootstrap_ssh_pubkey_algorithms: "+ssh-mldsa44-ed25519@openssh.com"
 bootstrap_ssh_x11_forwarding: "no"
 # NetworkManager wifi.powersave: 2 = disable, 3 = enable.
 bootstrap_wifi_powersave: "2"
