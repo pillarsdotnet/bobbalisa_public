@@ -107,6 +107,27 @@ printing_ipp_usb_interface: "loopback"
 printing_ipp_usb_min_port: 65431
 printing_ipp_usb_max_port: 65432
 
+# Reserve the ipp-usb port range from the kernel's automatic port allocation,
+# via net.ipv4.ip_local_reserved_ports.
+#
+# WHAT THIS DOES AND DOES NOT GUARANTEE. It stops the kernel handing these
+# ports to an outbound socket that asked for "any port". It does NOT stop a
+# program explicitly binding one; nothing can, short of the port already being
+# held. So this closes the accidental case, which is the only one that happens
+# by surprise.
+#
+# Why bother when the default ephemeral range is 32768-60999 and does not
+# reach these ports anyway: that is a default, not a promise. A container
+# runtime, a tuning guide or a future image can widen ip_local_port_range to
+# 1024-65535, and the symptom would be ipp-usb losing a race for its own port
+# after a printer power cycle - intermittent, timing-dependent, and landing as
+# "the printer is 502 again" rather than as anything about ports.
+#
+# The range is reserved whole, which also covers the port sshd listens on when
+# that sits inside it - the case on acermagic, where 65432 is the port the
+# router forwards for the Home Library disaster copy.
+printing_ipp_usb_reserve_ports: true
+
 # Advertise over DNS-SD, so clients that browse find the printer and scanner.
 printing_ipp_usb_dns_sd: "enable"
 # ipp-usb offers no interface list and no access control of its own - only

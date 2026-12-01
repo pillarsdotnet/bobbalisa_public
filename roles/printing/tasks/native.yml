@@ -162,8 +162,52 @@
       http-max-port". Measured on homelab 2026-11-24: setting both to 65431
       stopped the daemon and took eSCL off the network until it was reverted.
       A one-port range is not how the port is pinned - ipp-usb already takes
-      the lowest free port in the range.
+      the lowest free port in the range, and then PERSISTS that choice per
+      device in /var/ipp-usb/dev/<id>.state, so a device keeps its port across
+      replugs regardless of what else is free.
+
+      WIDEN AT THE TOP, NEVER AT THE BOTTOM. The floor is load-bearing and the
+      ceiling is not: the floor is what a FRESH allocation picks, and the
+      proxy and the CUPS queues in front of ipp-usb hardcode that number. With
+      the state file present, lowering the floor looks harmless - this device
+      keeps its port by association. Lose the state file (a reinstall, a wiped
+      /var, or deleting it to clear a stale DNS-SD name) and allocation starts
+      over at the lowest free port, which is now the new floor, and everything
+      downstream 502s while ipp-usb reports itself perfectly healthy.
     success_msg: "ipp-usb port range spans at least two ports"
+
+# Reserve the range from automatic allocation. After the assert above, so a
+# nonsensical range is rejected before it is written into a sysctl, and before
+# ipp-usb.conf, so the ports are protected by the time the daemon wants one.
+#
+# NOT a one-port ipp-usb range: ipp-usb refuses min == max and exits. The port
+# ends up fixed anyway, and by a sturdier mechanism than configuration - the
+# daemon takes the lowest FREE port in its range, and on a host where the rest
+# of the range is permanently occupied there is exactly one port it can ever
+# bind. If that one is busy it fails loudly instead of binding somewhere the
+# proxy and the print queues know nothing about, which is the better failure:
+# those hardcode the port, so a daemon that quietly moved would leave
+# everything broken while looking healthy.
+- name: "Reserve the ipp-usb ports from automatic allocation"
+  when: "printing_ipp_usb_reserve_ports | bool"
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible (roles/printing). Do not edit by hand.
+      #
+      # Keeps the kernel from handing these ports to an outbound socket that
+      # asked for any port. ipp-usb binds the lowest free one in this range,
+      # and the HTTP proxy and the CUPS queues in front of it hardcode it, so
+      # losing the race to an ephemeral socket would break printing and
+      # scanning in a way that looks like the printer being offline.
+      #
+      # This does not stop a program explicitly binding one of these ports.
+      # Nothing can. It closes the accidental case.
+      net.ipv4.ip_local_reserved_ports = {{ printing_ipp_usb_min_port }}-{{ printing_ipp_usb_max_port }}
+    dest: "/etc/sysctl.d/30-ipp-usb-ports.conf"
+    group: "root"
+    mode: "u=rw,g=r,o=r"
+    owner: "root"
+  notify: "Apply the reserved port range"
 
 # A dpkg conffile, so dpkg will keep this version and leave a .dpkg-dist
 # alongside it on a future ipp-usb upgrade rather than overwriting it. Worth

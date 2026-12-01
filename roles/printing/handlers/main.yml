@@ -35,3 +35,11 @@
   ansible.builtin.systemd_service:
     name: "airsaned"
     state: "restarted"
+
+# sysctl --system rather than -p on the one file: the drop-in order is what
+# decides the winner if anything else ever sets the same key, and reloading
+# everything is how that order is honoured.
+- name: "Apply the reserved port range"
+  ansible.builtin.command:
+    argv: ["sysctl", "--system"]
+  changed_when: true
