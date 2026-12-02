@@ -46,6 +46,28 @@
     - "dkim_signing"
   notify: "Restart rspamd"
 
+# NO milter_headers HERE, AND THAT IS A FINDING RATHER THAN AN OVERSIGHT.
+# Annotating inbound mail with its score - X-Spamd-Result and friends - cannot
+# be done with this filter, so the obvious configuration is deliberately
+# absent. Measured on 2026-12-02:
+#
+#   - "extended_spam_headers = true" in local.d/milter_headers.conf loads
+#     correctly; "rspamadm configdump milter_headers" shows it active.
+#   - rspamd then DOES offer the headers. Asked directly with
+#       rspamc --ip 203.0.113.5 --from x@example.com --rcpt <local> --json
+#     the reply carries
+#       milter.add_headers -> [X-Spamd-Result, X-Rspamd-Server, X-Rspamd-Action]
+#   - and nothing applies them. Three real inbound messages delivered while
+#     that configuration was live carried none of those headers.
+#
+# So opensmtpd-filter-rspamd 0.1.8 does not act on rspamd's milter block. The
+# score is not lost - rspamd logs it per message with a queue id - it simply
+# does not travel with the mail. Re-test this if the filter is ever updated.
+#
+# Note also that greylisting is on by default and keys on the message, so a
+# probe with fresh content every attempt is deferred with "451 Try again
+# later" for ever; an identical message has to be retried after the delay.
+
 - name: "Check the rspamd configuration parses"
   ansible.builtin.command: "rspamadm configtest"
   register: "mail_rspamd_configtest"
