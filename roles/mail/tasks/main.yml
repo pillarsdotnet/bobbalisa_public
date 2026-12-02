@@ -100,5 +100,9 @@
 - name: "Open the ports"
   ansible.builtin.import_tasks: "firewall.yml"
 
+- name: "Install a way to read the DMARC reports"
+  ansible.builtin.import_tasks: "dmarc.yml"
+  when: mail_dmarc_summary | bool
+
 - name: "Report what still has to happen in DNS"
   ansible.builtin.import_tasks: "report.yml"

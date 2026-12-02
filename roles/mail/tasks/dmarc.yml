@@ -1,0 +1,38 @@
+---
+# A way to read the DMARC aggregate reports that arrive once the _dmarc record
+# names a mailbox on this host.
+#
+# WHY THIS EXISTS: the reports are gzipped XML, a few hundred lines of
+# <record> blocks each, and they are the only evidence for whether tightening
+# SPF to -all and DMARC to quarantine then reject is safe. Unreadable evidence
+# does not get read, and a policy nobody dares tighten is a policy that never
+# does anything.
+
+- name: "Install the DMARC report decoder"
+  # PACKAGED, not written here. dmarc-cat decodes the reports, resolves the
+  # source addresses and sorts by volume. parsedmarc is the better-known tool
+  # and is deliberately not used: it is absent from this release and wants a
+  # pip install plus a datastore, which is out of proportion to a handful of
+  # reports a day.
+  ansible.builtin.apt:
+    name: "dmarc-cat"
+    state: "present"
+
+- name: "Install the mailbox wrapper around it"
+  # The glue dmarc-cat lacks: a report arrives as an attachment on an ordinary
+  # message, so something has to find the message and unwrap it first. See the
+  # script's own header.
+  ansible.builtin.template:
+    src: "dmarc-summary.j2"
+    dest: "/usr/local/bin/dmarc-summary"
+    owner: "root"
+    group: "root"
+    mode: "0755"
+
+- name: "Check the wrapper at least compiles"
+  # Cheap, and it runs every converge: a template that renders to broken
+  # Python fails here rather than the first time somebody reaches for it,
+  # which will be the day they are trying to read a report in a hurry.
+  ansible.builtin.command:
+    cmd: "python3 -m py_compile /usr/local/bin/dmarc-summary"
+  changed_when: false

@@ -1,0 +1,225 @@
+#!/usr/bin/python3
+# {{ ansible_managed }}
+#
+# Summarise the DMARC aggregate reports sitting in a mailbox.
+#
+# WHAT THIS IS AND IS NOT. The parsing is done by dmarc-cat, which is packaged
+# and maintained and already resolves source IPs and sorts by volume. This
+# script does the one thing dmarc-cat does not: find the reports and get them
+# out of the mail they arrive in. A receiver sends an aggregate report as a
+# gzip or zip attachment on an ordinary message, so pointing dmarc-cat at a
+# Maildir file gives it an RFC 5322 message where it expects a report.
+#
+# WHY NOT parsedmarc, which is the better-known tool: it is not packaged for
+# this release, and it wants a pip install plus a datastore to be useful. For
+# a domain with two addresses and a handful of reports a day, a packaged
+# decoder and twenty lines of glue is the proportionate answer.
+#
+# RUN IT AS ROOT. The mailboxes are mode 0700 owned by {{ mail_vmail_user }},
+# which is the point of them, so an unprivileged run finds nothing and says
+# so rather than appearing to find no reports.
+#
+# Usage:
+#   dmarc-summary                 every report in {{ mail_dmarc_report_account }}'s mailbox
+#   dmarc-summary --since 7       only reports whose file changed in the last 7 days
+#   dmarc-summary --list          what would be parsed, without parsing it
+#   dmarc-summary FILE [FILE...]  these files, each a message, .xml, .gz or .zip
+#
+# Anything dmarc-cat prints is its own output, passed through unchanged.
+#
+# dmarc-cat INSISTS ON THE CANONICAL REPORT FILENAME and this is the whole
+# reason the unwrapping writes a named file rather than a plain temporary one.
+# Measured against 0.15.0: a file called anything else - including a perfectly
+# good report named "x.xml" or "x.xml.gz" - is refused with
+#
+#     Error: SelectInput: bad filename
+#
+# which reads like a corrupt report and is not. The convention from RFC 7489
+# is receiver!policy-domain!begin!end[!unique].extension, which is what every
+# receiver already names its attachment, so the fix is simply to keep that
+# name. Where an attachment is named something else, one is synthesised.
+#
+# Its stdin mode is not an escape from that: "-t gz -" mis-parses the archive
+# ("invalid character entity") and without a filename it exits with "You must
+# specify at least one file".
+
+import argparse
+import email
+import email.policy
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+MAILDIR = "{{ mail_vmail_home }}/{{ mail_dmarc_report_account }}/Maildir"
+OURS = "{{ mail_listen_address }}"
+DOMAIN = "{{ mail_domain }}"
+
+# Extensions a receiver actually uses for an aggregate report. ".xml" is
+# included because a few small senders attach it uncompressed.
+REPORT_EXT = (".xml.gz", ".xml.zip", ".zip", ".gz", ".xml")
+
+
+def maildir_files(root, since_days):
+    """Every message file under a Maildir, newest first."""
+    out = []
+    cutoff = time.time() - since_days * 86400 if since_days else None
+    for sub in ("new", "cur"):
+        for dirpath, _dirnames, filenames in os.walk(root):
+            if os.path.basename(dirpath) != sub:
+                continue
+            for name in filenames:
+                if name.startswith("dovecot"):
+                    continue
+                path = os.path.join(dirpath, name)
+                try:
+                    mtime = os.path.getmtime(path)
+                except OSError:
+                    continue
+                if cutoff and mtime < cutoff:
+                    continue
+                out.append((mtime, path))
+    out.sort(reverse=True)
+    return [p for _m, p in out]
+
+
+def attachments(path):
+    """Yield (filename, bytes) for each thing in a message that looks like a
+    report. Returns the file itself when it is not a message at all, so a
+    bare .xml.gz on the command line works too."""
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    if not raw.lstrip()[:1].isalpha() or b":" not in raw[:200]:
+        yield os.path.basename(path), raw
+        return
+    try:
+        msg = email.message_from_bytes(raw, policy=email.policy.default)
+    except Exception:
+        yield os.path.basename(path), raw
+        return
+    found = False
+    for part in msg.walk():
+        name = part.get_filename() or ""
+        if not name.lower().endswith(REPORT_EXT):
+            continue
+        payload = part.get_payload(decode=True)
+        if payload:
+            found = True
+            yield name, payload
+    if not found:
+        # Not a report message - a bare file whose first bytes merely looked
+        # like a header, or a message with nothing attached.
+        yield os.path.basename(path), raw
+
+
+def canonical_name(name, blob):
+    """A filename dmarc-cat will accept: receiver!domain!begin!end.extension.
+
+    Keeps the attachment's own name when it already follows the convention,
+    which every receiver's does - only a hand-made or oddly named file needs
+    the synthetic form."""
+    base = os.path.basename(name).replace("/", "_") or "report"
+    if base.count("!") >= 3:
+        return base
+    if blob[:2] == b"\x1f\x8b":
+        ext = ".xml.gz"
+    elif blob[:2] == b"PK":
+        ext = ".zip"
+    else:
+        ext = ".xml"
+    now = int(time.time())
+    return "unknown!%s!%d!%d%s" % (DOMAIN, now - 86400, now, ext)
+
+
+def describe(path):
+    """One line naming the message, for a heading above its report."""
+    try:
+        with open(path, "rb") as fh:
+            msg = email.message_from_binary_file(fh, policy=email.policy.default)
+        bits = [str(msg.get(h, "")).strip() for h in ("Date", "From", "Subject")]
+        return "  ".join(b for b in bits if b) or path
+    except Exception:
+        return path
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="Summarise DMARC aggregate reports (parsing by dmarc-cat)."
+    )
+    ap.add_argument("files", nargs="*", help="messages or report files")
+    ap.add_argument("--since", type=float, metavar="DAYS",
+                    help="only reports newer than this many days")
+    ap.add_argument("--mailbox", default=MAILDIR,
+                    help="Maildir to scan (default: %(default)s)")
+    ap.add_argument("--list", action="store_true",
+                    help="list what would be parsed and stop")
+    ap.add_argument("--no-resolve", action="store_true",
+                    help="do not resolve source IPs (passes -N to dmarc-cat)")
+    args = ap.parse_args()
+
+    if args.files:
+        paths = args.files
+    else:
+        # ORDER MATTERS. The mailboxes are mode 0700 under a 0750 parent, so
+        # an unprivileged caller cannot stat them and isdir() returns False -
+        # which would otherwise report "no mailbox", a flat lie that sends the
+        # next person looking for a configuration problem that is not there.
+        # Check who we are before concluding anything about what exists.
+        if not os.path.isdir(args.mailbox):
+            if os.geteuid() != 0:
+                sys.exit("cannot see %s as uid %d - the mailboxes are mode "
+                         "0700; run this as root"
+                         % (args.mailbox, os.geteuid()))
+            sys.exit("no mailbox at %s" % args.mailbox)
+        if not os.access(args.mailbox, os.R_OK | os.X_OK):
+            sys.exit("cannot read %s - run this as root" % args.mailbox)
+        paths = maildir_files(args.mailbox, args.since)
+
+    if not paths:
+        print("no messages found in %s" % args.mailbox)
+        print("Nothing has arrived yet, which is normal until a receiver sends")
+        print("its first aggregate report for %s." % DOMAIN)
+        return 0
+
+    print("# %d message(s); this host sends as %s" % (len(paths), OURS))
+    print("# Rows from any other address are somebody else using the domain.")
+
+    parsed = 0
+    for path in paths:
+        for name, blob in attachments(path):
+            if not name.lower().endswith(REPORT_EXT):
+                continue
+            if args.list:
+                print("%s\t%s" % (name, path))
+                parsed += 1
+                continue
+            print("\n" + "=" * 72)
+            print(describe(path))
+            print("=" * 72)
+            with tempfile.TemporaryDirectory() as tmpdir:
+                target = os.path.join(tmpdir, canonical_name(name, blob))
+                with open(target, "wb") as fh:
+                    fh.write(blob)
+                cmd = ["dmarc-cat"]
+                if args.no_resolve:
+                    cmd.append("-N")
+                cmd.append(target)
+                run = subprocess.run(cmd, capture_output=True, text=True)
+                sys.stdout.write(run.stdout)
+                if run.returncode != 0:
+                    sys.stdout.write("dmarc-cat failed on %s: %s\n"
+                                     % (name, run.stderr.strip()[:200]))
+            parsed += 1
+
+    if parsed == 0:
+        print("\nFound %d message(s) but no DMARC report attachment in any of"
+              " them." % len(paths))
+        print("Aggregate reports arrive as a .xml.gz or .zip attachment; a"
+              " mailbox")
+        print("holding only ordinary mail will say exactly this.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

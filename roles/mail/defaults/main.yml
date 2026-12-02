@@ -127,3 +127,12 @@ mail_dkim_key_path: "/var/lib/rspamd/dkim"
 # Milliseconds rspamd may take before OpenSMTPD gives up on it. A filter that
 # hangs must not hold the session open for ever.
 mail_rspamd_timeout: 10000
+
+# Install dmarc-cat and the dmarc-summary wrapper, for reading the aggregate
+# reports a _dmarc record's rua address collects. Off by default: only the
+# host that receives them has any use for it.
+mail_dmarc_summary: false
+
+# The account whose mailbox the reports land in - the local part of the rua
+# address. The wrapper defaults to scanning this mailbox.
+mail_dmarc_report_account: "postmaster"
