@@ -57,22 +57,59 @@
         - "{{ calibre_config_dir }}"
         - "{{ calibre_library }}"
 
-    # A library is a directory with a metadata.db in it. Starting the server
-    # against an empty path does not fail - calibre creates a new, empty
-    # library and serves it, which looks like "all the books are gone" and is
-    # really "this is not the library you meant". Said plainly here rather
-    # than discovered later.
+    # A library is a directory with a metadata.db in it.
     - name: "Look for a library at the configured path"
       ansible.builtin.stat:
         path: "{{ calibre_library }}/metadata.db"
       register: "calibre_metadata"
 
-    - name: "Say so when the library has not been put in place yet"
+    # calibre-server does NOT create a library at a path that has none. It
+    # prints "There is no calibre library at: <path>" and exits 1, so the unit
+    # restart-loops and never binds anything.
+    #
+    # This comment said the opposite until 2026-12-02 - that calibre would
+    # create and serve an empty library - and the task here only printed a
+    # warning saying so. Measured on acermagic that day with calibre 9.14:
+    # the role created /srv/calibre/library, the service failed four times in
+    # a row, and the bind assertion below reported "nothing". The two hosts
+    # already running this role never caught it because both received a
+    # populated library in the same change that enabled them.
+    #
+    # calibredb does create a library, and any subcommand will do it, so the
+    # cheapest read serves as the initialiser. An empty library is a working
+    # server with no books in it, which beats a unit that refuses to start
+    # until somebody remembers to copy one in.
+    - name: "Initialise an empty library when the path has none"
+      ansible.builtin.command:
+        argv: ["calibredb", "--with-library", "{{ calibre_library }}", "list"]
+      changed_when: true
+      environment:
+        CALIBRE_CONFIG_DIRECTORY: "{{ calibre_config_dir }}"
+      notify: "Restart calibre"
+      when: "not calibre_metadata.stat.exists"
+
+    # calibredb ran as root, so the files it just made belong to root and the
+    # service account cannot write them. Recursive, and only on the run that
+    # initialised the library, because this path holds the whole library and
+    # walking it every time would cost real seconds for nothing.
+    - name: "Hand the new library to the service account"
+      ansible.builtin.file:
+        group: "{{ calibre_group }}"
+        owner: "{{ calibre_user }}"
+        path: "{{ item }}"
+        recurse: true
+        state: "directory"
+      loop:
+        - "{{ calibre_config_dir }}"
+        - "{{ calibre_library }}"
+      when: "not calibre_metadata.stat.exists"
+
+    - name: "Say so when the library is empty, in case that is a surprise"
       ansible.builtin.debug:
         msg: >-
-          Note: {{ calibre_library }}/metadata.db does not exist, so calibre
-          will create and serve an EMPTY library. Copy the library across
-          before trusting this host, and restart calibre-server afterwards.
+          Note: {{ calibre_library }} had no metadata.db, so an EMPTY library
+          was created and is being served. Add books with calibredb, or copy a
+          library over this path and restart calibre-server.
       when: "not calibre_metadata.stat.exists"
 
     - name: "Install the calibre unit"
