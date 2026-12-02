@@ -1,0 +1,31 @@
+# {{ ansible_managed }}
+#
+# Record what rspamd thought of each inbound message, in the message itself.
+#
+# WHY: without this rspamd filters but leaves no trace, so "why did that go to
+# spam" has no answer after the fact. The shipped module ships "use = []",
+# which activates no routines at all.
+#
+# THIS NEEDS filter-rspamd 0.1.9 OR LATER, which on this estate means the
+# build in our own Debian registry - see the long note in tasks/rspamd.yml and
+# the filter-rspamd-debian repository. With the archive's 0.1.8 these headers
+# are offered by rspamd and silently dropped by the filter, so the setting is
+# inert rather than wrong.
+#
+# extended_spam_headers activates four routines:
+#   X-Spamd-Result       the score and every symbol that fired
+#   X-Rspamd-Server      which host scanned it
+#   X-Rspamd-Queue-Id    ties the message to the daemon's own log line
+#   X-Rspamd-Action      what rspamd decided to do
+extended_spam_headers = true;
+
+# INBOUND ONLY, and both of these are the module's own defaults - restated
+# because the behaviour matters and a future default change should not alter
+# it silently.
+#
+# skip_authenticated keeps the scores off mail submitted through port 587:
+# those headers would travel to the recipient and tell them how this server
+# scores, which is nobody else's business. skip_local does the same for
+# anything injected locally.
+skip_local = true;
+skip_authenticated = true;

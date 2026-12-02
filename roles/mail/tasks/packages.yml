@@ -7,11 +7,11 @@
   #
   # NOT opensmtpd-filter-dkimsign: rspamd signs DKIM itself, so a separate
   # signer would be a second daemon in the delivery path doing a job that is
-  # already done.
+  # already done. opensmtpd-filter-rspamd is installed by its own task below,
+  # for the version reason given there.
   ansible.builtin.apt:
     name:
       - "opensmtpd"
-      - "opensmtpd-filter-rspamd"
       - "dovecot-core"
       - "dovecot-imapd"
       - "dovecot-lmtpd"
@@ -26,3 +26,53 @@
     name: "redis-server"
     state: "started"
     enabled: true
+
+- name: "Insist on a filter-rspamd that can add rspamd's headers"  # noqa: package-latest
+  # "state: latest" FOR THIS ONE PACKAGE, deliberately rather than from
+  # laziness, which is why the package-latest rule is silenced on this task
+  # alone rather than in .ansible-lint - whose skip_list is deliberately
+  # empty.
+  #
+  # The archive's 0.1.8 silently drops the headers rspamd asks it to add; see
+  # the long note in rspamd.yml. What is wanted here is therefore specifically
+  # the newest available, which on this estate is the 0.1.9 build in our own
+  # Debian registry - the filter-rspamd-debian repository. "state: present"
+  # would leave an already-installed 0.1.8 exactly where it is, which is the
+  # failure this task exists to fix.
+  #
+  # apt needs no pin: the registry build is a higher version served at
+  # priority 990 against the archive's 500, so it wins on merit. Verified on
+  # racknerd 2026-12-02 with "apt-cache policy opensmtpd-filter-rspamd".
+  #
+  # THE RESTART MATTERS. smtpd starts its proc-exec filters once, at startup,
+  # so an upgraded binary changes nothing until the daemon restarts - and the
+  # queue gate in main.yml is what keeps that restart off mail in flight.
+  ansible.builtin.apt:
+    name: "opensmtpd-filter-rspamd"
+    state: "latest"
+  notify: "Restart opensmtpd"
+
+- name: "Read back which filter is installed"
+  # Separate and read-only, so --check tells the truth about this host.
+  ansible.builtin.command:
+    cmd: "dpkg-query -W -f=${Version} opensmtpd-filter-rspamd"
+  register: "mail_filter_version"
+  changed_when: false
+  check_mode: false
+
+- name: "Say so if the installed filter cannot add headers"
+  # A WARNING AND NOT A FAILURE. A host without this estate's Debian registry
+  # configured gets the archive's filter, and mail still works perfectly -
+  # only the score stops travelling with the message. Failing the play over
+  # that would be out of proportion; saying nothing would leave somebody
+  # working out for a second time why X-Spamd-Result is missing.
+  when: >-
+    mail_filter_version.stdout is defined
+    and mail_filter_version.stdout is version('0.1.9', '<')
+  ansible.builtin.debug:
+    msg: >-
+      filter-rspamd {{ mail_filter_version.stdout }} is installed, and
+      anything older than 0.1.9 drops the headers rspamd asks it to add, so
+      no inbound message will carry X-Spamd-Result. Make this estate's Debian
+      registry available to this host (sources.yml), then run this role
+      again.
