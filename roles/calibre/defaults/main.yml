@@ -70,3 +70,22 @@ calibre_nginx_listen_addresses: []
 # Bounds an upload through the web interface, if one is ever enabled. The
 # largest book in homelab's library is a few tens of MB.
 calibre_client_max_body_size: "256m"
+
+# Pulling the certificate from the host that renews it.
+#
+# Off by default, because most hosts renew their own. acermagic does not: the
+# router owns books.bobbalisa.org's renewal, so nginx here presents a
+# certificate it never requested. See the template for why this pulls instead
+# of the router pushing, and what it validates before overwriting a working
+# pair.
+#
+# The key is NOT created here. Generating it is a one-time act that also needs
+# a matching authorized_keys entry on the far side, which this role cannot
+# reach - so the role asserts the key exists and says how to make one.
+calibre_cert_pull_enabled: false
+# user@host of the renewing host, whose authorized_keys must pin the pull key
+# to a command that prints the certificate and key, and nothing else.
+calibre_cert_pull_host: ""
+calibre_cert_pull_key: ""
+calibre_cert_pull_dir: ""
+calibre_cert_pull_on_calendar: "daily"

@@ -1,0 +1,17 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Pull {{ calibre_domain }}'s certificate regularly
+
+[Timer]
+# Daily, against a certificate the router renews about 30 days before it
+# expires. That leaves roughly 30 chances to notice before anything breaks,
+# which is the margin that makes a silent failure survivable.
+OnCalendar={{ calibre_cert_pull_on_calendar }}
+# So every host doing this does not wake at the same instant.
+RandomizedDelaySec=1h
+# A machine that was off when the timer was due still catches up.
+Persistent=true
+Unit=calibre-cert-pull.service
+
+[Install]
+WantedBy=timers.target

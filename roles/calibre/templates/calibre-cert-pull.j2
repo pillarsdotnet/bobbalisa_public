@@ -1,0 +1,105 @@
+#!/bin/bash
+# {{ ansible_managed }}
+#
+# Fetch {{ calibre_domain }}'s certificate from the host that renews it and
+# install it here, reloading nginx only when it actually changed.
+#
+# WHY THE CERTIFICATE IS NOT RENEWED ON THIS HOST
+#
+# The router owns the renewal: acme.sh there proves the name by DNS-01
+# against our own knot primary, which needs no inbound port and no web server
+# on the router. nginx here only presents the result. See /etc/acme/README on
+# the router for the other half.
+#
+# WHY THIS PULLS RATHER THAN THE ROUTER PUSHING
+#
+# A push would need a credential on the router that can write into this host.
+# This way the router holds nothing, and the key used here is pinned by
+# command= in its authorized_keys entry to a script that prints two PEMs -
+# so it cannot read another file, open a shell, or forward a port. Verified
+# 2026-12-02 against the TSIG key, a shell and a -L forward, all refused.
+#
+# EVERY PEM IS VALIDATED BEFORE IT REPLACES A WORKING ONE
+#
+# nginx will not start without a usable certificate and key, and this runs
+# unattended on a timer. A truncated fetch that overwrote a good pair would
+# take the site down at the next reload with nothing to roll back to, so
+# nothing is installed until it has parsed, matched and dated correctly.
+set -euo pipefail
+
+DOMAIN={{ calibre_domain | quote }}
+REMOTE={{ calibre_cert_pull_host | quote }}
+KEY={{ calibre_cert_pull_key | quote }}
+DEST={{ calibre_cert_pull_dir | quote }}
+
+CERT="$DEST/fullchain.pem"
+PKEY="$DEST/privkey.pem"
+
+log() { printf '%s\n' "$*"; }
+die() { printf 'calibre-cert-pull: %s\n' "$*" >&2; exit 1; }
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# BatchMode so a prompt fails instead of hanging a timer unit forever.
+ssh -i "$KEY" \
+    -o BatchMode=yes \
+    -o ConnectTimeout=15 \
+    -o StrictHostKeyChecking=yes \
+    -o IdentitiesOnly=yes \
+    "$REMOTE" > "$work/payload" \
+  || die "could not fetch the certificate from $REMOTE"
+
+# The export prints the two PEMs with markers; csplit on the second one.
+grep -q '^===FULLCHAIN===$' "$work/payload" \
+  || die "payload has no ===FULLCHAIN=== marker (got $(wc -c < "$work/payload") bytes)"
+grep -q '^===PRIVKEY===$' "$work/payload" \
+  || die "payload has no ===PRIVKEY=== marker"
+
+sed -n '/^===FULLCHAIN===$/,/^===PRIVKEY===$/p' "$work/payload" \
+  | sed '1d;$d' > "$work/fullchain.pem"
+sed -n '/^===PRIVKEY===$/,$p' "$work/payload" | sed '1d' > "$work/privkey.pem"
+
+[ -s "$work/fullchain.pem" ] || die "the fetched certificate is empty"
+[ -s "$work/privkey.pem" ]   || die "the fetched key is empty"
+
+openssl x509 -noout -in "$work/fullchain.pem" 2>/dev/null \
+  || die "the fetched certificate does not parse as x509"
+openssl pkey -noout -in "$work/privkey.pem" 2>/dev/null \
+  || die "the fetched key does not parse"
+
+# A cert and a key that do not belong together parse perfectly well on their
+# own, and nginx only finds out at reload.
+cert_pub=$(openssl x509 -noout -pubkey -in "$work/fullchain.pem")
+key_pub=$(openssl pkey -pubout -in "$work/privkey.pem")
+[ "$cert_pub" = "$key_pub" ] \
+  || die "the fetched key does not match the fetched certificate"
+
+openssl x509 -noout -checkend 0 -in "$work/fullchain.pem" >/dev/null \
+  || die "the fetched certificate has already expired"
+
+# Guards against being pointed at the wrong host's certificate.
+openssl x509 -noout -ext subjectAltName -in "$work/fullchain.pem" \
+  | grep -qF "DNS:$DOMAIN" \
+  || die "the fetched certificate does not cover $DOMAIN"
+
+if [ -f "$CERT" ] && cmp -s "$work/fullchain.pem" "$CERT" \
+   && [ -f "$PKEY" ] && cmp -s "$work/privkey.pem" "$PKEY"; then
+  log "unchanged, expires $(openssl x509 -noout -enddate -in "$CERT" | cut -d= -f2)"
+  exit 0
+fi
+
+install -o root -g root -m 0644 "$work/fullchain.pem" "$CERT"
+install -o root -g root -m 0600 "$work/privkey.pem" "$PKEY"
+log "installed a new certificate, expires $(openssl x509 -noout -enddate -in "$CERT" | cut -d= -f2)"
+
+# Only if nginx is actually running it: on the first run the vhost that names
+# these paths does not exist yet, and a reload would fail on the missing one.
+if systemctl is-active --quiet nginx; then
+  if nginx -t 2>/dev/null; then
+    systemctl reload nginx
+    log "reloaded nginx"
+  else
+    die "new certificate installed but nginx rejects its configuration"
+  fi
+fi

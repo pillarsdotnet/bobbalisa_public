@@ -1,0 +1,30 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Pull {{ calibre_domain }}'s certificate from {{ calibre_cert_pull_host }}
+Documentation=file:///usr/local/sbin/calibre-cert-pull
+# Without the network the fetch fails and the unit just retries on the timer,
+# but ordering after it keeps the boot-time run from failing for no reason.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/calibre-cert-pull
+# The script replaces a working certificate only after validating the new
+# one, so a failure here means the old pair is still in place and nginx is
+# still serving. Loud in the journal, harmless to the site.
+StandardOutput=journal
+StandardError=journal
+
+# It reads one key, writes one directory and reloads one service.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={{ calibre_cert_pull_dir }}
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+MemoryDenyWriteExecute=true

@@ -160,6 +160,125 @@
         that:
           - "calibre_listen ~ ':' ~ calibre_port in calibre_listener.stdout"
 
+    # BEFORE the nginx block, not after: the vhost below names the certificate
+    # by path and nginx refuses to start without it, so the first run on a new
+    # host has to fetch it before anything references it.
+    - name: "Present a certificate another host renews"
+      vars:
+        # calibre_cert_pull_host is user@host; known_hosts and ssh-keyscan
+        # want the host on its own.
+        calibre_pull_hostname: "{{ calibre_cert_pull_host.split('@') | last }}"
+      when: "calibre_cert_pull_enabled | bool"
+      block:
+        - name: "Require the values the pull cannot be built without"
+          ansible.builtin.assert:
+            fail_msg: >-
+              calibre_cert_pull_enabled is true but calibre_cert_pull_host,
+              calibre_cert_pull_key or calibre_cert_pull_dir is unset. These
+              name a specific remote host and a key only that host trusts, so
+              they are site wiring and live in host_vars.
+            quiet: true
+            that:
+              - "calibre_cert_pull_host | length > 0"
+              - "calibre_cert_pull_key | length > 0"
+              - "calibre_cert_pull_dir | length > 0"
+
+        - name: "Create the directory the certificate lands in"
+          ansible.builtin.file:
+            group: "root"
+            mode: "u=rwx,g=,o="
+            owner: "root"
+            path: "{{ calibre_cert_pull_dir }}"
+            state: "directory"
+
+        - name: "Look for the key that authenticates the pull"
+          ansible.builtin.stat:
+            path: "{{ calibre_cert_pull_key }}"
+          register: "calibre_pull_key"
+
+        # Deliberately a hard stop with instructions rather than generating
+        # one: a key this role created would be useless until somebody added
+        # it to the far side's authorized_keys, and a play that "succeeded"
+        # while the pull could never authenticate is worse than one that says
+        # what is missing.
+        - name: "Report a missing pull key and how to make one"
+          ansible.builtin.fail:
+            msg: >-
+              {{ calibre_cert_pull_key }} does not exist, so nothing can fetch
+              the certificate. Create it with "ssh-keygen -t ed25519 -N '' -f
+              {{ calibre_cert_pull_key }}", then add its .pub to
+              {{ calibre_cert_pull_host }} as
+              'restrict,command="<exporter>" <key>' so it can print the
+              certificate and key and do nothing else.
+          when: "not calibre_pull_key.stat.exists"
+
+        # Trust on first use, which is what it is: the renewing host is on the
+        # LAN and reached by address. Recorded once so the pull itself can run
+        # with StrictHostKeyChecking=yes and fail closed if that key ever
+        # changes underneath it.
+        #
+        # Scanned FROM this host rather than through a pipe lookup on the
+        # controller. The controller's view of the key is not the one that
+        # matters, and here they only agree because both sit on the same LAN.
+        - name: "Read the renewing host's key"
+          ansible.builtin.command:
+            argv: ["ssh-keyscan", "-t", "ed25519", "{{ calibre_pull_hostname }}"]
+          changed_when: false
+          check_mode: false
+          register: "calibre_pull_scan"
+
+        # ONLY the key line. ssh-keyscan also prints a "# host:22 SSH-2.0-..."
+        # banner comment, and handing that to known_hosts along with the key
+        # appends a fresh copy on EVERY run - the module never matches what it
+        # wrote. Measured on acermagic 2026-12-02: three duplicate entries
+        # before this filter, and a play that reported changed forever.
+        - name: "Record the renewing host's key for root"
+          ansible.builtin.known_hosts:
+            key: >-
+              {{ calibre_pull_scan.stdout_lines
+                 | select('match', calibre_pull_hostname ~ ' ')
+                 | first }}
+            name: "{{ calibre_pull_hostname }}"
+            path: "/root/.ssh/known_hosts"
+            state: "present"
+
+        - name: "Install the certificate pull script"
+          ansible.builtin.template:
+            dest: "/usr/local/sbin/calibre-cert-pull"
+            group: "root"
+            mode: "u=rwx,g=rx,o="
+            owner: "root"
+            src: "calibre-cert-pull.j2"
+
+        - name: "Install the pull unit and its timer"
+          ansible.builtin.template:
+            dest: "/etc/systemd/system/{{ item }}"
+            group: "root"
+            mode: "u=rw,g=r,o=r"
+            owner: "root"
+            src: "{{ item }}.j2"
+          loop:
+            - "calibre-cert-pull.service"
+            - "calibre-cert-pull.timer"
+
+        - name: "Enable the pull timer"
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+            enabled: true
+            name: "calibre-cert-pull.timer"
+            state: "started"
+
+        # Now, not at the next timer tick: the vhost below needs the file.
+        - name: "Pull the certificate"
+          ansible.builtin.command:
+            argv: ["/usr/local/sbin/calibre-cert-pull"]
+          changed_when: "'installed a new certificate' in calibre_pull.stdout"
+          register: "calibre_pull"
+
+        - name: "Say what the pull found"
+          ansible.builtin.debug:
+            msg: "{{ calibre_pull.stdout_lines }}"
+
     - name: "Serve the library through nginx"
       when: "calibre_nginx_enabled | bool"
       block:
