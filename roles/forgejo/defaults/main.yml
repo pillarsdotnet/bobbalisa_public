@@ -237,7 +237,9 @@ forgejo_archive_cleanup_older_than: "1h"
 # filesystem and nothing else, which costs archive downloads and no more.
 #
 # roles/forgejo/tasks/archive-fs.yml explains why this is an image and not an
-# ext4 project quota. Size as a percentage rather than an absolute so it
+# ext4 project quota, and docs/TODO.md tracks giving both hosts the filesystem
+# features that would make the quota possible. Size as a percentage rather
+# than an absolute so it
 # travels between hosts of different disk sizes; set forgejo_archive_fs_size
 # to override with something like "6G". The percentage is checked against
 # min_free_percent before anything is allocated.

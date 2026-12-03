@@ -6,7 +6,10 @@
 # means an ext4 PROJECT quota, which needs the "project" and "quota" features
 # on the filesystem; racknerd's root carries neither, and adding them with
 # tune2fs wants the filesystem unmounted - a reboot, on the host serving the
-# forge. A USER quota needs no such thing and is the wrong tool: the forgejo
+# forge. That reboot is planned rather than ruled out: see docs/TODO.md, after
+# which this file gets a project-quota path and the image becomes the fallback
+# for a host that still lacks the feature. A USER quota needs no such thing
+# and is the wrong tool: the forgejo
 # user owns forgejo.db and the package registry as well as the archives, so
 # capping the user caps the database and brings on the exact failure this
 # prevents. A preallocated image mounted at the archive path is a quota by
