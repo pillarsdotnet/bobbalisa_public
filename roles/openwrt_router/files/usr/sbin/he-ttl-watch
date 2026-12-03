@@ -1,0 +1,99 @@
+#!/bin/sh
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+# Co-author: Claude Code.
+#
+# Watch the PUBLISHED TTL of the dynamic DNS records this router updates, and
+# say so when one drifts. Ported from he-ddns-update on acermagic, which did
+# this alongside the updating; here ddns-scripts owns the updating and this
+# owns only the watching, so nothing writes to HE twice.
+#
+#   he-ttl-watch           # check, log changes and warn on a long TTL
+#   he-ttl-watch --check   # same, but also print to stdout; exit 1 if any
+#                          # record exceeds the threshold. Changes nothing
+#
+# WHY A TTL IS WORTH WATCHING AT ALL. The TTL is how long the rest of the
+# internet keeps believing an address AFTER it stops being true. On a dynamic
+# record it is therefore the length of the outage that follows an address
+# change, however promptly the updater runs. Nothing else ever looks at it, it
+# is invisible until it matters, and HE's web UI makes it easy to save a record
+# with the zone default - 86400 - without noticing. At that TTL a changed
+# address takes a DAY to reach the world, which defeats the point of updating
+# it dynamically at all.
+#
+# WHY IT ASKS ns1.he.net AND NOT THE LOCAL RESOLVER. Two reasons, and the
+# second is specific to running this on the router:
+#   * a cached answer would make a stale record look current for the length of
+#     its own TTL, which is precisely the quantity being measured;
+#   * THIS ROUTER SERVES SPLIT DNS. Its dnsmasq answers homelab.bobbalisa.org
+#     with 10.0.0.2 by design, and reports no useful TTL for it. Asked locally,
+#     this script would measure the wrong record entirely.
+#
+# The hostnames are NOT configured here. They are read from the ddns UCI
+# config, so the set of watched records cannot drift away from the set of
+# updated records.
+
+set -eu
+
+# Overridable ONLY so the warning path can be proved to fire - a check never
+# observed failing is not a check. See --check with HE_TTL_THRESHOLD=100.
+THRESHOLD=${HE_TTL_THRESHOLD:-900}   # seconds; matches ddns_ttl_warn_above in roles/ddns
+NS=ns1.he.net
+STATE=/tmp/he-ttl-watch        # see "state lives in /tmp" below
+TAG=he-ttl-watch
+
+VERBOSE=0
+[ "${1:-}" = "--check" ] && VERBOSE=1
+
+command -v dig >/dev/null 2>&1 || {
+	logger -p user.err -t "$TAG" "dig is not installed (apk add bind-dig) - cannot read TTLs"
+	[ "$VERBOSE" = 1 ] && echo "dig is not installed (apk add bind-dig)" >&2
+	exit 2
+}
+
+mkdir -p "$STATE"
+rc=0
+
+# Every enabled ddns service section, by the name it looks up. uci -q so a
+# section without lookup_host is skipped rather than fatal.
+for section in $(uci show ddns 2>/dev/null | sed -n "s/^ddns\.\([^.]*\)=service$/\1/p"); do
+	[ "$(uci -q get "ddns.$section.enabled" || echo 0)" = 1 ] || continue
+	host=$(uci -q get "ddns.$section.lookup_host") || continue
+	[ -n "$host" ] || continue
+
+	# One query, read for both TTL and address, so the two can never describe
+	# different answers.
+	answer=$(dig +noall +answer +time=5 +tries=2 "@$NS" "$host" A 2>/dev/null \
+		| awk '$4 == "A" { t = $2; a = $5 } END { if (a != "") print t, a }')
+	if [ -z "$answer" ]; then
+		logger -p user.warning -t "$TAG" "$host: no A record from $NS"
+		[ "$VERBOSE" = 1 ] && echo "$host: no A record from $NS"
+		rc=1
+		continue
+	fi
+	ttl=${answer%% *}
+	addr=${answer##* }
+
+	# Logged only on CHANGE, so an hourly cron cannot fill the log while still
+	# putting a date on every drift.
+	last=$(cat "$STATE/$section.ttl" 2>/dev/null || true)
+	if [ "$ttl" != "$last" ]; then
+		logger -t "$TAG" "$host TTL ${last:-unrecorded} -> $ttl (A $addr)"
+		printf '%s\n' "$ttl" >"$STATE/$section.ttl"
+	fi
+
+	if [ "$ttl" -gt "$THRESHOLD" ]; then
+		logger -p user.warning -t "$TAG" \
+			"$host publishes TTL $ttl: after an address change, resolvers outside will keep the old address for up to that long"
+		rc=1
+	fi
+
+	[ "$VERBOSE" = 1 ] && printf '%-28s TTL=%-6s A=%s%s\n' "$host" "$ttl" "$addr" \
+		"$([ "$ttl" -gt "$THRESHOLD" ] && echo "  ** over ${THRESHOLD}s **")"
+done
+
+# State lives in /tmp ON PURPOSE. /var is a symlink to /tmp on OpenWrt, so this
+# is tmpfs either way, and keeping it there costs nothing but a single repeated
+# log line per record after a reboot - whereas writing it under /etc would put
+# a flash write behind a value that changes perhaps once a year.
+
+exit $rc

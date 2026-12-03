@@ -1,0 +1,70 @@
+---
+# Dynamic DNS. The uci tasks have already written every non-secret option in
+# /etc/config/ddns, so all that is left here is the credential and the mode.
+#
+# WHY THE UPDATER LIVES ON THIS HOST AT ALL: it holds the address being
+# published. ip_source=network reads it straight off the wan interface, so no
+# third-party "what is my IP" service sits in the path - the Linux-side role
+# asks ipv4.icanhazip.com. And a router cannot leave for an RMA, which is what
+# moved this job off homelab and then off acermagic.
+
+- name: "Install the Hurricane Electric update key"
+  community.openwrt.uci:
+    autocommit: true
+    key: "ddns.{{ openwrt_router_ddns_host }}.password"
+    redact_keys: ["password"]
+    value: "{{ openwrt_router_ddns_key }}"
+  no_log: true
+  notify: "Restart the router's ddns"
+
+# 600, because the file holds the key. `uci commit` resets the mode as well as
+# stripping the comments, so this follows every uci write rather than being set
+# once.
+- name: "Keep /etc/config/ddns unreadable to anyone but root"
+  community.openwrt.file:
+    group: "root"
+    mode: "0600"
+    owner: "root"
+    path: "/etc/config/ddns"
+    state: "file"
+
+- name: "Enable the ddns service at boot"
+  community.openwrt.service:
+    enabled: true
+    name: "ddns"
+    state: "started"
+
+# The published record, read from the authoritative server. This is the one
+# check that distinguishes a working updater from one that has never sent
+# anything: a record created at dns.he.net and never updated holds the
+# placeholder 127.0.0.1, and the updater's own dry run reports "exit normal"
+# over a configuration that cannot talk to HE at all.
+#
+# NOT `dig +short`. Asked for an A record at a name that is a CNAME, a resolver
+# follows the chain and +short prints the address it lands on with no owner
+# name - so a converted name is indistinguishable from one still carrying a
+# stray A record. That produced five confident false positives across HE's five
+# nameservers on 2026-12-02.
+- name: "Read the published record from the authority"
+  community.openwrt.command:
+    cmd: >-
+      dig +noall +answer +norecurse @ns1.he.net
+      {{ openwrt_router_ddns_host_fqdn }} A
+  changed_when: false
+  check_mode: false
+  register: "openwrt_router_published"
+
+- name: "Refuse a record that is still the placeholder"
+  ansible.builtin.assert:
+    fail_msg: >-
+      {{ openwrt_router_ddns_host_fqdn }} publishes
+      {{ openwrt_router_published.stdout | default('nothing') }}. 127.0.0.1 is
+      the placeholder Hurricane Electric writes when dynamic DNS is first
+      enabled on a record, so the updater has never successfully sent an
+      update. Check `logread | grep ddns-scripts` for a crash loop, and check
+      that cacert names a FILE - a directory stops the uclient-fetch branch
+      sending anything, and a -d dry run cannot catch it.
+    quiet: true
+    that:
+      - "'127.0.0.1' not in (openwrt_router_published.stdout | default(''))"
+      - "openwrt_router_published.stdout | default('') | length > 0"

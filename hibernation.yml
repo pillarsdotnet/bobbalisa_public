@@ -6,7 +6,10 @@
   # in "all" like every other host, and every task in this play - apt,
   # systemd, the lot - fails on Windows at the first step. The Windows hosts
   # have their own entry points: winbootstrap.yml and winsetup.yml.
-  hosts: "all:!windows"
+# "!openwrt" for the same reason, since 2026-12-02: the router runs OpenWrt
+# with no python3, no systemd and no apt, so it fails this play at the first
+# task just as a Windows host does. Its entry point is router.yml.
+  hosts: "all:!windows:!openwrt"
   pre_tasks:
     # Only when the variable is unset. A host that cannot hibernate sets
     # hibernation_uuid to a non-UUID value such as "disabled" to skip both the

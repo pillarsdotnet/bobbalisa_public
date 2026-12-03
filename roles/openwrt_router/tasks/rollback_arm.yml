@@ -1,0 +1,136 @@
+---
+# Back up /etc/config and arm a timer on the device that restores it unless a
+# confirming run follows. Ported from the retired apply-config.sh, whose
+# reasoning is why this is shell rather than a module:
+#
+#   THE TIMER RUNS ON THE DEVICE. It has to work precisely when the device is
+#   unreachable, which is the only case that matters - and this host is the
+#   LAN's only resolver, DHCP server and default route, so an unreachable
+#   router is an unreachable house, from which no second Ansible run is
+#   possible.
+#
+# Ansible's usual lockout guard is a scheduled reboot. That does not help here:
+# /etc/config survives a reboot, so a reboot into a bad configuration is still
+# a bad configuration.
+#
+# EVERY SENTINEL IS PER-RUN, and that is not tidiness. The first version of
+# this used three fixed paths, and overlapping runs silently destroyed each
+# other's confirmation. Observed on 2026-12-02, in the syslog of the run that
+# was meant only to prove the net fires:
+#
+#   03:24:38 openwrt_router: not confirmed in 60s, rolling back
+#   03:25:03 openwrt_router: not confirmed in 120s, rolling back
+#
+# The second line is the FIRST run's timer, which had already been confirmed.
+# A later run's arming step deleted the shared confirmed-file, so that earlier
+# timer woke, found no confirmation, and reverted work that had been accepted.
+# A fixed sentinel path means any new run disarms the confirmation of every
+# pending one.
+#
+# So each run carries a token, and two rules follow from it: a timer honours
+# only its own confirmation, and a timer that is no longer the current run does
+# nothing at all. The newest run is authoritative, which is the behaviour
+# somebody re-running the play actually expects.
+#
+# Verified firing on 2026-12-02 against this device: a marker planted after
+# the backup was gone after the window, the sentinels were cleaned up, and the
+# rollback announced itself in the syslog. Re-prove it after changing anything
+# here - a safety net never observed catching anything is not a safety net.
+
+- name: "Back up /etc/config before touching it"
+  community.openwrt.command:
+    # uses_shell, because community.openwrt.command takes `cmd` and no `argv`,
+    # and this needs a pipeline and a loop. There is no `sh -c` to add: the
+    # module runs the string through a shell when asked.
+    uses_shell: true
+    cmd: >-
+      set -e;
+      backup=/root/config-rollback-$(date +%Y%m%d%H%M%S);
+      cp -a /etc/config "$backup";
+      printf '%s\n' "$backup";
+      ls -1d /root/config-rollback-* 2>/dev/null
+      | sort -r
+      | tail -n +{{ (openwrt_router_rollback_keep | int) + 1 }}
+      | while read -r old; do rm -rf "$old"; done
+  # changed_when FALSE, though this does write to the device. "changed" is read
+  # here as "the router's configuration changed", and the backup is scaffolding
+  # for the safety net rather than managed state - it is created deliberately
+  # on every run. Reporting it makes every real run changed=2 forever, which
+  # costs the signal that a converged device and a drifting one look different.
+  changed_when: false
+  check_mode: false
+  register: "openwrt_router_backup"
+
+# Pruning is not tidiness. Three accumulated in the first ten minutes of
+# testing the original; unbounded they fill a router's root filesystem, which
+# is small and is the one place that must not fill.
+- name: "Name this run, and report where it would restore from"
+  ansible.builtin.set_fact:
+    openwrt_router_token: "{{ openwrt_router_backup.stdout_lines | first | basename }}"
+  changed_when: false
+
+- name: "Say what the net is holding"
+  ansible.builtin.debug:
+    msg: >-
+      /etc/config backed up to
+      {{ openwrt_router_backup.stdout_lines | first | default('(unknown)') }}.
+      The device will restore it in
+      {{ openwrt_router_rollback_seconds }}s unless this run is confirmed with
+      "ansible-playbook router.yml --tags confirm".
+
+- name: "Arm the rollback timer, detached from this connection"
+  community.openwrt.command:
+    uses_shell: true
+    # setsid with all three streams detached, so the timer outlives the ssh
+    # connection that the change about to be applied may cut. A bare `&` is not
+    # enough: the shell Ansible opens would wait on it and the task would hang
+    # for the whole window.
+    #
+    # Writing the token to -current is what supersedes any earlier pending
+    # timer, and no other run's confirmation is touched.
+    cmd: >-
+      printf '%s\n' '{{ openwrt_router_token }}' > /tmp/openwrt-router-current;
+      touch /tmp/openwrt-router-pending-{{ openwrt_router_token }};
+      setsid sh -c '
+      sleep {{ openwrt_router_rollback_seconds }};
+      if [ "$(cat /tmp/openwrt-router-current 2>/dev/null)" != "{{ openwrt_router_token }}" ]; then
+      logger -t openwrt_router "{{ openwrt_router_token }} superseded by a later run, standing down";
+      rm -f /tmp/openwrt-router-pending-{{ openwrt_router_token }} /tmp/openwrt-router-confirmed-{{ openwrt_router_token }};
+      exit 0;
+      fi;
+      if [ ! -f /tmp/openwrt-router-confirmed-{{ openwrt_router_token }} ]; then
+      logger -t openwrt_router "{{ openwrt_router_token }} not confirmed in {{ openwrt_router_rollback_seconds }}s, rolling back";
+      cp -a /root/{{ openwrt_router_token }}/. /etc/config/;
+      /etc/init.d/network reload;
+      /etc/init.d/firewall reload 2>/dev/null;
+      /etc/init.d/dnsmasq reload 2>/dev/null;
+      wifi reload 2>/dev/null;
+      else
+      logger -t openwrt_router "{{ openwrt_router_token }} confirmed, keeping the change";
+      fi;
+      rm -f /tmp/openwrt-router-pending-{{ openwrt_router_token }} /tmp/openwrt-router-confirmed-{{ openwrt_router_token }};
+      ' >/dev/null 2>&1 </dev/null &
+      exit 0
+  # Scaffolding, as above.
+  changed_when: false
+  check_mode: false
+
+# Arming failure must be fatal with an explicit handover, not a warning: the
+# alternative is a run that applies changes believing it has a net when it has
+# none.
+- name: "Confirm the timer is actually armed"
+  community.openwrt.stat:
+    path: "/tmp/openwrt-router-pending-{{ openwrt_router_token }}"
+  check_mode: false
+  register: "openwrt_router_pending"
+
+- name: "Refuse to proceed without a net"
+  ansible.builtin.assert:
+    fail_msg: >-
+      The rollback timer did not arm, so nothing has been applied. Had the play
+      continued, a change that cut the connection would have been permanent on
+      a device that is this LAN's only resolver and default route. Check /tmp on
+      the router and that setsid is present there.
+    quiet: true
+    that:
+      - "openwrt_router_pending.stat.exists | default(false)"

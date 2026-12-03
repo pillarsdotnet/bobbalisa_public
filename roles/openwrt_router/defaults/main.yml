@@ -1,0 +1,173 @@
+---
+# The house router, running OpenWrt. Off everywhere until a host asks for it,
+# like the diagnostics, fancontrol and nut roles - and it will only ever be one
+# host, because a site has one router.
+#
+# Every value here is empty on purpose. The addresses, hardware addresses, DNS
+# overrides and port forwards of a particular network are site configuration,
+# not role configuration, and this repository is mirrored publicly - so they
+# belong in a host_vars file that is not committed. The same rule
+# roles/resolver states for itself.
+#
+# This role replaced a standalone repository and two shell scripts on
+# 2026-12-02. What that repository knew, and this role cannot hold because
+# `uci commit` strips every comment from the files it writes, is in
+# docs/router/ in the private repository. Read OPERATIONS.md before changing
+# DNS or wireless here; several of its findings are the kind that produce a
+# confident wrong answer rather than an error.
+
+openwrt_router_enabled: false
+
+# ---------------------------------------------------------------------------
+# UCI
+# ---------------------------------------------------------------------------
+# Three dicts rather than one, because uci needs three different commands: a
+# two-part key sets a section type, a three-part key sets an option, and a list
+# option has to be built with add_list.
+#
+# The key space is deliberately the one `uci show` prints, including anonymous
+# sections as `@device[0]`. That is what the retired apply-config.sh compared,
+# and it is the only form that addresses an anonymous section without first
+# having to find it by a distinguishing option.
+#
+# NOT `uci import`, which would be shorter. The retired repository rejected it
+# for two reasons that both still apply: a redacted placeholder would overwrite
+# a real secret, producing a fault that reads as hardware rather than
+# configuration; and `uci import` silently discards device-side state, so a
+# section the device has and the file does not would vanish without appearing
+# in any diff.
+openwrt_router_uci_sections: {}
+openwrt_router_uci_options: {}
+openwrt_router_uci_lists: {}
+
+# Option names whose values must not appear in a diff. The uci module replaces
+# them with REDACTED-present and REDACTED-wanted. This affects diffs ONLY - a
+# read of the value still returns it, which is why the tasks that read also
+# carry no_log.
+openwrt_router_uci_redact:
+  - "key"
+  - "password"
+  - "secret"
+  - "psk"
+  - "passphrase"
+  - "private_key"
+
+# ---------------------------------------------------------------------------
+# The rollback window
+# ---------------------------------------------------------------------------
+# Seconds the device waits for confirmation before restoring /etc/config from
+# the backup this role takes. Zero disables it.
+#
+# THE TIMER RUNS ON THE DEVICE, DELIBERATELY. It has to work precisely when the
+# device is unreachable, which is the only case that matters - and this host is
+# the LAN's only resolver, DHCP server and default route, so an unreachable
+# router is an unreachable house. Ansible's usual lockout guard is a scheduled
+# reboot, which does not help here: /etc/config survives a reboot, so a reboot
+# into a bad configuration is still a bad configuration.
+#
+# Ported from the retired apply-config.sh, where it was verified firing both
+# ways on 2026-11-24 against this device: unconfirmed, the change reverted on
+# its own and said so in the log; confirmed, it was still in place after the
+# window expired. Re-prove it after changing anything here - a safety net never
+# observed catching anything is not a safety net.
+#
+# Confirm a run with:
+#   ansible-playbook router.yml --tags confirm
+openwrt_router_rollback_seconds: 120
+
+# How many backups to keep under /root. Three accumulated in the first ten
+# minutes of testing the original; unbounded they would quietly fill a router's
+# root filesystem, which is small and is the one place that must not fill.
+openwrt_router_rollback_keep: 10
+
+# ---------------------------------------------------------------------------
+# Scripts pushed to the device, and the cron lines that run them
+# ---------------------------------------------------------------------------
+# These live in the overlay, which `sysupgrade` destroys - /lib/upgrade/nand.sh
+# removes the rootfs_data volume outright. /etc/config survives because
+# `sysupgrade -l` lists it; these do not, so they must be re-pushed after every
+# flash. Running this role is how that happens.
+openwrt_router_scripts:
+  - "he-ttl-watch"
+  - "wtbl-watchdog"
+
+# Cron lines, managed INDIVIDUALLY and never by templating the file.
+#
+# THIS IS NOT A STYLE CHOICE. /etc/init.d/acme adds its own nightly renewal
+# line to the same crontab. Templating the file from this repository deletes
+# that line, nothing fails at the time, and the first symptom is the
+# certificate for books.bobbalisa.org expiring up to 90 days later. Measured on
+# 2026-12-02: the live crontab had three lines where the repository's tracked
+# copy had two.
+#
+# Minute 23 for the TTL watch is deliberately outside the 2-59/5 set, so it
+# never shares a tick with the wireless watchdog. Hourly rather than every ten
+# minutes because a TTL changes when somebody edits the zone, perhaps once a
+# year, so frequency buys only noise.
+openwrt_router_cron_lines:
+  - "2-59/5 * * * * /usr/sbin/wtbl-watchdog"
+  - "23 * * * * /usr/sbin/he-ttl-watch"
+
+# ---------------------------------------------------------------------------
+# Dynamic DNS
+# ---------------------------------------------------------------------------
+# One record is published from here - the router holds the address being
+# published, so ip_source=network reads it straight off the wan interface and
+# no third-party "what is my IP" service sits in the path. The other names are
+# CNAMEs pointing at it in the HE zone, while this router's own dnsmasq answers
+# them with LAN addresses. See the uci lists in host_vars.
+#
+# The key belongs in host_vars under ansible-vault, never here.
+openwrt_router_ddns_key: ""
+
+# Two names, and they are not interchangeable. `_host` is the uci SECTION name
+# in /etc/config/ddns, which keys the pid file, the log file and the section
+# the updater is started with by `-S`. `_host_fqdn` is the DNS record being
+# published. They happen to be "router" and "router.bobbalisa.org" here, and a
+# reader who assumes one can be derived from the other gets a working
+# configuration that updates the wrong thing the first time they differ.
+openwrt_router_ddns_host: ""
+openwrt_router_ddns_host_fqdn: ""
+
+# `cacert` MUST NAME A FILE. There is no curl on this device, so ddns-scripts
+# takes its uclient-fetch branch, and that branch accepts only a file where the
+# curl and GNU wget branches above it both handle a directory - which is what
+# makes the directory form look reasonable. Given a directory it refuses to
+# send at all and procd restarts it into a crash loop every five seconds.
+#
+# A `-d` DRY RUN NEVER CATCHES THIS, because a dry run does not send and so
+# never builds the fetch command: it prints "exit normal" over a configuration
+# that cannot talk to HE. The directory form shipped on 2026-12-01 and
+# published nothing for a day.
+openwrt_router_ddns_cacert: "/etc/ssl/certs/ca-certificates.crt"
+
+# ---------------------------------------------------------------------------
+# Certificate renewal
+# ---------------------------------------------------------------------------
+# The router renews the certificate acermagic presents for
+# books.bobbalisa.org, by ACME DNS-01 against the knot primary. acermagic pulls
+# the result over ssh through a forced command; the router holds no credential
+# for acermagic, so the pull is one-directional by design.
+#
+# THESE FIVE PACKAGES ARE THE WHOLE RENEWAL. /lib/upgrade/keep.d lists
+# /etc/acme and /etc/ssl/acme, so a sysupgrade preserves the account, the TSIG
+# key and the certificate itself while removing the packages that renew them.
+# Nothing fails at flash time; the certificate expires up to 90 days later.
+# They are also =y in the build configs, which is the real fix - this list is
+# what repairs a device that was flashed before that landed.
+#
+# bind-client is the one to miss. The acme.sh hook invokes a binary named
+# literally `nsupdate`, and knot-nsupdate installs `knsupdate` instead.
+openwrt_router_acme_packages:
+  - "acme-common"
+  - "acme-acmesh"
+  - "acme-acmesh-dnsapi"
+  - "bind-client"
+  - "luci-app-acme"
+
+# The TSIG key the ACME hook uses to answer the challenge, and where it goes.
+# Vaulted in host_vars. Its counterpart is on the knot primary, scoped by ACL
+# to the single TXT name - deliberately not the shared key that could prove
+# every name in the zone, which is too much for an edge device.
+openwrt_router_acme_tsig_key: ""
+openwrt_router_acme_tsig_path: "/etc/acme/nsupdate-books.key"

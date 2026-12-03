@@ -1,0 +1,61 @@
+---
+# The two watchdog scripts. They live in the overlay, which `sysupgrade`
+# destroys outright - /lib/upgrade/nand.sh removes the rootfs_data volume - so
+# they are gone after every flash and running this role is how they come back.
+# /etc/config survives a flash because `sysupgrade -l` lists it; nothing under
+# /usr/sbin does.
+#
+# he-ttl-watch's threshold is deliberately kept equal to roles/ddns's
+# ddns_ttl_warn_above. The two measure the same thing on different hosts, and
+# the script says so in a comment at the top. If one changes, change both.
+
+- name: "Install the watchdog scripts"
+  community.openwrt.copy:
+    dest: "/usr/sbin/{{ item }}"
+    mode: "0755"
+    src: "usr/sbin/{{ item }}"
+  loop: "{{ openwrt_router_scripts }}"
+
+# Both scripts refuse to guess when they cannot read what they judge, and both
+# carry a --probe or threshold override that exists ONLY so the failure path
+# can be shown to fire. Exercise them here rather than trusting that a file
+# landing means a working check: two earlier versions of the wtbl detector
+# matched nothing and reported success.
+- name: "Prove the radio watchdog's detector still works"
+  community.openwrt.command:
+    cmd: "/usr/sbin/wtbl-watchdog --probe"
+  changed_when: false
+  check_mode: false
+
+# The threshold is set INSIDE the command, not with Ansible's `environment:`
+# keyword. These modules execute on the device through a ucode wrapper, so
+# `environment:` decorates the wrong side of the connection: the variable never
+# reaches the script, it uses its 900s default, exits 0, and the assertion
+# below fails while looking like the script is broken.
+#
+# uses_shell IS REQUIRED FOR THAT, and its absence fails the same silent way. A
+# leading VAR=value is shell syntax, so without a shell it is not an assignment
+# at all: the script runs with the default threshold, exits 0, and the assertion
+# reports that the check cannot fail - which is true of the probe, not of the
+# script. Verified on the device, where the real behaviour is rc=1:
+#
+#     HE_TTL_THRESHOLD=100 /usr/sbin/he-ttl-watch --check
+#     router.bobbalisa.org  TTL=300  A=...  ** over 100s **   rc=1
+- name: "Prove the TTL watcher's warning path still fires"
+  community.openwrt.command:
+    uses_shell: true
+    cmd: "HE_TTL_THRESHOLD=100 /usr/sbin/he-ttl-watch --check"
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  register: "openwrt_router_ttl_probe"
+
+- name: "Refuse a TTL watcher that cannot fail"
+  ansible.builtin.assert:
+    fail_msg: >-
+      he-ttl-watch --check exited 0 with the threshold forced to 100s, which
+      means it would not warn about any TTL. A check never observed failing is
+      not a check. Expected exit 1 and a warning naming the record.
+    quiet: true
+    that:
+      - "openwrt_router_ttl_probe.rc | int == 1"

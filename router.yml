@@ -1,0 +1,56 @@
+---
+# The house router. Its own entry point, for the same reason winsetup.yml is
+# one: this host is not Ubuntu, and every play that assumes apt, systemd and
+# sudo fails on it at the first task. Those five plays subtract the "openwrt"
+# group; this one is the whole of what manages the router.
+#
+#   ansible-playbook router.yml --check --diff    what would change
+#   ansible-playbook router.yml                   apply, with a 120s net
+#   ansible-playbook router.yml --tags confirm    keep what was applied
+#
+# APPLYING WITHOUT CONFIRMING IS THE SAFE DEFAULT, not an oversight. The device
+# restores /etc/config by itself after 120 seconds unless the confirm run
+# happens, because this host is the LAN's only resolver, DHCP server and
+# default route - a change that cuts it off cannot be undone over the network
+# it just broke. Look at the router, then confirm.
+
+- name: "Manage the OpenWrt router"
+  hosts: "openwrt"
+  # ALWAYS false here. Fact gathering runs python on the target, and this
+  # target has none - ansible.builtin.setup fails at the interpreter before it
+  # fails at anything useful. The role calls community.openwrt.setup instead.
+  gather_facts: false
+  # No "become". Already root, and OpenWrt installs no sudo, so become: true
+  # fails with "sudo: not found" rather than anything about privileges.
+  become: false
+  roles:
+    # The collection's own init role first. It sets the connection facts the
+    # other modules read - notably ansible_scp_if_ssh, because dropbear ships
+    # no sftp-server and the default transfer dies with
+    # "/usr/libexec/sftp-server: not found" rather than anything about SFTP.
+    # It also picks apk over opkg, which matters on a snapshot build.
+    #
+    # openwrt_install_recommended_packages is left at its default of true. It
+    # installs coreutils-sha1sum only where openssl is absent, and
+    # openssl-util is present here, so it is a no-op on this device and a
+    # safety net on a freshly flashed one.
+    - role: "community.openwrt.init"
+      tags: ["always"]
+
+    - role: "openwrt_router"
+      tags: ["router"]
+
+# A separate play rather than a tagged task inside the role, because the whole
+# point is that it is a SECOND act: somebody looks at the router, finds it
+# working, and only then keeps the change. A confirm at the end of the applying
+# play would confirm its own work and the net would catch nothing.
+- name: "Confirm the last router run"
+  hosts: "openwrt"
+  gather_facts: false
+  become: false
+  tags: ["confirm", "never"]
+  tasks:
+    - name: "Cancel the pending rollback"
+      ansible.builtin.import_role:
+        name: "openwrt_router"
+        tasks_from: "confirm.yml"

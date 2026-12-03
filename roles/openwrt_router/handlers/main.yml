@@ -1,0 +1,51 @@
+---
+# Reloads, never restarts, and each one guarded.
+#
+# A NEEDLESS `network reload` DROPS THE SSH SESSION ANSIBLE IS RUNNING OVER.
+# That is why the retired apply-config.sh derived the services to reload from
+# what actually changed rather than reloading everything, and the same caution
+# applies here: these run only when a uci task reported a change.
+#
+# `wifi reload` is last on purpose. It is the most disruptive - every station
+# re-associates - and it is also the one that cannot fix the fault people
+# actually hit on this radio. See "The radio stops delivering broadcast" in
+# docs/router/OPERATIONS.md: when the station table wedges, only a reboot
+# clears it, and a reload costs everyone's Wi-Fi while changing nothing.
+
+- name: "Reload the router's network"
+  community.openwrt.command:
+    cmd: "/etc/init.d/network reload"
+  changed_when: true
+  listen: "Reload the router's network"
+
+- name: "Reload the router's firewall"
+  community.openwrt.command:
+    cmd: "/etc/init.d/firewall reload"
+  changed_when: true
+  listen: "Reload the router's firewall"
+
+- name: "Reload the router's dnsmasq"
+  community.openwrt.command:
+    cmd: "/etc/init.d/dnsmasq reload"
+  changed_when: true
+  listen: "Reload the router's dnsmasq"
+
+- name: "Reload the router's wireless"
+  community.openwrt.command:
+    cmd: "/sbin/wifi reload"
+  changed_when: true
+  listen: "Reload the router's wireless"
+
+- name: "Restart the router's cron"
+  # cron does NOT reread its crontab by itself. Changing /etc/crontabs/root and
+  # not doing this leaves the old schedule running, with no error anywhere.
+  community.openwrt.command:
+    cmd: "/etc/init.d/cron restart"
+  changed_when: true
+  listen: "Restart the router's cron"
+
+- name: "Restart the router's ddns"
+  community.openwrt.command:
+    cmd: "/etc/init.d/ddns restart"
+  changed_when: true
+  listen: "Restart the router's ddns"

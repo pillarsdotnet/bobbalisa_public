@@ -1,0 +1,119 @@
+---
+# The UCI configuration, in three passes because uci needs three commands: a
+# two-part key sets a section type, a three-part key sets an option, and a list
+# option has to be built with add_list.
+#
+# Each pass is a single `operations` list on ONE uci cursor with autocommit,
+# rather than a task per key. Three reasons, in order of how much they matter:
+#
+#   * A partial apply is the dangerous state. A task per key means one chance
+#     per key to leave the firewall half-written; one cursor commits once,
+#     after every operation in the list has succeeded.
+#   * `uci commit` is a flash write, and this device's root filesystem is
+#     small. One write per run rather than one per option.
+#   * It is one round trip rather than hundreds, over dropbear.
+#
+# The module compares the stored value and reports changed only when it
+# differs, since 1.8.0, so both idempotence and --diff are honest.
+
+- name: "Set the section types"
+  community.openwrt.uci:
+    autocommit: true
+    operations: >-
+      {{
+        openwrt_router_uci_sections
+        | dict2items(key_name='key', value_name='value')
+        | map('combine', {'command': 'set'})
+        | list
+      }}
+    redact_keys: "{{ openwrt_router_uci_redact }}"
+  notify: "{{ openwrt_router_reload_handlers }}"
+
+- name: "Set the scalar options"
+  community.openwrt.uci:
+    autocommit: true
+    operations: >-
+      {{
+        openwrt_router_uci_options
+        | dict2items(key_name='key', value_name='value')
+        | map('combine', {'command': 'set'})
+        | list
+      }}
+    redact_keys: "{{ openwrt_router_uci_redact }}"
+  notify: "{{ openwrt_router_reload_handlers }}"
+
+# Lists are rebuilt, not appended to, and the read below is what makes that
+# safe to do twice.
+#
+# `add_list` on an existing list GROWS it, so a second run without the delete
+# would double every entry - and for the dnsmasq address and server lists, and
+# the firewall icmp_type lists, both order and multiplicity matter. `unique`
+# would stop exact duplicates but cannot remove an entry that should no longer
+# be there, and a stale `address=/name/old-address` left in the dnsmasq list is
+# a LAN-wide wrong answer that presents as a caching problem.
+#
+# The delete cannot be issued blind. Measured on this device on 2026-12-02:
+#
+#     uci delete scratch.s.nosuch
+#     uci: Entry not found            rc=1
+#
+# A missing option is an error, not a no-op. Every list key happens to exist on
+# the device today, so a blind delete would work right now and fail on a
+# freshly flashed one - which is the case this role exists to handle. So read
+# the current key space once, and delete only what is there.
+#
+# One package per invocation, in a shell loop. `uci show` takes a SINGLE
+# optional config argument: given several it prints its usage and exits 255,
+# which the module reports only as "non-zero return code".
+- name: "Read the current UCI key space"
+  community.openwrt.command:
+    uses_shell: true
+    cmd: >-
+      for p in
+      {{ openwrt_router_uci_lists | list | map('split', '.') | map('first') | unique | sort | join(' ') }};
+      do uci show "$p"; done
+  changed_when: false
+  check_mode: false
+  register: "openwrt_router_uci_current"
+
+# ONLY the lists that actually differ, and that comparison is what makes this
+# task honest rather than merely correct.
+#
+# Rebuilding every list unconditionally reaches the right end state, but each
+# delete and each add is an operation, so the task reports `changed` on every
+# run forever. That costs the one signal worth having: "the second run is
+# changed=0" is how this role is checked, and a task that can never report
+# unchanged turns a converged device and a drifting one into the same output.
+# An empty operations list is documented to perform nothing and report no
+# change, which is exactly what a converged device should produce.
+#
+# The current values come out of the `uci show` read above, where a list is
+# rendered as key='a' 'b'. Taking the quoted spans back out is lossy if a value
+# itself contains a single quote; none here does, and uci escapes such a value
+# in a form this would mis-split, so that is worth knowing before adding one.
+- name: "Rebuild only the list options that differ"
+  community.openwrt.uci:
+    autocommit: true
+    operations: "{{ _openwrt_router_list_ops }}"
+    redact_keys: "{{ openwrt_router_uci_redact }}"
+  vars:
+    _openwrt_router_list_ops: >-
+      {%- set ns = namespace(ops=[]) -%}
+      {%- for key, values in openwrt_router_uci_lists.items() -%}
+      {%-   set ns.cur = none -%}
+      {%-   for line in openwrt_router_uci_current.stdout_lines -%}
+      {%-     if line.startswith(key ~ '=') -%}
+      {%-       set ns.cur = line.split('=', 1)[1] | regex_findall("'([^']*)'") -%}
+      {%-     endif -%}
+      {%-   endfor -%}
+      {%-   if ns.cur != values -%}
+      {%-     if ns.cur is not none -%}
+      {%-       set _ = ns.ops.append({'command': 'delete', 'key': key}) -%}
+      {%-     endif -%}
+      {%-     for v in values -%}
+      {%-       set _ = ns.ops.append({'command': 'add_list', 'key': key, 'value': v}) -%}
+      {%-     endfor -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ ns.ops }}
+  notify: "{{ openwrt_router_reload_handlers }}"

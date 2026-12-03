@@ -165,3 +165,46 @@
       ansible.builtin.debug:
         msg: >-
           {{ ddns_first_run.stdout | default('no change needed', true) }}
+
+# Turning it off has to actually turn it off.
+#
+# Until 2026-12-02 this role was a single enabled-block, so ddns_enabled: false
+# meant "do nothing" rather than "stop": the timer stayed enabled, the units
+# stayed installed, and the keys stayed on disk. A host switched off kept
+# updating records every ten minutes, and the only sign in the play was the
+# absence of any ddns task at all.
+#
+# That mattered on acermagic, which published two names that had become CNAMEs.
+# The updater cannot update a CNAME - Hurricane Electric issues a dynamic key
+# per record - so it would have begun failing every ten minutes at the first
+# ISP address change, on a host whose configuration said dynamic DNS was off.
+#
+# The keys are removed, not just the timer. A credential that no longer opens
+# anything should not stay on disk.
+- name: "Stop this host updating any dynamic DNS record"
+  when: "not (ddns_enabled | bool)"
+  block:
+    - name: "Stop and disable the timer and the service"
+      ansible.builtin.systemd_service:
+        enabled: false
+        name: "{{ item }}"
+        state: "stopped"
+      failed_when: false
+      loop:
+        - "he-ddns.timer"
+        - "he-ddns.service"
+
+    - name: "Remove the units, the script and the keys"
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: "absent"
+      loop:
+        - "/etc/systemd/system/he-ddns.timer"
+        - "/etc/systemd/system/he-ddns.service"
+        - "/usr/local/sbin/he-ddns-update"
+        - "/etc/he-ddns"
+      notify: "Reload systemd for ddns"
+
+    # /var/lib/he-ddns is left alone deliberately. It holds the last TTL
+    # observed per record, which is an observation rather than configuration,
+    # and it is the only record of what this host saw while it was publishing.

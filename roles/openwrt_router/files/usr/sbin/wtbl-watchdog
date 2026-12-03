@@ -1,0 +1,191 @@
+#!/bin/sh
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+# Co-author: Claude Code.
+#
+# Reboot this router when the Wi-Fi driver wedges the chip's station table.
+# Nothing less recovers it, and the symptom never reaches anyone as a
+# wireless fault.
+#
+#   wtbl-watchdog            # act: reboot if wedged and the guards allow it
+#   wtbl-watchdog --check    # report only; exit 1 if wedged. Changes nothing
+#   wtbl-watchdog --probe    # prove the detector can fail before trusting it
+#
+# Its decisions are in /etc/wtbl-watchdog.log, which survives the reboots it
+# performs. Read that before the syslog after an unexplained reboot.
+#
+# WHAT IT WATCHES FOR. The `mt7996e` driver throws this from its receive path:
+#
+#   WARNING: CPU: 2 PID: 1374 at mt7996_mac_wtbl_lmac_addr+0x63c/0x858
+#
+# `WTBL` is the chip's hardware station table. Once that warning has fired,
+# the radio keeps forwarding UNICAST between stations and silently stops
+# delivering GROUP-ADDRESSED frames -- broadcast and multicast -- to them.
+#
+# WHY THAT IS WORSE THAN LOSING WI-FI OUTRIGHT. Every station still
+# associates, still reaches this router, and still reaches the internet, so
+# nothing looks broken. What dies is `ARP` and `mDNS`, because both are
+# group-addressed. A station that already holds an `ARP` entry for a peer
+# keeps talking to it on unicast; a station that needs to resolve one gets
+# nothing. So the failure arrives days later, on one host, as "the printer is
+# gone" -- and the printer is healthy, which is where the time goes.
+#
+# MEASURED ON 2026-12-01, with the warning 11 hours old:
+#
+#   - A print job from the laptop never arrived. The print server logged zero
+#     requests from it; the queues were enabled and idle the whole time.
+#   - A capture on a second host collected 18 `ARP` frames in 20 seconds,
+#     every one its own outgoing request and none inbound, in a house with
+#     ten active wireless devices.
+#   - An `ARP` scan of the subnet found 3 hosts. This router's own `ARP` table
+#     knew a dozen. After the reboot the same scan found 13.
+#   - `mDNS` found 0 printers before and 4 after.
+#   - Latency to another station was 125-1473 ms before and 3.3-7.3 ms after,
+#     at an unchanged -54 dBm. The airtime cost of unanswered broadcast is
+#     most of that, so a "slow Wi-Fi" complaint is the same bug.
+#
+# A REBOOT IS THE REMEDY, AND `wifi reload` IS NOT. Measured the same day:
+# after `wifi reload` the radios came back, every station re-associated, and
+# a cold-cache `ARP` for a peer still failed. The wedge is in the chip's
+# table, not in `hostapd`, so restarting the interfaces does not touch it.
+# Do not soften this to a reload because it is less disruptive; it does
+# nothing and costs a round of everyone's Wi-Fi.
+#
+# THE GUARDS MATTER MORE THAN THE DETECTION. This script reboots the house's
+# only router, so a false positive that repeats is an outage, not a
+# nuisance. Two guards stand between the signature and `reboot`, and neither
+# is optional:
+#
+#   MIN_UPTIME     Ignore the signature early in a boot. If the warning ever
+#                  fires during startup, acting on it immediately would
+#                  reboot forever and leave nobody a window to log in.
+#   MIN_INTERVAL   Refuse a second watchdog reboot within this window, by the
+#                  stamp written below. If the fault returns at once the right
+#                  answer is a person reading the log, not a reboot loop.
+#
+# The stamp lives under /etc because that is the overlay and survives a
+# reboot. /var is a `tmpfs` here, so a stamp there would reset on every boot
+# and disarm MIN_INTERVAL exactly when it is needed.
+set -u
+
+SIGNATURE="mt7996_mac_wtbl_lmac_addr"
+STAMP="/etc/wtbl-watchdog.stamp"
+BREADCRUMB="/etc/wtbl-watchdog.log"
+MIN_UPTIME=600
+MIN_INTERVAL=21600
+TAG="wtbl-watchdog"
+
+# Every message this prints is a decision about a wedged radio, so each one
+# is also written where it will still be legible later.
+#
+# syslog alone is not enough, and the reason is specific rather than
+# theoretical. logd keeps a 128 KB ring in RAM: it does not survive the
+# reboot this script performs, and one boot's kernel messages already fill
+# about three quarters of it. The message that matters most - "WEDGED AGAIN",
+# from the guard that refuses a second reboot - exists precisely so a person
+# can read it hours later, which is the one thing a RAM ring cannot promise.
+#
+# So it goes to /etc as well, which is the overlay and persists. Trimmed to
+# the last 20 lines, because a router's root filesystem is the one place that
+# must not fill. These writes happen only when the radio is wedged, never on
+# a healthy run, so this costs no flash wear in the normal case.
+say() {
+    logger -t "$TAG" "$1"
+    [ -t 1 ] && echo "$TAG: $1"
+    if [ -f "$BREADCRUMB" ]; then
+        tail -n 19 "$BREADCRUMB" > "$BREADCRUMB.new" 2>/dev/null
+    else
+        : > "$BREADCRUMB.new"
+    fi
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$BREADCRUMB.new"
+    mv "$BREADCRUMB.new" "$BREADCRUMB" 2>/dev/null
+    return 0
+}
+
+# Reads a kernel log on stdin so --probe can feed it known text. Keep it this
+# way: a detector that can only read the real dmesg cannot be tested, and two
+# earlier versions of this check matched nothing and reported success.
+wedged() {
+    grep -q "$SIGNATURE"
+}
+
+uptime_seconds() {
+    cut -d. -f1 /proc/uptime
+}
+
+# Reading the kernel log has to fail LOUDLY. A dmesg this script cannot read
+# returns nothing, and nothing is indistinguishable from a healthy radio - so
+# the watchdog would guard nothing while reporting success. That is not
+# hypothetical: the first version of this script printed "clean" when run as
+# an unprivileged user, where dmesg fails with "Operation not permitted".
+kernel_log() {
+    if ! klog="$(dmesg 2>/dev/null)"; then
+        say "cannot read the kernel log; refusing to judge the radio"
+        return 1
+    fi
+    if [ -z "$klog" ]; then
+        say "kernel log came back empty; refusing to judge the radio"
+        return 1
+    fi
+    printf '%s\n' "$klog"
+}
+
+case "${1:-}" in
+--probe)
+    rc=0
+    if printf 'an ordinary kernel line\n' | wedged; then
+        echo "FAIL: detector matched a clean log"
+        rc=1
+    else
+        echo "ok: clean log does not match"
+    fi
+    if printf 'WARNING: CPU: 2 at %s+0x63c/0x858 [mt7996e]\n' "$SIGNATURE" | wedged; then
+        echo "ok: planted warning matches"
+    else
+        echo "FAIL: detector missed a planted warning"
+        rc=1
+    fi
+    [ "$rc" -eq 0 ] && echo "audit proven: detector distinguishes both cases"
+    exit "$rc"
+    ;;
+--check)
+    log="$(kernel_log)" || exit 2
+    if printf '%s\n' "$log" | wedged; then
+        echo "WEDGED: $SIGNATURE present in this boot's kernel log"
+        exit 1
+    fi
+    echo "clean: no $SIGNATURE in this boot's kernel log"
+    exit 0
+    ;;
+"") ;;
+*)
+    echo "usage: $0 [--check|--probe]" >&2
+    exit 2
+    ;;
+esac
+
+log="$(kernel_log)" || exit 2
+printf '%s\n' "$log" | wedged || exit 0
+
+up="$(uptime_seconds)"
+if [ "$up" -lt "$MIN_UPTIME" ]; then
+    say "wedged, but uptime ${up}s is under ${MIN_UPTIME}s; leaving it for now"
+    exit 0
+fi
+
+now="$(date +%s)"
+if [ -r "$STAMP" ]; then
+    last="$(cat "$STAMP" 2>/dev/null || echo 0)"
+    case "$last" in
+    '' | *[!0-9]*) last=0 ;;
+    esac
+    since=$((now - last))
+    if [ "$since" -lt "$MIN_INTERVAL" ]; then
+        say "WEDGED AGAIN ${since}s after the last watchdog reboot, inside the ${MIN_INTERVAL}s guard. NOT rebooting - read the log, this is not a transient."
+        exit 0
+    fi
+fi
+
+echo "$now" >"$STAMP"
+say "wedged: $SIGNATURE found, uptime ${up}s. Rebooting to reset the station table."
+sync
+/sbin/reboot

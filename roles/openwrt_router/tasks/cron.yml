@@ -1,0 +1,80 @@
+---
+# The cron lines, managed one line at a time.
+#
+# NEVER TEMPLATE THIS FILE. /etc/init.d/acme writes its own nightly renewal
+# line into the same crontab. A template from this repository would delete it,
+# nothing would fail at the time, and the first symptom would be the
+# certificate for books.bobbalisa.org expiring up to 90 days later. Measured on
+# 2026-12-02: the live crontab carried three lines where the repository's
+# tracked copy carried two, and the third was the acme line.
+#
+# There is no cron module in community.openwrt, which is just as well - a
+# module that owned the file would have the same problem.
+
+# Read first, so the task below can be skipped when there is nothing to do.
+#
+# This is not an optimisation. community.openwrt.lineinfile IGNORES ITS regex
+# IN CHECK MODE: asked about a line already present, a real run correctly
+# reports changed=false and leaves the file alone, while --check reports an
+# append and prints a diff adding a duplicate. Verified both ways against this
+# device on 2026-12-02 using a scratch file. Without this gate,
+# `--check` can never report zero changes, which is the one signal the
+# migration is checked against - and a dry run that always claims it would
+# change the crontab trains whoever reads it to ignore exactly that.
+- name: "Read the current crontab"
+  community.openwrt.command:
+    cmd: "cat /etc/crontabs/root"
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  register: "openwrt_router_crontab"
+
+- name: "Keep the watchdog cron lines"
+  community.openwrt.lineinfile:
+    create: true
+    group: "root"
+    line: "{{ item }}"
+    mode: "0600"
+    owner: "root"
+    path: "/etc/crontabs/root"
+    # `regex`, NOT `regexp`. This module's parameter is spelled without the
+    # trailing p, unlike ansible.builtin.lineinfile, and it does not reject the
+    # familiar spelling - it accepts the task, matches nothing, and appends a
+    # second copy of a line that was already there. In a crontab that means the
+    # job silently runs twice.
+    #
+    # Anchored on the command rather than the whole line, so a changed schedule
+    # rewrites the existing entry instead of adding a second one that runs the
+    # same script on a different minute. The `when` below gates on the EXACT
+    # line, so that case still reaches this module and the regex still does its
+    # job.
+    #
+    # No regex_escape: these are fixed absolute paths with no regular
+    # expression metacharacters, and the filter would be actively wrong here.
+    # It is Python's re.escape, which renders a hyphen as \-, while this module
+    # matches with ucode's engine on the device - two different engines, and the
+    # escaped form is not portable between them.
+    regex: "{{ item | regex_replace('^.*? (/usr/sbin/\\S+)$', '\\\\1') }}$"
+  loop: "{{ openwrt_router_cron_lines }}"
+  when: "item not in (openwrt_router_crontab.stdout_lines | default([]))"
+  notify: "Restart the router's cron"
+
+- name: "Check that the certificate renewal line is still present"
+  community.openwrt.command:
+    cmd: "grep -c '/etc/init.d/acme renew' /etc/crontabs/root"
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  register: "openwrt_router_acme_cron"
+
+# A warning, not a failure. The line is created by `/etc/init.d/acme start` and
+# is not this role's to write; its absence means renewal has stopped, which is
+# worth saying out loud at the one moment somebody is watching.
+- name: "Say so if the certificate renewal line has gone"
+  ansible.builtin.debug:
+    msg: >-
+      /etc/crontabs/root carries no "/etc/init.d/acme renew" line, so the
+      certificate for books.bobbalisa.org will not renew and the first symptom
+      will be expiry. Restore it with "/etc/init.d/acme start" on the device.
+      See docs/router/acme-README.txt in the private repository.
+  when: "openwrt_router_acme_cron.stdout | default('0') | trim | int == 0"

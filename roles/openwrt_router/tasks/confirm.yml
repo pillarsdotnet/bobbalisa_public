@@ -1,0 +1,37 @@
+---
+# Cancel the pending rollback, keeping whatever the last run applied.
+#
+# A separate entry point on purpose, as the retired apply-config.sh's --confirm
+# was: the whole point is that it is a SECOND act, after somebody has looked at
+# the router and found it still working. A confirm that ran at the end of the
+# same play would confirm its own changes and the net would catch nothing.
+#
+# It confirms whichever run is CURRENT, read from the device rather than passed
+# in, so it needs no argument and cannot confirm a run that a later one has
+# already superseded.
+
+- name: "Confirm the current run, cancelling its rollback"
+  community.openwrt.command:
+    uses_shell: true
+    cmd: >-
+      token="$(cat /tmp/openwrt-router-current 2>/dev/null)";
+      if [ -n "$token" ] && [ -f "/tmp/openwrt-router-pending-$token" ]; then
+      touch "/tmp/openwrt-router-confirmed-$token";
+      printf 'confirmed %s\n' "$token";
+      else
+      printf 'nothing pending\n';
+      fi
+  changed_when: "'confirmed' in openwrt_router_confirm.stdout"
+  check_mode: false
+  register: "openwrt_router_confirm"
+
+- name: "Say which it was"
+  ansible.builtin.debug:
+    msg: >-
+      {{
+        'Confirmed - ' ~ openwrt_router_confirm.stdout | trim ~
+        ' is kept.'
+        if 'confirmed' in openwrt_router_confirm.stdout
+        else 'Nothing was pending. Either no run is awaiting confirmation, or
+              its window has already expired and the device has rolled back.'
+      }}

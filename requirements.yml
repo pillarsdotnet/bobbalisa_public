@@ -33,3 +33,17 @@ collections:
     version: "3.1.0"
   - name: "community.windows"
     version: "3.0.0"
+  # The OpenWrt modules, for router.yml and roles/openwrt_router. The router
+  # carries no python3 and is not getting one: this collection's modules are
+  # written in ucode, which OpenWrt already ships for netifd and rpcd, so
+  # nothing has to be installed on the device to manage it. The control node
+  # still needs python as usual.
+  #
+  # 1.11.0 is the highest version PUBLISHED ON GALAXY. The project's own
+  # documentation site renders the main branch and says 1.12.0, which does not
+  # exist to install - pinning what the docs claim fails the install step with
+  # "Collection community.openwrt:1.12.0 not found". Every option this role
+  # relies on is present in 1.11.0: operations, redact_keys and replace all
+  # arrived in 1.9.0.
+  - name: "community.openwrt"
+    version: "1.11.0"

@@ -1,0 +1,57 @@
+---
+# Order matters once, at the top: the backup and the rollback timer are armed
+# before anything is changed, so a change that cuts the connection still
+# reverts. Everything after that is independent.
+
+- name: "Manage the OpenWrt router"
+  when: "openwrt_router_enabled | bool"
+  block:
+    - name: "Refuse a configuration that cannot be applied"
+      ansible.builtin.assert:
+        fail_msg: >-
+          roles/openwrt_router needs its site configuration in host_vars.
+          openwrt_router_uci_sections and openwrt_router_uci_options must both
+          be non-empty, and openwrt_router_ddns_key must be set with
+          'ansible-vault encrypt_string' - an update key is a credential and
+          never belongs in the role defaults. Generate the uci dicts from the
+          device with `uci show` rather than writing them out by hand; see
+          docs/router/README.md in the private repository.
+        quiet: true
+        that:
+          - "openwrt_router_uci_sections | length > 0"
+          - "openwrt_router_uci_options | length > 0"
+          - "openwrt_router_ddns_key | length > 0"
+
+    # Facts, from the collection's own module. ansible.builtin.setup would try
+    # python on a host that has none and fail at the connection; the play sets
+    # gather_facts: false for that reason.
+    - name: "Gather facts the way a host with no python allows"
+      community.openwrt.setup:
+      check_mode: false
+
+    # NOT in check mode. The arming tasks carry check_mode: false, because a
+    # net that is skipped during the dry run and present during the real one
+    # cannot be dry-run at all - so without this guard `--check` would take a
+    # backup and start a 120-second timer on the device that reverts
+    # /etc/config for real, from a run that was supposed to change nothing.
+    - name: "Arm the rollback before changing anything"
+      ansible.builtin.import_tasks: "rollback_arm.yml"
+      when:
+        - "openwrt_router_rollback_seconds | int > 0"
+        - "not ansible_check_mode"
+
+    - name: "Apply the UCI configuration"
+      ansible.builtin.import_tasks: "uci.yml"
+
+    - name: "Push the scripts the overlay loses on every flash"
+      ansible.builtin.import_tasks: "scripts.yml"
+
+    - name: "Keep the cron lines, without owning the file"
+      ansible.builtin.import_tasks: "cron.yml"
+
+    - name: "Configure dynamic DNS"
+      ansible.builtin.import_tasks: "ddns.yml"
+
+    - name: "Configure certificate renewal"
+      ansible.builtin.import_tasks: "acme.yml"
+      when: "openwrt_router_acme_tsig_key | length > 0"

@@ -1,0 +1,17 @@
+---
+# Composed once here rather than repeated at every uci task. vars/ outranks
+# host_vars, which is correct for a fixed list: a host overriding which
+# services get reloaded after a configuration change would be changing the
+# role's behaviour, not configuring its own.
+#
+# All four are notified by every uci task rather than being matched to the
+# package that changed. The handlers themselves are what decide whether to act,
+# because `notify` fires per task and a single operations list can touch
+# network, firewall and dhcp at once - inferring the service from the key space
+# is what the retired apply-config.sh did with awk, and it had to, because it
+# had no handlers.
+openwrt_router_reload_handlers:
+  - "Reload the router's network"
+  - "Reload the router's firewall"
+  - "Reload the router's dnsmasq"
+  - "Reload the router's wireless"

@@ -1,0 +1,64 @@
+---
+# Certificate renewal. The router renews what acermagic presents for
+# books.bobbalisa.org, by ACME DNS-01 against the knot primary, and acermagic
+# pulls the result over ssh through a forced command. The router holds no
+# credential for acermagic, so the pull is one-directional by design.
+#
+# The uci tasks have already written /etc/config/acme. What is left is the
+# packages, the TSIG key, and the two files that are not uci.
+
+# FIRST, and the reason this whole file exists. /lib/upgrade/keep.d lists
+# /etc/acme and /etc/ssl/acme, so a sysupgrade preserves the account, the key
+# and the certificate while removing the packages that renew them. Nothing
+# fails at flash time and the certificate expires up to 90 days later. They are
+# =y in the build configs now, which is the real fix; this repairs a device
+# flashed before that landed.
+- name: "Install the certificate renewal packages"
+  community.openwrt.apk:
+    name: "{{ openwrt_router_acme_packages }}"
+    state: "present"
+
+- name: "Create the ACME state directory"
+  community.openwrt.file:
+    group: "root"
+    mode: "0755"
+    owner: "root"
+    path: "/etc/acme"
+    state: "directory"
+
+# Under /etc/acme and not /usr/local, because keep.d preserves the former and
+# not the latter: a sysupgrade would take the export script with it and
+# acermagic's pull would start failing with no local change to explain it.
+- name: "Install the TSIG key the challenge is answered with"
+  community.openwrt.copy:
+    content: "{{ openwrt_router_acme_tsig_key }}"
+    dest: "{{ openwrt_router_acme_tsig_path }}"
+    group: "root"
+    mode: "0600"
+    owner: "root"
+  no_log: true
+
+# NSUPDATE_ZONE must NOT be fully qualified. The acme.sh hook writes
+# `zone ${NSUPDATE_ZONE}.` and appends its own dot, so a trailing dot in the
+# uci value produces "...org.." and nsupdate dies with "could not parse zone
+# name / syntax error". Asserted rather than corrected, because silently
+# rewriting a value somebody set by hand is worse than refusing it.
+- name: "Refuse a fully qualified challenge zone"
+  ansible.builtin.assert:
+    fail_msg: >-
+      An NSUPDATE_ZONE credential in /etc/config/acme ends with a dot. The
+      acme.sh hook appends its own, so this produces a doubled dot and
+      nsupdate fails with "could not parse zone name". Drop the trailing dot
+      in host_vars.
+    quiet: true
+    that:
+      - >-
+        openwrt_router_uci_lists
+        | dict2items
+        | selectattr('key', 'search', '\\.credentials$')
+        | map(attribute='value')
+        | flatten
+        | select('match', 'NSUPDATE_ZONE=')
+        | select('search', '\\.$')
+        | list
+        | length == 0
