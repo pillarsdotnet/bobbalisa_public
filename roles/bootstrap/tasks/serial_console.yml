@@ -42,7 +42,7 @@
 - name: "Put the serial consoles on the GRUB kernel command line"
   ansible.builtin.copy:
     content: |
-      # Managed by kubuntu_bootstrap_ansible (roles/bootstrap).
+      # Managed by bobbalisa_public (roles/bootstrap).
       GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX {{ bootstrap_serial_cmdline | join(' ') }}"
       {% set legacy = bootstrap_serial_consoles | select('match', '^ttyS[0-3]$') | list %}
       {% if legacy %}

@@ -19,7 +19,7 @@
     - name: "Bind the board's Super I/O chip for fan and VRM sensors"
       ansible.builtin.copy:
         content: |
-          # Managed by kubuntu_bootstrap_ansible (roles/diagnostics).
+          # Managed by bobbalisa_public (roles/diagnostics).
           # MSI's NCT6687D is absent from this driver's table of known chips,
           # so it refuses the device unless forced. Without it lm-sensors
           # reports no fan tachometer, no VRM thermistor and no board
@@ -33,7 +33,7 @@
     - name: "Load the Super I/O driver at boot"
       ansible.builtin.copy:
         content: |
-          # Managed by kubuntu_bootstrap_ansible (roles/diagnostics).
+          # Managed by bobbalisa_public (roles/diagnostics).
           # See /etc/modprobe.d/{{ diagnostics_hwmon_module }}.conf.
           {{ diagnostics_hwmon_module }}
         dest: "/etc/modules-load.d/{{ diagnostics_hwmon_module }}.conf"
@@ -65,7 +65,7 @@
     - name: "Sync the journal to disk within seconds, not minutes"
       ansible.builtin.copy:
         content: |
-          # Managed by kubuntu_bootstrap_ansible (roles/diagnostics).
+          # Managed by bobbalisa_public (roles/diagnostics).
           # A hard reset loses whatever journald has not yet synced; at the
           # packaged 5m that was the entire run-up to the event.
           [Journal]
@@ -83,7 +83,7 @@
     - name: "Resample sysstat often enough to see a load ramp"
       ansible.builtin.copy:
         content: |
-          # Managed by kubuntu_bootstrap_ansible (roles/diagnostics).
+          # Managed by bobbalisa_public (roles/diagnostics).
           # The packaged schedule is every 10 minutes, and the whole event
           # fell inside one gap. Turn this back down once the fault is
           # understood - see diagnostics_sysstat_interval.
@@ -196,7 +196,7 @@
     - name: "Run the sampler as a daemon"
       ansible.builtin.copy:
         content: |
-          # Managed by kubuntu_bootstrap_ansible (roles/diagnostics).
+          # Managed by bobbalisa_public (roles/diagnostics).
           [Unit]
           Description=Sample temperatures, power and throttle counters durably
           After=prometheus-node-exporter.service
@@ -281,7 +281,7 @@
     - name: "Rotate the sampler history"
       ansible.builtin.copy:
         content: |
-          # Managed by kubuntu_bootstrap_ansible (roles/diagnostics).
+          # Managed by bobbalisa_public (roles/diagnostics).
           {{ diagnostics_sample_log }} {
             # /var/log is root:syslog and group-writable, which logrotate
             # refuses to rotate into without being told whose privileges to
@@ -312,7 +312,7 @@
         - name: "Install the package power ceiling unit"
           ansible.builtin.copy:
             content: |
-              # Managed by kubuntu_bootstrap_ansible (roles/diagnostics).
+              # Managed by bobbalisa_public (roles/diagnostics).
               # See diagnostics_rapl_pl1_watts for why this exists.
               [Unit]
               Description=Cap sustained CPU package power
@@ -372,7 +372,7 @@
                  else diagnostics_max_freq_mhz ~ ' MHz' }}
           ansible.builtin.copy:
             content: |
-              # Managed by kubuntu_bootstrap_ansible (roles/diagnostics).
+              # Managed by bobbalisa_public (roles/diagnostics).
               # See diagnostics_max_freq_mhz for why this exists and why it is
               # not the same thing as the RAPL power cap.
               [Unit]
@@ -413,7 +413,7 @@
         - name: "Install the tunnel unit"
           ansible.builtin.copy:
             content: |
-              # Managed by kubuntu_bootstrap_ansible (roles/diagnostics).
+              # Managed by bobbalisa_public (roles/diagnostics).
               [Unit]
               Description=Reverse tunnel node-exporter to {{ diagnostics_tunnel_target }}
               After=network-online.target prometheus-node-exporter.service
