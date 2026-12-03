@@ -47,11 +47,30 @@ in, and no console access except that one.
 
 ### What still needs checking on `homelab`
 
-Everything above, on that host. It was down for a `CPU` replacement when this
-was written, so none of it is measured there. The `inode` size matters most: if
-its root filesystem was created with 128-byte `inodes` then `project` is not
-available without a reformat, and the loopback image stays the mechanism on
-whichever host runs the forge.
+The `inode` size is settled at 256 without being measured, so `project` is
+available there and no reformat is needed. The host was down for a `CPU`
+replacement when this was written, hence the inference; it is worth one command
+when it comes back:
+
+```sh
+sudo tune2fs -l "$(findmnt -no SOURCE /)" | grep -E "Inode size|features"
+```
+
+The root filesystem was created by the `Kubuntu` 23.10 installer, which ships
+`e2fsprogs` 1.47.0. Both `amd64` packages that release carried
+(`1.47.0-1ubuntu1` and `1.47.0-2ubuntu1`) set `inode_size = 256` under
+`[defaults]` in `/etc/mke2fs.conf`, and the only stanza overriding it to 128 is
+`hurd`, which nothing on `x86` selects. The size-based stanzas that could catch
+a small root partition - `small` and `floppy` - change `blocksize` and
+`inode_ratio` only, so no partition size would have produced 128-byte `inodes`
+either. No installer in the family passes `-I`: the workstation this was
+written on, installed from a `Kubuntu` image, has a 256-byte `inode` root
+filesystem, as does `racknerd`. Reaching 128 takes an explicit
+`mkfs.ext4 -I 128` by hand.
+
+What does still need measuring there is the rest of the table above - device,
+`UUID`, which features are already present, whether the `quota` package is
+installed.
 
 ### Procedure, per host
 
