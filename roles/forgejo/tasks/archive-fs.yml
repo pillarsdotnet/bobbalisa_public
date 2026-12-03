@@ -111,17 +111,40 @@
       failed_when: false
       register: "forgejo_archive_mounted"
 
-    - name: "Preallocate the image"
-      # Preallocated, NOT sparse. A sparse image would let the archives grow
-      # into space the host believes it still has, which is the failure being
+    - name: "Measure how much of the image is really on disk"
+      ansible.builtin.stat:
+        get_checksum: false
+        path: "{{ forgejo_archive_fs_image }}"
+      check_mode: false
+      register: "forgejo_archive_image"
+
+    - name: "Claim the whole image on disk"
+      # Preallocated, NOT sparse, and checked by allocated blocks rather than
+      # by the file existing. A sparse image would let the archives grow into
+      # space the host believes it still has, which is the failure being
       # prevented rather than a cheaper version of it.
+      #
+      # MEASURED, because the obvious version of this task was wrong: a plain
+      # fallocate guarded on "creates" allocated the full 6.27 GiB and then
+      # mkfs.ext4 gave most of it back. mke2fs discards unused blocks by
+      # default, and on a file-backed image a discard punches holes - the image
+      # came out 6.27 GiB apparent and 3.1 GiB allocated. Hence -E nodiscard
+      # below, and hence comparing stat's block count here so an image that
+      # went sparse before this was understood gets claimed on the next run.
+      #
+      # Safe on a mounted image: allocating a hole does not change the bytes
+      # read through it, so the filesystem inside is untouched.
+      when: >-
+        not forgejo_archive_image.stat.exists
+        or (forgejo_archive_image.stat.blocks | int) * 512
+           < (forgejo_archive_fs_bytes | int) * 0.99
       ansible.builtin.command:
         argv:
           - "fallocate"
           - "-l"
           - "{{ forgejo_archive_fs_bytes | int }}"
           - "{{ forgejo_archive_fs_image }}"
-        creates: "{{ forgejo_archive_fs_image }}"
+      changed_when: true
 
     - name: "Build and mount it"
       # NOT dry-runnable, and skipped under --check rather than failing there:
@@ -138,7 +161,7 @@
           community.general.filesystem:
             dev: "{{ forgejo_archive_fs_image }}"
             fstype: "ext4"
-            opts: "-m 1"
+            opts: "-m 1 -E nodiscard"
 
         - name: "Move the existing cache onto it"
           # Only on the run that first mounts it. Forgejo is stopped for the
