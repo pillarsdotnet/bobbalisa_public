@@ -30,8 +30,10 @@ ExecStart=/usr/bin/calibre-server \
 {% endfor %}
     --log {{ calibre_root }}/server.log \
     --access-log {{ calibre_root }}/access.log \
+{% if calibre_ban_after | int > 0 %}
     --ban-after {{ calibre_ban_after }} \
     --ban-for {{ calibre_ban_for }} \
+{% endif %}
     {{ calibre_library }}
 Restart=on-failure
 RestartSec=5

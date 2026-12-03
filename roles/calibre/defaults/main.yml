@@ -37,10 +37,20 @@ calibre_auth: true
 calibre_auth_mode: "basic"
 # Addresses whose X-Forwarded-For header is believed. This must name the
 # proxy and nothing else: widen it and a client can forge its own address,
-# which defeats the ban counter below by making every failure look like it
-# came from somewhere new.
+# so every log line says whatever the client claims.
 calibre_trusted_ips: ["127.0.0.1"]
-calibre_ban_after: 5
+
+# Lock an address out after this many failed logins, for this many minutes.
+# Zero drops both flags from the unit, leaving the server with no lockout.
+#
+# Off, because calibre counts failures against the address that connected
+# rather than the forwarded one, and behind nginx every request connects from
+# 127.0.0.1. Five bad passwords from one phone therefore returned 403 to
+# every client of the library for ten minutes - a self-inflicted outage, not
+# a defence. Seen on acermagic on 2026-12-02, where a mistyped --userdb path
+# supplied the five failures. Worth turning on only where clients reach the
+# port directly and calibre_trusted_ips is empty.
+calibre_ban_after: 0
 calibre_ban_for: 10
 
 # Accounts are deliberately NOT managed here. calibre keeps them in its own
