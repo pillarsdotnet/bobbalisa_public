@@ -247,7 +247,7 @@ sources_apt_conf:
 # Files written to /etc/apt/preferences.d/, keyed by filename.
 sources_preferences:
   griffo: |
-    # Managed by bobbalisa_public (roles/sources).
+    # Managed by ansible (roles/sources).
     #
     # PACKAGES THIS ESTATE TAKES FROM THE UBUNTU ARCHIVE INSTEAD, refused from
     # griffo's repo so the archive's build is the one apt installs.
@@ -307,7 +307,7 @@ sources_preferences:
     Pin: origin "deb.griffo.io"
     Pin-Priority: -1
   forgejo: |
-    # Managed by bobbalisa_public (roles/sources).
+    # Managed by ansible (roles/sources).
     #
     # THE ESTATE'S OWN REGISTRY IS PREFERRED over every other repository,
     # including Ubuntu's. Anything published there was built here deliberately,
@@ -350,7 +350,7 @@ sources_preferences:
     Pin: origin "forgejo.bobbalisa.org"
     Pin-Priority: 990
   kubernetes: |
-    # Managed by bobbalisa_public (roles/sources).
+    # Managed by ansible (roles/sources).
     #
     # Both pkgs.k8s.io and packages.cloud.google.com (cloud-sdk) ship kubectl,
     # and the cloud-sdk build carries an epoch (1:579.0.0-0). An epoch outranks
@@ -368,7 +368,7 @@ sources_preferences:
     Pin: origin "packages.cloud.google.com"
     Pin-Priority: -1
   microsoft-prod: |
-    # Managed by bobbalisa_public (roles/sources).
+    # Managed by ansible (roles/sources).
     #
     # The microsoft-prod repo is here for powershell alone (see sources_repos).
     # It is Microsoft's general Ubuntu 26.04 repo, carrying dotnet, SQL Server

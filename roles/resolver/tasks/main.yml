@@ -43,7 +43,7 @@
       when: "resolver_disable_public_fallback | bool"
       ansible.builtin.copy:
         content: |
-          # Managed by bobbalisa_public (roles/resolver).
+          # Managed by ansible (roles/resolver).
           #
           # An empty FallbackDNS disables systemd-resolved's built-in fallback
           # list, which is Cloudflare and Google. Not listing a public
