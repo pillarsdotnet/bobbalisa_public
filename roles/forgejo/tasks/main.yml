@@ -122,11 +122,17 @@
     # reports it until somebody tries to use it. So the version string is
     # read back and checked rather than assumed, on every run, before the
     # unit that will run this binary is written.
+    #
+    # check_mode: false so that a --check run performs the check instead of
+    # skipping it. Reading a version string changes nothing, and skipping it
+    # left the assert below indexing an empty stdout_lines, so --check failed
+    # on a host that was perfectly healthy.
     - name: "Read back what was installed"
       when: "forgejo_require_mldsa | bool"
       ansible.builtin.command:
         argv: ["{{ forgejo_binary }}", "--version"]
       changed_when: false
+      check_mode: false
       register: "forgejo_installed_version"
 
     - name: "Refuse a build that cannot accept the post-quantum key"
@@ -141,7 +147,7 @@
           id_pillarsdotnet will stop working.
         quiet: true
         success_msg: >-
-          {{ forgejo_installed_version.stdout_lines[0] }}
+          {{ forgejo_installed_version.stdout_lines | first | default("(no version output)", true) }}
         that:
           - "'mldsa' in forgejo_installed_version.stdout"
 
@@ -151,6 +157,55 @@
     - name: "Restore an instance taken from another host"
       when: "forgejo_restore_dump | length > 0"
       ansible.builtin.import_tasks: "restore.yml"
+
+    # Every line of the forge's authorized_keys embeds the absolute path of
+    # the Forgejo binary in its command= directive. Change the path and every
+    # line stops matching what Forgejo expects, so it reports "An unexpected
+    # ssh public key was discovered", one complaint per key, and EXITS 1 ON
+    # EVERY START - a restart loop, not a degraded service. The keys are
+    # still in the database; only the paths in the file are stale. That took
+    # the forge down for nine minutes on 2026-12-03, moving the binary from
+    # /usr/local/bin to /usr/bin.
+    #
+    # Forgejo's own remedy is to delete the file and let it regenerate on
+    # start, which restores every registered key with the current path. So
+    # this looks for a command= path that disagrees with forgejo_binary and
+    # removes the file when it finds one, before the handler restarts the
+    # service onto the binary that would reject it.
+    #
+    # NOT SSH_ALLOW_UNEXPECTED_AUTHORIZED_KEYS, which the startup error also
+    # offers: that turns off a real check against keys nobody registered, to
+    # paper over a file this role can simply rewrite.
+    - name: "Look for a stale binary path in authorized_keys"
+      ansible.builtin.slurp:
+        src: "{{ forgejo_home }}/.ssh/authorized_keys"
+      failed_when: false
+      register: "forgejo_authorized_keys"
+
+    - name: "Drop an authorized_keys that names the wrong binary"
+      when:
+        - "forgejo_authorized_keys.content is defined"
+        - >-
+          forgejo_authorized_keys.content | b64decode
+          | regex_findall('command="([^"\s]+)')
+          | reject('equalto', forgejo_binary) | list | length > 0
+      notify: "Restart Forgejo"
+      block:
+        - name: "Keep a copy of the authorized_keys being replaced"
+          ansible.builtin.copy:
+            dest: >-
+              {{ forgejo_home }}/.ssh/authorized_keys.stale-{{
+              ansible_date_time.iso8601_basic_short }}
+            remote_src: true
+            src: "{{ forgejo_home }}/.ssh/authorized_keys"
+            group: "{{ forgejo_group }}"
+            mode: "u=rw,g=,o="
+            owner: "{{ forgejo_user }}"
+
+        - name: "Remove it so Forgejo regenerates it from the database"
+          ansible.builtin.file:
+            path: "{{ forgejo_home }}/.ssh/authorized_keys"
+            state: "absent"
 
     - name: "Install the Forgejo unit"
       ansible.builtin.template:
