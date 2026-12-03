@@ -7,12 +7,33 @@
 # forge and a package registry and no host should acquire those by accident.
 forgejo_enabled: false
 
-# The release to install. Deliberately pinned rather than tracking latest: a
-# restore is only safe onto the same version or a newer one, never older, and
-# an unpinned role would silently decide that for you. homelab runs
-# 17.0.0 (gitea-1.22.0) as of 2026-11-22.
-forgejo_version: "17.0.0"
-forgejo_binary: "/usr/local/bin/forgejo"
+# The release this role expects. Deliberately pinned rather than tracking
+# latest: a restore is only safe onto the same version or a newer one, never
+# older, and an unpinned role would silently decide that for you.
+#
+# It is no longer the version that gets installed, only the floor a restore
+# is checked against -- see forgejo_require_mldsa below. Raise it when the
+# package in the registry moves.
+forgejo_version: "17.0.2"
+forgejo_binary: "/usr/bin/forgejo"
+
+# Install the forgejo package from Bob's own Debian registry rather than
+# downloading an upstream release binary, which is what this role did until
+# 2026-12-02.
+#
+# The reason is a patch. The estate key id_pillarsdotnet is an
+# ssh-mldsa44-ed25519 key -- hybrid ML-DSA-44 and Ed25519 -- and a release
+# Forgejo rejects it with "unsupported key length detection for type". No
+# app.ini setting admits it: the type switch that raises that error runs
+# before anything reads MinimumKeySizes. So the forge has to be a patched
+# build, and ~/src/forgejo/forgejo is the packaging that produces one.
+#
+# The package carries an epoch, so an upgrade cannot cross to an unpatched
+# forgejo from another apt source -- deb.griffo.io publishes one, and
+# racknerd has it enabled. The assertion below is the belt to that braces:
+# a Forgejo that has lost the patch starts, serves, and looks healthy, and
+# the only symptom is that the post-quantum key stops working.
+forgejo_require_mldsa: true
 
 # Matches homelab's layout so a restored instance finds its own paths. The
 # account is a system account with a real shell, because git-over-ssh runs
@@ -107,9 +128,11 @@ forgejo_restore_dump_remote: false
 # This is not defensive padding. Forgejo migrates its schema forward on
 # startup and has no path backward, so a newer dump on an older binary either
 # refuses to start or is upgraded into an inconsistent state. The case that
-# prompted it: racknerd carries the distribution's forgejo 15.0.12 while
-# homelab runs 17.0.0, so the obvious move - install the package, restore the
-# dump - is the one that breaks.
+# prompted it: racknerd carried the distribution's forgejo 15.0.12 while
+# homelab ran 17.0.0, so the obvious move - install the package, restore the
+# dump - was the one that broke. The package this role installs now is 17.x
+# from the registry, which is why that trap is no longer live; the assertion
+# stays, because the next restore will come from wherever it comes from.
 forgejo_restore_source_version: ""
 
 # Hard ceiling on the service's memory, as systemd MemoryMax. Empty leaves it

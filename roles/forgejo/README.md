@@ -21,16 +21,26 @@ to be somewhere while it is apart. The forge is this role; the other two are
 ## Before you start
 
 Settle the version question, because it is the one that breaks silently.
-`homelab` runs `Forgejo` **17.0.0**; `racknerd` carries the distribution
-package at **15.0.12**. `Forgejo` migrates its schema forward only, so a 17
-dump on a 15 binary does not downgrade — it refuses, or half-applies. The role
-asserts this when `forgejo_restore_source_version` is set, and installs a
-pinned upstream binary in `/usr/local/bin` rather than using the package.
+`Forgejo` migrates its schema forward only, so a 17 dump on a 15 binary does
+not downgrade — it refuses, or half-applies. The role asserts this when
+`forgejo_restore_source_version` is set.
 
-**Neither the forge nor the runner comes from a package any more**, and the
-`apt-mark hold forgejo` this section used to prescribe is obsolete — do not
-re-apply it. Both binaries are pinned upstream downloads in `/usr/local/bin`,
-installed by this role, with the units it writes.
+**The forge comes from a package again since 2026-12-02, and it is not the
+distribution's.** It is the `forgejo` package in the registry on
+`forgejo.bobbalisa.org`, built by `~/src/forgejo/forgejo`, which is the
+upstream release plus one patch so that `Forgejo` accepts the estate key
+`id_pillarsdotnet` — an `ssh-mldsa44-ed25519` key that a release `Forgejo`
+rejects and that no `app.ini` setting admits. That package installs
+`/usr/bin/forgejo`, which is what the unit now runs.
+
+So **do not `apt-mark hold forgejo`**: a hold would freeze the forge out of
+its own security updates. What keeps apt from crossing to the `forgejo` that
+`deb.griffo.io` publishes, which carries no such patch, is the epoch on the
+registry's version — and the role reads the installed version back on every
+run and fails if its build metadata has lost the `mldsa` marker.
+
+The runner is still a pinned upstream download in `/usr/local/bin`, installed
+by this role with the unit it writes.
 
 The hold existed because the packaged forge installed a second binary at
 `/usr/bin/forgejo` that nothing ran, and an apt upgrade could move it under a

@@ -30,28 +30,26 @@
         - "forgejo_restore_dump | length > 0"
         - "forgejo_restore_source_version | length > 0"
 
-    # A distribution package would put its own binary and unit on the host,
-    # and this role installs neither of those - it pins an upstream binary in
-    # /usr/local/bin and writes a unit in /etc/systemd/system, which shadows
-    # the packaged one. That works, but silently: the packaged version can
-    # drift underneath on an apt upgrade and nothing would say so. Surfaced
-    # here so the shadowing is a decision rather than an accident.
-    - name: "Look for a packaged Forgejo that this role would shadow"
+    # More than one apt source can offer a forgejo package - racknerd has
+    # deb.griffo.io enabled as well as the registry - and only the registry's
+    # carries the patch the estate key needs. The epoch on the registry's
+    # version is what keeps apt from crossing to the other one, so the
+    # candidate is read and reported here: if it is ever not the registry's,
+    # that is worth seeing before the install rather than after.
+    - name: "Report which apt source would supply Forgejo"
       ansible.builtin.command:
-        argv: ["dpkg-query", "-W", "-f=${Version}", "forgejo"]
+        argv: ["apt-cache", "policy", "forgejo"]
       changed_when: false
       failed_when: false
-      register: "forgejo_packaged"
+      register: "forgejo_apt_policy"
 
-    - name: "Report a shadowed package"
+    - name: "Show the candidate"
       ansible.builtin.debug:
         msg: >-
-          Note: the forgejo package {{ forgejo_packaged.stdout }} is installed
-          here. This role runs {{ forgejo_binary }} at {{ forgejo_version }}
-          from its own unit, which takes precedence. Consider
-          `apt-mark hold forgejo` so an upgrade cannot move the packaged
-          binary under a configuration that is not using it.
-      when: "forgejo_packaged.rc == 0 and forgejo_packaged.stdout | length > 0"
+          {{ forgejo_apt_policy.stdout_lines
+             | select('search', 'Candidate:|forgejo.bobbalisa.org|griffo')
+             | list }}
+      when: "forgejo_apt_policy.rc == 0"
 
     - name: "Install the packages Forgejo needs"
       ansible.builtin.apt:
@@ -108,17 +106,44 @@
           owner: "root"
           group: "{{ forgejo_group }}"
 
-    - name: "Install the Forgejo binary"
-      ansible.builtin.get_url:
-        dest: "{{ forgejo_binary }}"
-        force: false
-        group: "root"
-        mode: "u=rwx,g=rx,o=rx"
-        owner: "root"
-        url: >-
-          https://codeberg.org/forgejo/forgejo/releases/download/v{{
-          forgejo_version }}/forgejo-{{ forgejo_version }}-linux-amd64
+    # The patched build from the registry, not an upstream release binary.
+    # See forgejo_require_mldsa in defaults/main.yml for why it has to be
+    # patched at all. The sources role supplies the registry as an apt
+    # source; a host that skips it cannot run this role.
+    - name: "Install Forgejo"
+      ansible.builtin.apt:
+        name: "forgejo"
+        state: "present"
       notify: "Restart Forgejo"
+
+    # Not a formality. An unpatched Forgejo of the same version installs
+    # cleanly, starts, serves the web interface and the registry, and answers
+    # git over HTTPS; the post-quantum key alone stops working, and nothing
+    # reports it until somebody tries to use it. So the version string is
+    # read back and checked rather than assumed, on every run, before the
+    # unit that will run this binary is written.
+    - name: "Read back what was installed"
+      when: "forgejo_require_mldsa | bool"
+      ansible.builtin.command:
+        argv: ["{{ forgejo_binary }}", "--version"]
+      changed_when: false
+      register: "forgejo_installed_version"
+
+    - name: "Refuse a build that cannot accept the post-quantum key"
+      when: "forgejo_require_mldsa | bool"
+      ansible.builtin.assert:
+        fail_msg: >-
+          {{ forgejo_binary }} reports "{{ forgejo_installed_version.stdout }}",
+          which carries no mldsa build metadata. An upgrade has crossed to an
+          unpatched forgejo package - check which apt source supplied it, and
+          see ~/src/forgejo/forgejo for the packaging that builds a patched
+          one. Do not restart the service onto this binary: the estate key
+          id_pillarsdotnet will stop working.
+        quiet: true
+        success_msg: >-
+          {{ forgejo_installed_version.stdout_lines[0] }}
+        that:
+          - "'mldsa' in forgejo_installed_version.stdout"
 
     # Restored before the unit is written, so the service never starts against
     # an empty data directory and writes a fresh schema into it - which would
