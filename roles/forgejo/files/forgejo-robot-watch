@@ -29,6 +29,7 @@ import argparse
 import ipaddress
 import json
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -133,6 +134,12 @@ def main() -> int:
     ap.add_argument("--expire-days", type=float, default=30)
     ap.add_argument("--max-entries", type=int, default=5000)
     ap.add_argument("--allow", action="append", default=[], help="CIDR never blocked (repeatable)")
+    ap.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        help="hostname whose current addresses are never blocked (repeatable)",
+    )
     ap.add_argument("--apply", action="store_true", help="write the blocklist and reload nginx")
     args = ap.parse_args()
 
@@ -146,6 +153,27 @@ def main() -> int:
             allow.append(ipaddress.ip_network(cidr, strict=False))
         except ValueError:
             print(f"warning: ignoring bad --allow {cidr!r}", file=sys.stderr)
+
+    # Resolved on every run rather than configured as a CIDR, because the
+    # address behind the name is not stable and the name is. router.bobbalisa.org
+    # is this estate's NAT gateway, so every client on the LAN reaches the forge
+    # as that one address: a workstation polling a CI run is indistinguishable
+    # from a loop, and on 2026-12-03 one was blocked for exactly that - at
+    # /api/v1/repos/pillarsdotnet/forgejo/actions/runs/1321, which robots.txt
+    # forbids and CI legitimately polls. Blocking that address blocks the site
+    # and not one robot, since anything behind NAT shares it.
+    for name in args.allow_host:
+        try:
+            infos = socket.getaddrinfo(name, None)
+        except OSError as exc:
+            # Fail closed on the EXEMPTION, not on the blocking. An
+            # unresolvable name must never quietly become a blockable address,
+            # so refuse the run: the previous blocklist stays in place and
+            # nothing new is written, which is the safe direction to fail in.
+            print(f"cannot resolve --allow-host {name!r}: {exc}", file=sys.stderr)
+            return 3
+        for info in infos:
+            allow.append(ipaddress.ip_network(ipaddress.ip_address(info[4][0])))
 
     def allowlisted(ip: str) -> bool:
         try:
@@ -202,6 +230,11 @@ def main() -> int:
         for ip, rec in state.items()
         if now - rec.get("last_seen", 0) < args.expire_days * 86400
     }
+    # Release anything the allowlist now covers. Allowlisting only suppresses
+    # NEW verdicts, so without this an address exempted today stays denied for
+    # the rest of expire_days - thirty days by default - and the exemption
+    # appears not to work.
+    state = {ip: rec for ip, rec in state.items() if not allowlisted(ip)}
     for kind, ip, ua, n, path in verdicts:
         if kind == "BLOCK":
             rec = state.setdefault(ip, {"first_seen": now})

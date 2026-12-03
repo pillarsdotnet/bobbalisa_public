@@ -248,6 +248,19 @@ forgejo_robot_watch_allow:
   - "10.0.0.0/24"
   - "172.16.0.0/12"
 
+# Never blocked either, but given as names the script resolves on every run,
+# for addresses that move. Empty by default: a name belongs here only where the
+# site knows it, so it is set per host rather than as fleet policy.
+#
+# The case it exists for is a NAT gateway. Every client behind one reaches the
+# forge as a single address, so blocking it blocks the whole site and not one
+# robot - and the clients behind it include workstations polling CI, which
+# robots.txt forbids and which look exactly like loops. Measured 2026-12-03:
+# a workstation was blocked at
+# /api/v1/repos/pillarsdotnet/forgejo/actions/runs/1321, which left the whole
+# site unable to reach the API over HTTPS while git over SSH kept working.
+forgejo_robot_watch_allow_hosts: []
+
 # Make this host resolve the forge's own name to itself, as an /etc/hosts
 # entry. Empty does nothing.
 #

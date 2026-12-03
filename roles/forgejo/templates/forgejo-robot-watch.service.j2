@@ -14,6 +14,11 @@ After=nginx.service forgejo.service
 # not inject facts as top-level variables, and the bare name fails with
 # "'ansible_default_ipv4' is undefined".
 #
+# forgejo_robot_watch_allow_hosts passes NAMES, which the script resolves on
+# every run. That is for an address that moves - a NAT gateway on a dynamic
+# residential line - where a CIDR written here would be right until the lease
+# changed and then silently wrong.
+#
 # Explanatory prose stays HERE and never inside the ExecStart continuation
 # below: a Jinja comment there renders as a blank line, which silently ends
 # the continuation and truncates the command.
@@ -33,6 +38,9 @@ ExecStart=/usr/local/sbin/forgejo-robot-watch \
     --allow {{ cidr }} \
 {% endfor %}
     --allow {{ ansible_facts.default_ipv4.address }}/32 \
+{% for host in forgejo_robot_watch_allow_hosts %}
+    --allow-host {{ host }} \
+{% endfor %}
 {% if forgejo_robot_watch_apply %}
     --apply
 {% else %}
