@@ -24,6 +24,32 @@ map $request_uri $forgejo_archive_key {
 
 limit_req_zone $forgejo_archive_key zone=forgejo_archive:10m rate={{ forgejo_nginx_archive_rate }};
 
+# A SECOND budget on the same URIs, keyed on a CONSTANT so every client shares
+# one bucket. The zone above cannot see a distributed crawl and no setting of
+# it can: measured over 2026-12-01, 10082 archive requests arrived from 9985
+# distinct addresses - 9889 of them made exactly one request, 95 made two, one
+# made three. A per-address limit of any value is invisible to traffic shaped
+# like that, because no address ever reaches a second request.
+#
+# What was scarce was never the request, it was the GENERATION behind it: each
+# distinct ref and format is packed on demand, ~13-22 MB a bundle, and 2997 of
+# them filled the disk. So the budget belongs on the global rate of that
+# operation, which does not care how many addresses ask for it.
+#
+# The arithmetic for the default: at {{ forgejo_nginx_archive_total_rate }} the
+# steady-state footprint is that rate times the retention window
+# (forgejo_archive_cleanup_older_than, 1h) times ~20 MB. The crawl averaged
+# 420 requests an hour and peaked at 1461; this cuts the peak by more than
+# twenty times. Sustained human demand on archives above a request a minute is
+# not plausible on this site, and the burst absorbs several people clicking
+# "Download ZIP" at once.
+map $request_uri $forgejo_archive_all {
+    default                      "";
+    "~*^/[^/]+/[^/]+/archive/"   "archive";
+}
+
+limit_req_zone $forgejo_archive_all zone=forgejo_archive_total:1m rate={{ forgejo_nginx_archive_total_rate }};
+
 # 429 rather than nginx's default 503: a limited client is being told to slow
 # down, not that the service is broken, and the distinction matters when
 # reading the access log months later.

@@ -41,6 +41,16 @@ ExecStart=/usr/local/sbin/forgejo-robot-watch \
 {% for host in forgejo_robot_watch_allow_hosts %}
     --allow-host {{ host }} \
 {% endfor %}
+{% for pattern in forgejo_robot_watch_crawl_paths %}
+    --crawl-path {{ pattern }} \
+{% endfor %}
+    --crawl-min-requests {{ forgejo_robot_watch_crawl_min_requests }} \
+    --crawl-min-sources {{ forgejo_robot_watch_crawl_min_sources }} \
+    --crawl-expire-days {{ forgejo_robot_watch_crawl_expire_days }} \
+    --crawl-max-entries {{ forgejo_robot_watch_crawl_max_entries }} \
+{% if forgejo_robot_watch_crawl_block %}
+    --crawl-block \
+{% endif %}
 {% if forgejo_robot_watch_apply %}
     --apply
 {% else %}

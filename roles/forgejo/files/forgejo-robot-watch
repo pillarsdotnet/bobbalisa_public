@@ -20,6 +20,26 @@ already carries 56 Disallow lines, "/*/*/archive/" among them, so a crawler
 that honours it costs nothing and is left alone; one that ignores it has
 announced it will not be managed politely.
 
+A SECOND detector, independent of cadence, for the distributed crawl that no
+per-source rule can see. Measured on this instance over 2026-12-01: 10082
+requests to archive URLs from 9985 distinct addresses, 9889 of which made
+exactly one request. The regularity test above needs --min-hits requests from
+one pair and never gets a second, so the crawl is invisible to it, and to any
+threshold it could be given.
+
+It is detected in AGGREGATE instead: a window holding at least
+--crawl-min-requests requests to a --crawl-path from at least
+--crawl-min-sources distinct addresses is a crawl, whoever is running it. That
+is reported always. Blocking the contributors is OFF by default and the
+measurements say why: 90.5% of them fetched an archive and nothing else, so
+they are identifiable, but only 0.26-3.22% of them returned on any later day,
+and there were ten thousand of them in a day. Blocking an address after the
+single request it will ever make does not prevent that request, and filling
+max-entries with addresses that never come back evicts the probe traffic that
+blocking does work on. The controls that bound this crawl are the site-wide
+nginx budget on archive generation and the bounded filesystem the archives
+live on; this script's job here is to see it and say so.
+
 Writes an nginx include of "deny" lines. Nothing is blocked without --apply.
 """
 
@@ -140,6 +160,26 @@ def main() -> int:
         default=[],
         help="hostname whose current addresses are never blocked (repeatable)",
     )
+    ap.add_argument(
+        "--crawl-path",
+        action="append",
+        default=[],
+        help="regex for a path space to watch in aggregate (repeatable)",
+    )
+    ap.add_argument("--crawl-min-requests", type=int, default=60)
+    ap.add_argument("--crawl-min-sources", type=int, default=20)
+    ap.add_argument(
+        "--crawl-block",
+        action="store_true",
+        help="also block the addresses contributing to a detected crawl",
+    )
+    ap.add_argument(
+        "--crawl-expire-days",
+        type=float,
+        default=1,
+        help="expiry for crawl-sourced blocks, kept short because they are one-shot",
+    )
+    ap.add_argument("--crawl-max-entries", type=int, default=1000)
     ap.add_argument("--apply", action="store_true", help="write the blocklist and reload nginx")
     args = ap.parse_args()
 
@@ -200,14 +240,26 @@ def main() -> int:
         print("robots.txt gave no Disallow rules for '*' - refusing to run", file=sys.stderr)
         return 3
 
+    crawl_res = [re.compile(p) for p in args.crawl_path]
     since = time.time() - args.window
     hits: dict[tuple[str, str], list[float]] = defaultdict(list)
     violated: dict[tuple[str, str], str] = {}
+    # Per ADDRESS rather than per (address, user-agent), which the pair-based
+    # counters above cannot answer: the discriminator that works on the crawl
+    # is "fetched one of these paths and nothing else", and a crawler that
+    # rotates its user-agent would look like several quiet pairs.
+    crawl_hits: dict[str, int] = defaultdict(int)
+    all_hits: dict[str, int] = defaultdict(int)
+    crawl_paths: set[str] = set()
     for when, ip, path, ua in read_logs([Path(p) for p in args.log], since):
         key = (ip, ua)
         hits[key].append(when)
         if key not in violated and any(r.match(path) for r in rules):
             violated[key] = path
+        all_hits[ip] += 1
+        if any(r.match(path) for r in crawl_res):
+            crawl_hits[ip] += 1
+            crawl_paths.add(path)
 
     verdicts = []
     for (ip, ua), times in hits.items():
@@ -222,6 +274,27 @@ def main() -> int:
         else:
             verdicts.append(("BLOCK", ip, ua, len(times), path))
 
+    # AGGREGATE VERDICT. Deliberately not a function of any one client: the
+    # question is whether this window holds a crawl, which is answered by the
+    # totals and by how many addresses they are spread across. One address
+    # making all of it is not a crawl, it is the case the cadence test above
+    # already handles.
+    crawl_total = sum(crawl_hits.values())
+    crawl_sources = len(crawl_hits)
+    is_crawl = crawl_total >= args.crawl_min_requests and crawl_sources >= args.crawl_min_sources
+    # "Lone" means the address fetched a watched path and made no other request
+    # in the window. A person reaches an archive from the repository page, so
+    # their address has that page view too; 90.5% of the measured crawl had
+    # nothing else. This is what --crawl-block acts on, never the whole set.
+    lone = [ip for ip, n in crawl_hits.items() if all_hits.get(ip, 0) == n]
+    if args.crawl_path:
+        pct = 100 * len(lone) / crawl_sources if crawl_sources else 0
+        verdict = "CRAWL" if is_crawl else "no crawl"
+        print(
+            f"\n{verdict}: {crawl_total} requests on {len(crawl_paths)} watched paths "
+            f"from {crawl_sources} addresses, {len(lone)} ({pct:.1f}%) of them one-shot"
+        )
+
     now = time.time()
     state_path = Path(args.state)
     try:
@@ -232,21 +305,34 @@ def main() -> int:
     # CHANGED and not only what it decided: the verdict table below says what
     # the logs looked like, which is a different question from what moved.
     was_blocked = set(state)
-    # The baseline for the exemptions, written only on an --apply run. Missing
-    # on the first run after this file gained the feature, which reports every
-    # exemption as new; that is accurate and happens once.
-    exempt_path = state_path.with_name("exemptions.json")
+    # The baseline for everything this run diffs against, written only on an
+    # --apply run. Missing on the first run after this file gained a feature,
+    # which reports every exemption as new; that is accurate and happens once.
+    base_path = state_path.with_name("baseline.json")
     try:
-        was_exempt = json.loads(exempt_path.read_text())
+        baseline = json.loads(base_path.read_text())
     except Exception:
-        was_exempt = {}
+        # The first shape of this file was the bare exemption map under its own
+        # name. Read that once, so a deployment which already has one does not
+        # report every exemption as new a second time.
+        try:
+            legacy = state_path.with_name("exemptions.json")
+            baseline = {"exemptions": json.loads(legacy.read_text())}
+        except Exception:
+            baseline = {}
+    was_exempt = baseline.get("exemptions") or {}
+    was_crawl = bool(baseline.get("crawl"))
     # Age out old entries FIRST, so a reassigned address is not blocked for
-    # ever on the strength of what its previous holder did.
-    state = {
-        ip: rec
-        for ip, rec in state.items()
-        if now - rec.get("last_seen", 0) < args.expire_days * 86400
-    }
+    # ever on the strength of what its previous holder did. The window depends
+    # on WHY the entry is there: a crawl contributor is a one-shot from a
+    # rotating pool - 0.26-3.22% of them returned on any later day when this
+    # was measured - so holding it for thirty days keeps nothing useful and
+    # crowds out the probe traffic that does come back.
+    def ttl(rec: dict) -> float:
+        days = args.crawl_expire_days if rec.get("kind") == "crawl" else args.expire_days
+        return days * 86400
+
+    state = {ip: rec for ip, rec in state.items() if now - rec.get("last_seen", 0) < ttl(rec)}
     expired = was_blocked - set(state)
     # Release anything the allowlist now covers. Allowlisting only suppresses
     # NEW verdicts, so without this an address exempted today stays denied for
@@ -266,6 +352,20 @@ def main() -> int:
             rec["hits"] = rec.get("hits", 0) + n
             rec["ua"] = ua[:200]
             rec["path"] = path[:200]
+    crawl_blocked = []
+    if is_crawl and args.crawl_block:
+        for ip in sorted(lone):
+            if allowlisted(ip) or ip in state:
+                continue
+            state[ip] = {
+                "first_seen": now,
+                "last_seen": now,
+                "hits": crawl_hits[ip],
+                "ua": "(aggregate crawl)",
+                "path": "(one-shot on a watched path)",
+                "kind": "crawl",
+            }
+            crawl_blocked.append(ip)
 
     for row in sorted(verdicts):
         kind, ip, ua, n, path = row
@@ -297,11 +397,30 @@ def main() -> int:
                 f" -> {' '.join(after_addrs)}"
             )
     for ip in sorted(set(state) - was_blocked):
+        # Crawl contributors are summarised in one line further down instead.
+        # There are thousands of them and a line each buries everything else.
+        if state[ip].get("kind") == "crawl":
+            continue
         changes.append(f"change: blocked {ip} ({state[ip].get('path', '')[:60]})")
     for ip in sorted(expired):
         changes.append(f"change: released {ip} (aged out, over {args.expire_days} days)")
     for ip in sorted(released):
         changes.append(f"change: released {ip} (now covered by the allowlist)")
+    if args.crawl_path and is_crawl != was_crawl:
+        if is_crawl:
+            changes.append(
+                f"change: crawl started - {crawl_total} requests from {crawl_sources} "
+                f"addresses on watched paths"
+            )
+        else:
+            changes.append("change: crawl stopped - watched paths back under threshold")
+    if crawl_blocked:
+        # Counted, not listed: a crawl contributes thousands of addresses and
+        # no one of them is worth a line.
+        changes.append(
+            f"change: blocked {len(crawl_blocked)} crawl contributors "
+            f"(one-shot, {args.crawl_expire_days:g}-day expiry)"
+        )
     for line in changes:
         print(line)
     if not changes:
@@ -312,13 +431,29 @@ def main() -> int:
         print("(report only - pass --apply to write the blocklist and reload nginx)")
         return 0
 
+    # Crawl entries get their own ceiling, below the global one, so a crawl
+    # cannot fill the list and push out the probe traffic that blocking does
+    # work on - the same reason their expiry is short.
+    crawl_entries = [(ip, rec) for ip, rec in state.items() if rec.get("kind") == "crawl"]
+    if len(crawl_entries) > args.crawl_max_entries:
+        crawl_entries.sort(key=lambda kv: kv[1].get("last_seen", 0), reverse=True)
+        for ip, _ in crawl_entries[args.crawl_max_entries :]:
+            del state[ip]
+        print(
+            f"change: trimmed {len(crawl_entries) - args.crawl_max_entries} crawl entries "
+            f"to crawl-max-entries {args.crawl_max_entries}"
+        )
+
     if len(state) > args.max_entries:
         # Keep the most recent offenders, so the include cannot grow without
-        # bound and take nginx's config parse time with it.
+        # bound and take nginx's config parse time with it. A durable block
+        # outranks a crawl one of any age, for the same reason again.
         kept = dict(
-            sorted(state.items(), key=lambda kv: kv[1].get("last_seen", 0), reverse=True)[
-                : args.max_entries
-            ]
+            sorted(
+                state.items(),
+                key=lambda kv: (kv[1].get("kind") != "crawl", kv[1].get("last_seen", 0)),
+                reverse=True,
+            )[: args.max_entries]
         )
         # Reported one line, not one per address: reaching max_entries means
         # thousands at once, and the count is the signal.
@@ -330,10 +465,11 @@ def main() -> int:
 
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(state, indent=1, sort_keys=True))
-    # The exemption baseline for the next run's diff, written only here so a
-    # report-only run cannot move it and hide a change from the run that
-    # follows.
-    exempt_path.write_text(json.dumps(resolved, indent=1, sort_keys=True))
+    # The baseline for the next run's diff, written only here so a report-only
+    # run cannot move it and hide a change from the run that follows.
+    base_path.write_text(
+        json.dumps({"exemptions": resolved, "crawl": is_crawl}, indent=1, sort_keys=True)
+    )
 
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     lines = [

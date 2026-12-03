@@ -1,0 +1,202 @@
+---
+# Bound the repository-archive cache with a filesystem of its own, so a crawl
+# cannot spend the host's free space.
+#
+# WHY A SEPARATE FILESYSTEM AND NOT A QUOTA. A quota scoped to one directory
+# means an ext4 PROJECT quota, which needs the "project" and "quota" features
+# on the filesystem; racknerd's root carries neither, and adding them with
+# tune2fs wants the filesystem unmounted - a reboot, on the host serving the
+# forge. A USER quota needs no such thing and is the wrong tool: the forgejo
+# user owns forgejo.db and the package registry as well as the archives, so
+# capping the user caps the database and brings on the exact failure this
+# prevents. A preallocated image mounted at the archive path is a quota by
+# construction, needs no filesystem surgery, and moves to another host as a
+# variable.
+#
+# WHEN IT FILLS, archive generation fails and that download returns an error.
+# Nothing else on the host notices, which is the trade. Forgejo's own hourly
+# cleanup still owns deletion, so rows and files stay in step; nothing here
+# ever unlinks an archive behind it.
+
+- name: "Measure the filesystem that holds Forgejo's data"
+  # findmnt --target rather than the mounts facts: it answers "which filesystem
+  # is this path on" directly, where the facts would need a longest-prefix
+  # match done by hand. --bytes so nothing parses a human-readable size, and
+  # --df because SIZE and AVAIL are populated in no other mode - without it the
+  # row comes back with those columns empty.
+  #
+  # become, because the path is forgejo's own data directory at u=rwx,g=rx,o=
+  # and findmnt cannot stat it as anyone else; it exits 0 and prints nothing
+  # when it cannot. check_mode false because it only reads, and everything
+  # below is sized from it: skipped, a dry run cannot reach the steps it is
+  # meant to show.
+  become: true
+  changed_when: false
+  check_mode: false
+  ansible.builtin.command:
+    argv:
+      - "findmnt"
+      - "--df"
+      - "--noheadings"
+      - "--bytes"
+      - "--output"
+      - "TARGET,SIZE,AVAIL"
+      - "--target"
+      - "{{ forgejo_home }}/data"
+  register: "forgejo_archive_host_fs"
+
+- name: "Refuse a measurement that came back empty"
+  ansible.builtin.assert:
+    fail_msg: >-
+      findmnt reported nothing for {{ forgejo_home }}/data. Nothing below can
+      be sized without it, and guessing would be worse than stopping.
+    quiet: true
+    that:
+      - "forgejo_archive_host_fs.stdout.split() | length == 3"
+
+- name: "Size the archive filesystem"
+  ansible.builtin.set_fact:
+    forgejo_archive_fs_avail: "{{ forgejo_archive_host_fs.stdout.split()[2] | int }}"
+    forgejo_archive_fs_bytes: >-
+      {{
+        (forgejo_archive_fs_size | human_to_bytes)
+        if forgejo_archive_fs_size | length > 0
+        else
+        (forgejo_archive_host_fs.stdout.split()[1] | int
+         * forgejo_archive_fs_size_percent / 100) | round | int
+      }}
+    forgejo_archive_fs_total: "{{ forgejo_archive_host_fs.stdout.split()[1] | int }}"
+
+- name: "Refuse a size that would eat the reserve"
+  # The point of expressing the size as a percentage. An image is
+  # preallocated, so whatever it claims leaves the host's free space the
+  # moment it is created; refusing beforehand beats discovering it after.
+  ansible.builtin.assert:
+    fail_msg: >-
+      An archive filesystem of
+      {{ (forgejo_archive_fs_bytes | int / 1073741824) | round(1) }} GiB would
+      leave
+      {{ (((forgejo_archive_fs_avail | int) - (forgejo_archive_fs_bytes | int))
+          * 100 / (forgejo_archive_fs_total | int)) | round(1) }}%
+      of {{ forgejo_archive_host_fs.stdout.split()[0] }} free, under the
+      {{ forgejo_archive_fs_min_free_percent }}% this host keeps. Lower
+      forgejo_archive_fs_size_percent, or free space first.
+    quiet: true
+    that:
+      - >-
+        ((forgejo_archive_fs_avail | int) - (forgejo_archive_fs_bytes | int))
+        * 100 / (forgejo_archive_fs_total | int)
+        >= (forgejo_archive_fs_min_free_percent | float)
+
+- name: "Report the archive filesystem sizing"
+  ansible.builtin.debug:
+    msg: >-
+      {{ (forgejo_archive_fs_bytes | int / 1073741824) | round(2) }} GiB of
+      {{ (forgejo_archive_fs_total | int / 1073741824) | round(1) }} GiB,
+      leaving
+      {{ (((forgejo_archive_fs_avail | int) - (forgejo_archive_fs_bytes | int))
+          * 100 / (forgejo_archive_fs_total | int)) | round(1) }}% free against
+      a {{ forgejo_archive_fs_min_free_percent }}% floor
+
+- name: "Set up the archive filesystem"
+  become: true
+  block:
+    - name: "Check whether the archive path is already a mount point"
+      # Reads only, so it runs under --check as well; the migration below is
+      # gated on what it finds.
+      ansible.builtin.command:
+        argv: ["findmnt", "--noheadings", "--target", "{{ forgejo_home }}/data/repo-archive"]
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      register: "forgejo_archive_mounted"
+
+    - name: "Preallocate the image"
+      # Preallocated, NOT sparse. A sparse image would let the archives grow
+      # into space the host believes it still has, which is the failure being
+      # prevented rather than a cheaper version of it.
+      ansible.builtin.command:
+        argv:
+          - "fallocate"
+          - "-l"
+          - "{{ forgejo_archive_fs_bytes | int }}"
+          - "{{ forgejo_archive_fs_image }}"
+        creates: "{{ forgejo_archive_fs_image }}"
+
+    - name: "Build and mount it"
+      # NOT dry-runnable, and skipped under --check rather than failing there:
+      # every step needs the image to exist as a block device, and in check
+      # mode the fallocate above only says what it would do, so mkfs is handed
+      # a path that is not there. A dry run proves the sizing and the reserve
+      # and reports the rest as skipped.
+      when: "not ansible_check_mode"
+      block:
+        - name: "Put a filesystem on the image"
+          # 1% reserved rather than ext4's default 5%: this filesystem holds
+          # one kind of disposable file and has no root-owned process to
+          # rescue with the reserve.
+          community.general.filesystem:
+            dev: "{{ forgejo_archive_fs_image }}"
+            fstype: "ext4"
+            opts: "-m 1"
+
+        - name: "Move the existing cache onto it"
+          # Only on the run that first mounts it. Forgejo is stopped for the
+          # copy because repo_archiver carries one row per file: a bundle
+          # written during it would be left with a row and no file, and that
+          # download fails until the hourly cleanup prunes the row.
+          when: "forgejo_archive_mounted.stdout is not search('repo-archive')"
+          block:
+            - name: "Stop Forgejo for the swap"
+              ansible.builtin.systemd_service:
+                name: "forgejo"
+                state: "stopped"
+
+            - name: "Mount the image somewhere neutral"
+              ansible.posix.mount:
+                fstype: "ext4"
+                opts: "loop"
+                path: "/mnt/forgejo-archive-staging"
+                src: "{{ forgejo_archive_fs_image }}"
+                state: "mounted"
+
+            - name: "Copy the cache in"
+              ansible.builtin.command:
+                argv:
+                  - "rsync"
+                  - "-a"
+                  - "--delete"
+                  - "--exclude=lost+found"
+                  - "{{ forgejo_home }}/data/repo-archive/"
+                  - "/mnt/forgejo-archive-staging/"
+              changed_when: true
+
+            - name: "Take the staging mount away again"
+              ansible.posix.mount:
+                path: "/mnt/forgejo-archive-staging"
+                src: "{{ forgejo_archive_fs_image }}"
+                state: "absent"
+
+        - name: "Mount it at the archive path"
+          # nofail so a host that loses the image still boots: an unmounted
+          # archive path costs downloads, a failed mount unit costs the boot.
+          ansible.posix.mount:
+            fstype: "ext4"
+            opts: "loop,nofail"
+            path: "{{ forgejo_home }}/data/repo-archive"
+            src: "{{ forgejo_archive_fs_image }}"
+            state: "mounted"
+
+        - name: "Give the archive path back to Forgejo"
+          # mkfs leaves a root-owned root directory behind, and lost+found.
+          ansible.builtin.file:
+            group: "{{ forgejo_group }}"
+            mode: "u=rwx,g=rx,o="
+            owner: "{{ forgejo_user }}"
+            path: "{{ forgejo_home }}/data/repo-archive"
+            state: "directory"
+
+        - name: "Start Forgejo again"
+          ansible.builtin.systemd_service:
+            name: "forgejo"
+            state: "started"

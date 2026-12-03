@@ -361,6 +361,10 @@
             name: "forgejo-robot-watch.timer"
             state: "started"
 
+    - name: "Bound the archive cache on a filesystem of its own"
+      when: "forgejo_archive_fs_enabled | bool"
+      ansible.builtin.import_tasks: "archive-fs.yml"
+
     - name: "Serve Forgejo through nginx"
       when: "forgejo_nginx_enabled | bool"
       ansible.builtin.import_tasks: "nginx.yml"

@@ -207,10 +207,45 @@ forgejo_nginx_blocked_agents: []
 forgejo_nginx_archive_rate: "10r/m"
 forgejo_nginx_archive_burst: 5
 
+# The SITE-WIDE archive budget, shared by every client. This is the control
+# that actually bounds a distributed crawl; the per-address one above cannot,
+# because the crawl of 2026-12-01 sent one request per address from 9985
+# addresses. nginx's template explains the arithmetic.
+#
+# 1r/m is deliberately tight: it is a budget on an expensive generation, not on
+# a page view, and it bounds the archive cache to roughly rate x retention x
+# 20 MB. The burst is what a person experiences - twenty queued archive
+# requests before anyone sees a 429.
+forgejo_nginx_archive_total_rate: "1r/m"
+forgejo_nginx_archive_total_burst: 20
+
 # How long a generated archive is kept. Forgejo's own default is 24h, which is
 # what allowed a single day of crawling to reach 64 GB. Shorter costs a
 # regeneration for a human who downloads the same ref twice in an afternoon.
 forgejo_archive_cleanup_older_than: "1h"
+
+# Bound the archive cache with a filesystem of its own. Off by default; a host
+# that does not serve archives to the internet does not need it, and it
+# preallocates its size the moment it is enabled.
+#
+# This is the control the 2026-12-01 outage actually needed. The cleanup above
+# bounds the cache by AGE, so its size is the arrival rate times an hour - a
+# quantity a crawler sets, not we do. 2997 bundles arrived that day and the
+# root filesystem hit 100%, at which point Forgejo could not write its own
+# database ("database or disk is full") and pushes were rejected with "unpacker
+# error". With the archives on their own filesystem the same crawl fills that
+# filesystem and nothing else, which costs archive downloads and no more.
+#
+# roles/forgejo/tasks/archive-fs.yml explains why this is an image and not an
+# ext4 project quota. Size as a percentage rather than an absolute so it
+# travels between hosts of different disk sizes; set forgejo_archive_fs_size
+# to override with something like "6G". The percentage is checked against
+# min_free_percent before anything is allocated.
+forgejo_archive_fs_enabled: false
+forgejo_archive_fs_size: ""
+forgejo_archive_fs_size_percent: 5
+forgejo_archive_fs_min_free_percent: 20
+forgejo_archive_fs_image: "{{ forgejo_home }}/data/repo-archive.img"
 forgejo_archive_cleanup_schedule: "@every 1h"
 
 # Hourly robot blocker. Identification is behavioural - a (source, agent) pair
@@ -260,6 +295,44 @@ forgejo_robot_watch_allow:
 # /api/v1/repos/pillarsdotnet/forgejo/actions/runs/1321, which left the whole
 # site unable to reach the API over HTTPS while git over SSH kept working.
 forgejo_robot_watch_allow_hosts: []
+
+# AGGREGATE CRAWL DETECTION, which is a different problem from the one above
+# and needs a different test. The archive crawl that filled this disk on
+# 2026-12-01 sent 10082 requests from 9985 addresses: 9889 made exactly one
+# request, 95 made two, one made three. No per-source threshold can see that,
+# so the watcher also judges a whole path space in aggregate - a window with
+# at least crawl_min_requests requests from at least crawl_min_sources
+# distinct addresses is a crawl, whoever is running it.
+#
+# The regex is nginx's archive path space, matching the rate-limit map in
+# nginx-blocked-agents.conf.j2. Anchored and unanchored behave the same here
+# because the script matches rather than searches.
+forgejo_robot_watch_crawl_paths:
+  - "^/[^/]+/[^/]+/archive/"
+forgejo_robot_watch_crawl_min_requests: 60
+forgejo_robot_watch_crawl_min_sources: 20
+#
+# BLOCKING THE CONTRIBUTORS IS OFF, and the measurements are the argument.
+# They are identifiable: 90.5% of them fetched an archive and made no other
+# request that hour, where a person reaches an archive from the repository page
+# and so has that page view too. But blocking is still the wrong lever.
+#
+# - The single request is already served by the time any of this runs. There is
+#   nothing left to prevent.
+# - They do not come back. Address overlap between consecutive days of logs was
+#   0.26%, 1.58%, 1.73%, 1.97%, 2.81% and 3.22% - a rotating residential pool,
+#   ten thousand addresses in a day.
+# - Ten thousand entries would evict the twenty-odd probe addresses that
+#   blocking does work on, max_entries being 5000.
+#
+# What bounds this crawl is forgejo_nginx_archive_total_rate, a budget on the
+# generation rather than on the requester, and the bounded filesystem the
+# archives live on. Turn this on only to make a crawl pay something at the
+# edge, and expect the list to churn. The entries are kept apart from the rest
+# when it is: a short expiry, and a ceiling of their own.
+forgejo_robot_watch_crawl_block: false
+forgejo_robot_watch_crawl_expire_days: 1
+forgejo_robot_watch_crawl_max_entries: 1000
 
 # Make this host resolve the forge's own name to itself, as an /etc/hosts
 # entry. Empty does nothing.
