@@ -162,6 +162,7 @@ def main() -> int:
     # /api/v1/repos/pillarsdotnet/forgejo/actions/runs/1321, which robots.txt
     # forbids and CI legitimately polls. Blocking that address blocks the site
     # and not one robot, since anything behind NAT shares it.
+    resolved: dict[str, list[str]] = {}
     for name in args.allow_host:
         try:
             infos = socket.getaddrinfo(name, None)
@@ -172,8 +173,12 @@ def main() -> int:
             # nothing new is written, which is the safe direction to fail in.
             print(f"cannot resolve --allow-host {name!r}: {exc}", file=sys.stderr)
             return 3
-        for info in infos:
-            allow.append(ipaddress.ip_network(ipaddress.ip_address(info[4][0])))
+        # Deduplicated: getaddrinfo returns one entry per socket type, so a
+        # name with a single address comes back three or four times over.
+        addrs = sorted({info[4][0] for info in infos})
+        resolved[name] = addrs
+        for addr in addrs:
+            allow.append(ipaddress.ip_network(ipaddress.ip_address(addr)))
 
     def allowlisted(ip: str) -> bool:
         try:
@@ -223,6 +228,18 @@ def main() -> int:
         state = json.loads(state_path.read_text())
     except Exception:
         state = {}
+    # What the previous run left in force. Kept so this run can report what it
+    # CHANGED and not only what it decided: the verdict table below says what
+    # the logs looked like, which is a different question from what moved.
+    was_blocked = set(state)
+    # The baseline for the exemptions, written only on an --apply run. Missing
+    # on the first run after this file gained the feature, which reports every
+    # exemption as new; that is accurate and happens once.
+    exempt_path = state_path.with_name("exemptions.json")
+    try:
+        was_exempt = json.loads(exempt_path.read_text())
+    except Exception:
+        was_exempt = {}
     # Age out old entries FIRST, so a reassigned address is not blocked for
     # ever on the strength of what its previous holder did.
     state = {
@@ -230,11 +247,18 @@ def main() -> int:
         for ip, rec in state.items()
         if now - rec.get("last_seen", 0) < args.expire_days * 86400
     }
+    expired = was_blocked - set(state)
     # Release anything the allowlist now covers. Allowlisting only suppresses
     # NEW verdicts, so without this an address exempted today stays denied for
     # the rest of expire_days - thirty days by default - and the exemption
     # appears not to work.
     state = {ip: rec for ip, rec in state.items() if not allowlisted(ip)}
+    # Each filter is reported separately because the reasons are not
+    # interchangeable: aged out is routine, released by the allowlist is the
+    # visible effect of a config change, and trimmed (further down, and only
+    # when applying) means the list is full and real offenders are being
+    # forgotten.
+    released = was_blocked - expired - set(state)
     for kind, ip, ua, n, path in verdicts:
         if kind == "BLOCK":
             rec = state.setdefault(ip, {"first_seen": now})
@@ -252,6 +276,38 @@ def main() -> int:
         f"{len(to_block)} violating, {len(state)} on the list after expiry"
     )
 
+    # WHAT MOVED SINCE LAST TIME. Everything above describes this run in
+    # isolation, which is unreadable hour after hour: 20 unchanged deny lines
+    # look identical to 20 new ones. These lines are the ones worth alerting
+    # on, so they carry a single greppable prefix and name the reason.
+    changes = []
+    for name in sorted(set(was_exempt) | set(resolved)):
+        before_addrs, after_addrs = was_exempt.get(name) or [], resolved.get(name) or []
+        if before_addrs == after_addrs:
+            continue
+        if not before_addrs:
+            changes.append(f"change: exempt {name} -> {' '.join(after_addrs)}")
+        elif not after_addrs:
+            changes.append(f"change: unexempt {name} (was {' '.join(before_addrs)})")
+        else:
+            # The case the name exists for: a dynamic address moved, and the
+            # exemption followed it without anyone editing a CIDR.
+            changes.append(
+                f"change: exempt {name} moved {' '.join(before_addrs)}"
+                f" -> {' '.join(after_addrs)}"
+            )
+    for ip in sorted(set(state) - was_blocked):
+        changes.append(f"change: blocked {ip} ({state[ip].get('path', '')[:60]})")
+    for ip in sorted(expired):
+        changes.append(f"change: released {ip} (aged out, over {args.expire_days} days)")
+    for ip in sorted(released):
+        changes.append(f"change: released {ip} (now covered by the allowlist)")
+    for line in changes:
+        print(line)
+    if not changes:
+        exempt_n = sum(len(v) for v in resolved.values())
+        print(f"change: none ({len(state)} blocked, {exempt_n} exempt)")
+
     if not args.apply:
         print("(report only - pass --apply to write the blocklist and reload nginx)")
         return 0
@@ -259,14 +315,25 @@ def main() -> int:
     if len(state) > args.max_entries:
         # Keep the most recent offenders, so the include cannot grow without
         # bound and take nginx's config parse time with it.
-        state = dict(
+        kept = dict(
             sorted(state.items(), key=lambda kv: kv[1].get("last_seen", 0), reverse=True)[
                 : args.max_entries
             ]
         )
+        # Reported one line, not one per address: reaching max_entries means
+        # thousands at once, and the count is the signal.
+        print(
+            f"change: trimmed {len(state) - len(kept)} oldest of {len(state)} "
+            f"to max-entries {args.max_entries}"
+        )
+        state = kept
 
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(state, indent=1, sort_keys=True))
+    # The exemption baseline for the next run's diff, written only here so a
+    # report-only run cannot move it and hide a change from the run that
+    # follows.
+    exempt_path.write_text(json.dumps(resolved, indent=1, sort_keys=True))
 
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     lines = [
