@@ -84,6 +84,15 @@ NGINX_TOKEN_LIMIT = 4095
 # nft's parser limits and still loads 1M in a handful of seconds.
 BATCH = 10000
 
+# Measured on racknerd 2026-12-04: loading the ledger's 1795311 addresses into
+# a set with no "flags timeout" moved Slab by 122496 kB, so 69.9 bytes each.
+# Used only to turn the ledger count into a memory figure in "report".
+BYTES_PER_ELEMENT = 70
+
+# Warn in "report" past this share of a set's declared size. "size" is a hard
+# cap - see cmd_report - so the useful warning comes well before it.
+SET_FULL_WARN = 80.0
+
 
 def db_open(path: str) -> sqlite3.Connection:
     """Open the ledger, creating it if this is the first run."""
@@ -167,19 +176,38 @@ def nft_apply(statements: list[str], *, apply: bool) -> bool:
     return True
 
 
-def set_elements(table: str, setname: str, ips: list[str], retention_days: float) -> list[str]:
+def set_elements(table: str, setname: str, ips: list[str]) -> list[str]:
     """Batched "add element" statements for these addresses.
 
-    An explicit per-element timeout, rather than leaning on the set default,
-    so a re-sighting refreshes the full retention from NOW. The kernel then
-    expires elements by itself, which means a drain that never runs again
-    still lets the table drain away rather than blocking for ever.
+    NO PER-ELEMENT TIMEOUT, and the sets carry no "flags timeout" either,
+    because kernel-side expiry was by far the most expensive thing on the
+    host. Measured on racknerd 2026-12-04 by tracing
+    workqueue:workqueue_execute_start: nft_rhash_gc walked the 1795311
+    elements of blocked4 every ~590ms, 109ms a pass, for 18.5% of one core -
+    about 80% of all CPU the machine burned, and twelve times forgejo
+    itself. A 30-day retention does not need a garbage collector running
+    twice a second.
+
+    SO THE LEDGER OWNS RETENTION NOW, through "expire", which deletes the
+    element along with the row. The cost of that is a real one and worth
+    stating: nothing drains by itself any more, so if the drain timer stops,
+    every address stays blocked until it runs again. In exchange the kernel
+    does no bookkeeping at all, and loading the set got 2.7x faster -
+    1795311 elements in 7.2s against 19.2s with timeouts attached.
     """
     out = []
-    timeout = f"{int(retention_days * 86400)}s"
     for i in range(0, len(ips), BATCH):
-        chunk = ", ".join(f"{ip} timeout {timeout}" for ip in ips[i : i + BATCH])
+        chunk = ", ".join(ips[i : i + BATCH])
         out.append(f"add element inet {table} {setname} {{ {chunk} }}")
+    return out
+
+
+def destroy_elements(table: str, setname: str, ips: list[str]) -> list[str]:
+    """Batched "destroy element" statements, the idempotent removal."""
+    out = []
+    for i in range(0, len(ips), BATCH):
+        chunk = ", ".join(ips[i : i + BATCH])
+        out.append(f"destroy element inet {table} {setname} {{ {chunk} }}")
     return out
 
 
@@ -198,8 +226,8 @@ def split_family(ips: list[str]) -> tuple[list[str], list[str]]:
 def push(args: argparse.Namespace, ips: list[str]) -> bool:
     """Put these addresses into the kernel set, v4 and v6 separately."""
     v4, v6 = split_family(ips)
-    statements = set_elements(args.table, args.set4, v4, args.retention_days)
-    statements += set_elements(args.table, args.set6, v6, args.retention_days)
+    statements = set_elements(args.table, args.set4, v4)
+    statements += set_elements(args.table, args.set6, v6)
     return nft_apply(statements, apply=args.apply)
 
 
@@ -304,24 +332,91 @@ def cmd_drain(con: sqlite3.Connection, args: argparse.Namespace) -> int:
 
 
 def cmd_reload_set(con: sqlite3.Connection, args: argparse.Namespace) -> int:
-    """Rebuild the kernel set from the ledger, for a boot or after a flush."""
+    """Make the kernel set match the ledger exactly: flush, then refill.
+
+    FLUSH FIRST, so this reconciles rather than only adds, and that matters
+    more than it used to. With no "flags timeout" the kernel never corrects
+    itself, so any drift - an expiry whose nft batch failed, a hand-edited
+    set, an allowlist entry added after the address was already blocked -
+    would otherwise persist for ever. This is the repair tool, and it is
+    cheap: 1795311 elements reload in 7.2s.
+
+    One atomic nft batch, so the set is never observably empty. A flush that
+    landed on its own would stop blocking for the length of the reload.
+    """
     cutoff = time.time() - args.retention_days * 86400
     ips = [r[0] for r in con.execute("SELECT ip FROM blocked WHERE last_seen >= ?", (cutoff,))]
     nets = build_allowlist(args.allow, args.allow_host)
     ips = [ip for ip in ips if not allowlisted(ip, nets)]
+    v4, v6 = split_family(ips)
+    statements = [
+        f"flush set inet {args.table} {args.set4}",
+        f"flush set inet {args.table} {args.set6}",
+    ]
+    statements += set_elements(args.table, args.set4, v4)
+    statements += set_elements(args.table, args.set6, v6)
     started = time.time()
-    if not push(args, ips):
+    if not nft_apply(statements, apply=args.apply):
         return 4
     print(f"change: loaded {len(ips)} addresses into the set in {time.time() - started:.1f}s")
     return 0
 
 
 def cmd_expire(con: sqlite3.Connection, args: argparse.Namespace) -> int:
-    """Drop ledger rows past retention. The kernel expires its own elements."""
+    """Drop ledger rows past retention, and the kernel elements with them.
+
+    THIS IS THE ONLY THING THAT EXPIRES ANYTHING. The sets carry no
+    "flags timeout", so the kernel never drops an element of its own accord -
+    see set_elements for why that trade was made.
+
+    ROW FIRST, THEN ELEMENT, and the ordering is the whole subtlety.
+    "DELETE ... RETURNING" names exactly the addresses this run took
+    responsibility for, atomically, so a drain running in the same second
+    cannot leave one unblocked: either it refreshed last_seen before the
+    DELETE, in which case the row is not stale and is not returned, or it
+    re-adds the address afterwards from a row it has just written. Taking
+    the element out first would open a window where the address is live in
+    the ledger and absent from the kernel with nothing to put it back.
+
+    If nft then refuses the batch the rows are already gone, which leaves
+    elements in the kernel that nothing will ever remove. That is what
+    "reload-set" exists to repair: it flushes and rebuilds from the ledger,
+    and it runs on every boot.
+    """
     cutoff = time.time() - args.retention_days * 86400
-    cur = con.execute("DELETE FROM blocked WHERE last_seen < ?", (cutoff,))
+
+    # A DRY RUN HAS TO CHANGE NOTHING, including the ledger. Deleting rows
+    # while withholding the nft batch would manufacture precisely the drift
+    # this command exists to avoid - addresses gone from the ledger, still
+    # blocked in the kernel, with nothing left that knows about them. So the
+    # dry run counts and returns, and only --apply touches either side.
+    if not args.apply:
+        n = con.execute("SELECT count(*) FROM blocked WHERE last_seen < ?", (cutoff,)).fetchone()[0]
+        print(f"change: would expire {n} rows older than {args.retention_days:g} days")
+        print("(report only - pass --apply to unblock)")
+        return 0
+
+    stale = [r[0] for r in con.execute(
+        "DELETE FROM blocked WHERE last_seen < ? RETURNING ip", (cutoff,)
+    )]
     con.commit()
-    print(f"change: expired {cur.rowcount} rows older than {args.retention_days:g} days")
+    if not stale:
+        print(f"change: expired 0 rows older than {args.retention_days:g} days")
+        return 0
+    # "destroy", not "delete": see cmd_clear. An element that is already gone
+    # must not fail the batch and take the rest of the expiry with it.
+    v4, v6 = split_family(stale)
+    statements = destroy_elements(args.table, args.set4, v4)
+    statements += destroy_elements(args.table, args.set6, v6)
+    pushed = nft_apply(statements, apply=True)
+    print(f"change: expired {len(stale)} rows older than {args.retention_days:g} days")
+    if not pushed:
+        print(
+            "the rows are gone but the elements are not: run "
+            "'reload-set --apply' to rebuild the set from the ledger",
+            file=sys.stderr,
+        )
+        return 4
     return 0
 
 
@@ -368,12 +463,55 @@ def nft_counter(table: str, chain: str) -> str:
     return "; ".join(f"{int(p):,} packets / {int(b):,} bytes" for p, b in hits)
 
 
+def nft_set_fill(table: str, setname: str) -> tuple[int, int] | None:
+    """Live element count and the set's declared size, or None if absent."""
+    proc = subprocess.run(
+        ["nft", "-t", "list", "set", "inet", table, setname],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    size = re.search(r"size (\d+)", proc.stdout)
+    count = re.search(r"# count (\d+)", proc.stdout)
+    if not size:
+        return None
+    return (int(count.group(1)) if count else 0, int(size.group(1)))
+
+
+def print_headroom(args: argparse.Namespace) -> None:
+    """How full each set is against its cap, and a warning before the cliff.
+
+    "size" IS A HARD CAP AND NOT A HINT, which is the reason this exists.
+    Measured on racknerd 2026-12-04 with nft 1.1.6: an insert past size fails
+    with ENFILE, reported as "Too many open files in system", and because
+    nft -f is one transaction the WHOLE batch dies with it - including the
+    re-sightings that would have refreshed addresses already blocked. So a
+    full set does not degrade gracefully, it stops accepting anything, and
+    the drain then fails every 60 seconds until somebody raises the size.
+    Worth seeing coming.
+    """
+    for setname in (args.set4, args.set6):
+        fill = nft_set_fill(args.table, setname)
+        if fill is None:
+            print(f"  {setname}: not present")
+            continue
+        count, size = fill
+        pct = 100.0 * count / size if size else 0.0
+        note = "  <-- RAISE forgejo_tarpit_nft_set_size" if pct >= SET_FULL_WARN else ""
+        print(f"  {setname}: {count:,} / {size:,} ({pct:.1f}% of the hard cap){note}")
+
+
 def cmd_report(con: sqlite3.Connection, args: argparse.Namespace) -> int:
     """Answer the two questions this experiment was set up to answer."""
     total = con.execute("SELECT count(*) FROM blocked").fetchone()[0]
     print(f"ledger: {total:,} addresses")
     print(f"kernel: {nft_counter(args.table, args.chain)}")
-    print(f"memory: ~{total * 65 / 1024 / 1024:.0f} MB of slab at 65 bytes an element")
+    print(f"memory: ~{total * BYTES_PER_ELEMENT / 1024 / 1024:.0f} MB of slab "
+          f"at {BYTES_PER_ELEMENT} bytes an element")
+
+    print_headroom(args)
 
     print("\n=== question 1: has the rate of additions slowed? ===")
     rows = con.execute(

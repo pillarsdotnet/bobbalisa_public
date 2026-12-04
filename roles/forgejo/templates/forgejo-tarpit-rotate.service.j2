@@ -3,6 +3,11 @@
 Description=Rotate the Forgejo tarpit entrances and refresh robots.txt
 Documentation=file:///usr/local/sbin/forgejo-tarpit-blocklist
 After=nginx.service forgejo.service
+# The table and the sets, because the ExecStartPost below expires addresses
+# out of them and "destroy element" against a table that is not there fails
+# the unit. RemainAfterExit on that unit means this starts it at most once.
+Requires=forgejo-tarpit-nft.service
+After=forgejo-tarpit-nft.service
 
 [Service]
 Type=oneshot
@@ -27,3 +32,17 @@ ExecStart={{ forgejo_tarpit_blocklist_binary }} \
 {% endif %}
     --apply \
     rotate
+# DAILY RETENTION, moved here off the 60-second drain. Thirty-day retention
+# does not need expiring once a minute, and since the sets lost
+# "flags timeout" each run issues real "destroy element" transactions rather
+# than just trimming rows - so the cadence now costs something.
+#
+# Deliberately NOT prefixed with "-". An expire that fails has deleted ledger
+# rows whose kernel elements are still blocking, and that drift does not
+# repair itself any more; letting the unit go into failed state is how anyone
+# finds out. The fix is "reload-set --apply".
+ExecStartPost={{ forgejo_tarpit_blocklist_binary }} {{ forgejo_tarpit_common_args }} \
+{% if forgejo_tarpit_blocking %}
+    --apply \
+{% endif %}
+    expire

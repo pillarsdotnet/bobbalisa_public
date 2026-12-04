@@ -116,8 +116,9 @@ first is whether additions have slowed, as a per-day histogram; expect a knee
 inside two weeks, because at 18.8% of the pool sampled a day a 30-day table
 reaches 94.6% of it in a fortnight. The pool is larger than the 1.22M that
 sampling estimated: the one-shot seed found 1,795,311 addresses outright, for
-111 MB of kernel slab at a measured 65 bytes an element. That is 72% of
-`forgejo_tarpit_nft_set_size`, so watch the headroom rather than assuming it.
+~120 MB of kernel slab at a measured 70 bytes an element. `report` now prints
+each set's fill against its cap and warns from 80%, because that cap is hard
+— see below.
 
 The second is the one that decides the flip: for every address the maze
 caught, how many other requests it made **before** being caught. That is what
@@ -146,7 +147,52 @@ Entries refresh themselves rather than the table relearning the same pool:
 with 18.8% of the pool seen again each day, an address already in it has a
 99.8% chance of turning up again inside 30 days.
 
+**The ledger expires addresses, not the kernel.** The sets carry no
+`flags timeout`, so nothing drains by itself; `expire` deletes the row and the
+kernel element together. It runs **daily**, at 04:17 on the rotation timer, not
+on the 60-second drain — at thirty days' retention an expiry is at worst a day
+late, and each run is now real `destroy element` transactions rather than a row
+trim. The cost is worth knowing: if that timer stops, every address stays
+blocked until it runs again. `reload-set --apply` is the repair — it flushes and refills from
+the ledger in one atomic batch, 7.2s for 1.8M addresses, and it runs on every
+boot.
+
+The reason is cost. With `flags timeout` on 1,795,311 elements, `nft_rhash_gc`
+ran every ~590 ms at 109 ms a pass — **18.5% of one core, about 80% of all CPU
+the host burned, and twelve times `forgejo` itself** at 1.5%. Traced with
+`workqueue:workqueue_execute_start` on 2026-12-04. A 30-day retention does not
+need a collector running twice a second.
+
 ## Things worth knowing before they surprise you
+
+**`size` is a hard cap, not a hint.** An insert past it fails with `ENFILE`,
+which `nft` reports as "Too many open files in system", and since `nft -f` is
+one transaction the whole batch dies with it — re-sightings included. So a full
+set stops accepting anything rather than slowing down, and the drain then fails
+every 60 seconds. Declaring a big cap is free: a 5M-element cap on an empty set
+moved `Slab` by −64 kB, i.e. nothing, because `nftables` does not allocate
+the buckets up front. Only arriving elements cost, at ~70 bytes each.
+
+**`flags timeout` cannot be removed from a live set, but `gc-interval` can be
+changed.** Re-issuing `add set` with a different `gc-interval` updates it in
+place and keeps every element; re-issuing it with different `flags` fails with
+`EEXIST`. Removing the flag means destroying the set, and because the drop
+rules reference it, that means destroying the table — which `tarpit.yml` does
+conditionally when it finds the old flag. The counters reset; the ledger
+refills the set.
+
+**A `kworker` named `-events_power_efficient` is not necessarily doing that
+work.** The suffix is the last `workqueue` that worker served, not what it is
+running now, and `ps -o time` is a lifetime total. Trace it instead:
+
+```bash
+echo 1 > /sys/kernel/tracing/events/workqueue/workqueue_execute_start/enable
+```
+
+Pair `start` and `end` by work-struct pointer for durations. Do not sum
+`/proc/<pid>/stat` over `pgrep kworker` across a sleep — the PID set churns and
+the delta can come out negative. It did, at −297%. Use `/proc/stat` for the
+system total and `CPUUsageNSec` per unit, then read the residual as kernel work.
 
 `nginx` caps a single quoted parameter at 4,095 bytes — 4,090 loads and 4,096
 does not. So the 256 entrances are spread over `forgejo_tarpit_link_chunks`

@@ -81,6 +81,36 @@
     path: "{{ forgejo_tarpit_nft_conf | dirname }}"
     state: "directory"
 
+# BEFORE THE TEMPLATE, because the template cannot do this itself. "flags
+# timeout" is chosen when a set is created and re-issuing "add set" with
+# different flags fails with EEXIST - measured on racknerd 2026-12-04 with
+# nft 1.1.6, where gc-interval by contrast DOES update in place. So a set
+# created with timeouts has to be destroyed to lose them, and the only way
+# to destroy it is to take the table with it: the drop rules reference the
+# sets, so "delete set" alone is refused.
+#
+# Losing the table costs nothing that matters. The ledger is the record, and
+# forgejo-tarpit-nft.service repopulates the set from it on every start -
+# 7.2s for 1795311 addresses. The drop counters reset, which is the one real
+# loss, so this is deliberately conditional and not a flush on every run.
+- name: "Look for a tarpit set still carrying the kernel timeout flag"
+  ansible.builtin.command:
+    argv: ["nft", "-t", "list", "set", "inet", "{{ forgejo_tarpit_nft_table }}", "{{ forgejo_tarpit_nft_set4 }}"]
+  changed_when: false
+  failed_when: false
+  register: "forgejo_tarpit_live_set4"
+
+- name: "Destroy the tarpit table, so the sets can be recreated without timeouts"
+  # rc != 0 means the table is not there yet, which is the fresh-host case and
+  # needs nothing. "timeout" in the output means the old flag is still on.
+  when:
+    - "forgejo_tarpit_live_set4.rc == 0"
+    - "'timeout' in forgejo_tarpit_live_set4.stdout"
+  ansible.builtin.command:
+    argv: ["nft", "delete", "table", "inet", "{{ forgejo_tarpit_nft_table }}"]
+  changed_when: true
+  notify: "Reload the Forgejo tarpit nftables table"
+
 - name: "Deploy the nftables table, sets and drop rule"
   ansible.builtin.template:
     dest: "{{ forgejo_tarpit_nft_conf }}"

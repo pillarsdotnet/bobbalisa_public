@@ -541,6 +541,14 @@ forgejo_tarpit_log_rate: "10/minute"
 # refresh themselves rather than the table constantly relearning the same
 # pool. Clearing before then is a command:
 #   forgejo-tarpit-blocklist --apply clear 198.51.100.7
+#
+# THE LEDGER ENFORCES THIS, not the kernel. The sets carry no "flags timeout"
+# because the garbage collector that implies cost 18.5% of a core on 1.8M
+# elements, so "expire" deletes the row and the kernel element together. It
+# runs DAILY, as an ExecStartPost on forgejo-tarpit-rotate.service at 04:17,
+# not on the 60-second drain: at thirty days' retention an expiry is at worst
+# a day late, and each run is now real nft transactions rather than a row
+# trim. Nothing drains by itself if that timer stops.
 forgejo_tarpit_retention_days: 30
 
 forgejo_tarpit_user: "forgejo-tarpit"
@@ -612,11 +620,23 @@ forgejo_tarpit_nft_chain: "prerouting"
 forgejo_tarpit_nft_conf: "/etc/nftables.d/forgejo-tarpit.nft"
 # raw priority: before conntrack, so a dropped crawler costs no state entry.
 forgejo_tarpit_nft_priority: -300
-# HEADROOM, and it is thinner than it looks. 2.5M was twice the 1.22M that
-# mark-recapture estimated; the seed then put 1795311 real addresses in, so
-# the set is 71.8% full on day one. nftables does not refuse an insert past
-# "size" - it degrades - so this is a number to watch rather than trust.
-forgejo_tarpit_nft_set_size: 2500000
+# HEADROOM, AND "size" IS A HARD CAP. The earlier note here claimed nftables
+# degrades past it; measured on racknerd 2026-12-04 with nft 1.1.6 it refuses,
+# with ENFILE reported as "Too many open files in system", and since nft -f is
+# one transaction the whole batch fails - re-sightings of already-blocked
+# addresses included. At the cap the drain stops working rather than slowing
+# down, so this number has to be set generously and watched. "report" warns
+# from 80%.
+#
+# 5M rather than the original 2.5M. That was twice the 1.22M mark-recapture
+# estimated, but counting the pool outright found 1795311, which left the set
+# 71.8% full on day one. Doubling is free until the addresses arrive: a 5M cap
+# on an EMPTY set moved Slab by -64 kB, i.e. nothing, because nftables does
+# not preallocate. Each element that does arrive costs ~70 bytes of slab,
+# measured, so a set genuinely full at 5M would be ~350 MB against this host's
+# 4.4 GB - affordable, but it is the number to check before raising this
+# again.
+forgejo_tarpit_nft_set_size: 5000000
 
 # ADDRESSES THAT MUST NEVER BE BLOCKED. This is the safety interlock, and the
 # failure it prevents is total rather than partial: every host on this estate

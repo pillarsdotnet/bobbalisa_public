@@ -33,9 +33,15 @@ ExecStart={{ forgejo_tarpit_blocklist_binary }} \
     --apply \
 {% endif %}
     drain
-# Expiring the ledger is cheap and idempotent, and doing it here rather than
-# on a timer of its own means the row count can never drift far from what the
-# kernel is holding.
-ExecStartPost=-{{ forgejo_tarpit_blocklist_binary }} {{ forgejo_tarpit_common_args }} expire
+# NO "expire" HERE ANY MORE. It used to run on every drain, which meant once a
+# minute, and that was never the right cadence: retention is thirty days, so
+# an address's expiry is at worst a day late if this runs daily. It is now an
+# ExecStartPost on forgejo-tarpit-rotate.service, which fires at 04:17.
+#
+# It also stopped being free. While the sets carried "flags timeout" the
+# kernel did its own expiry and this only trimmed the ledger; now "expire"
+# issues "destroy element" for every row it drops, so running it 1440 times a
+# day is 1440 nft transactions to delete what thirty-day retention produces in
+# one.
 Nice=10
 IOSchedulingClass=idle

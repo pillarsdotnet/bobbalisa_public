@@ -24,18 +24,41 @@
 # the counters, which is why this file is loaded at boot and not on a timer.
 add table inet {{ forgejo_tarpit_nft_table }}
 
-# size, because a set that grows past its default hash size slows down rather
-# than refusing. The pool measured on racknerd over 2026-12-02 to 12-04 was
-# 1.19-1.24M addresses by three agreeing mark-recapture estimates, so the
-# default here is twice the plateau and the memory is ~65 bytes an element.
+# NO "flags timeout", AND THAT IS THE EXPENSIVE DETAIL. Measured on racknerd
+# 2026-12-04 by tracing workqueue:workqueue_execute_start: with timeouts on a
+# set of 1795311 elements, nft_rhash_gc ran every ~590ms at 109ms a pass -
+# 18.5% of one core, about 80% of all CPU the host burned, and twelve times
+# forgejo itself at 1.5%. A 30-day retention has no need of a collector
+# running twice a second, so the ledger owns retention instead and
+# "forgejo-tarpit-blocklist expire" deletes the element along with the row,
+# once a day on the rotation timer.
+#
+# The trade is real: nothing drains by itself now, so a drain timer that
+# stops leaves addresses blocked until it runs again. In exchange the kernel
+# does no bookkeeping, and the set loads 2.7x faster - 1795311 elements in
+# 7.2s against 19.2s with timeouts attached.
+#
+# "size" IS A HARD CAP, not a hint, and the comment here used to say the
+# opposite. An insert past it fails with ENFILE - "Too many open files in
+# system" - and because nft -f is one transaction the whole batch dies with
+# it, re-sightings included. So at the cap the drain stops working rather
+# than degrading, and "report" warns from 80% on.
+#
+# An empty set costs nothing to declare: a 5M-element cap moved Slab by
+# -64 kB, which is noise, so the ceiling is free until addresses arrive.
+# Each element that does arrive costs ~70 bytes of slab, measured, so a set
+# actually full at 5M would be ~350 MB on a host with 4.4 GB.
+#
+# CHANGING "flags timeout" LATER MEANS DESTROYING THE SET. Re-issuing
+# "add set" with different flags fails with EEXIST - unlike gc-interval,
+# which does update in place - so tarpit.yml deletes the table when it finds
+# the old flag and this file recreates it.
 add set inet {{ forgejo_tarpit_nft_table }} {{ forgejo_tarpit_nft_set4 }} { \
-    type ipv4_addr; flags timeout; \
-    timeout {{ forgejo_tarpit_retention_days }}d; \
+    type ipv4_addr; \
     size {{ forgejo_tarpit_nft_set_size }}; \
 }
 add set inet {{ forgejo_tarpit_nft_table }} {{ forgejo_tarpit_nft_set6 }} { \
-    type ipv6_addr; flags timeout; \
-    timeout {{ forgejo_tarpit_retention_days }}d; \
+    type ipv6_addr; \
     size {{ forgejo_tarpit_nft_set_size }}; \
 }
 
