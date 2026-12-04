@@ -34,27 +34,37 @@ rejects and that no `app.ini` setting admits. That package installs
 `/usr/bin/forgejo`, which is what the unit now runs.
 
 So **do not `apt-mark hold forgejo`**: a hold would freeze the forge out of
-its own security updates. What keeps apt from crossing to the `forgejo` that
-`deb.griffo.io` publishes, which carries no such patch, is the epoch on the
-registry's version — and the role reads the installed version back on every
-run and fails if its build metadata has lost the `mldsa` marker.
+its own security updates. What keeps apt from crossing to a `forgejo` from
+some other source, carrying no such patch, is the epoch on the registry's
+version — and the role reads the installed version back on every run and fails
+if its build metadata has lost the `mldsa` marker. That was not theoretical:
+`deb.griffo.io` published a 15.0.12 without the patch, and it sat installed on
+`bobse16` and `acermagic` until both were purged on 2026-12-03, the epoch
+having kept it off the host that actually runs the forge.
 
-The runner is still a pinned upstream download in `/usr/local/bin`, installed
-by this role with the unit it writes.
+The runner is a package too, from this account's own registry, installed by
+this role with the unit it writes.
 
 The hold existed because the packaged forge installed a second binary at
 `/usr/bin/forgejo` that nothing ran, and an apt upgrade could move it under a
 live instance. The package is purged on `racknerd` as of 2026-11-26, so there
 is nothing left to hold; `apt-mark showhold` there is empty.
 
-The runner moved the same way and for a sharper reason: its package was the
-last thing keeping a third-party apt repository in this estate's sources, on
-the one host that cannot afford a careless removal. That package shipped
-upstream's binary **unchanged** — identical `sha256` — so it bought nothing.
-The runner binary is now verified against the `sha256` upstream publishes,
-which the packaged one never was; see `forgejo_runner_sha256` in
-`defaults/main.yml`. The forge binary beside it is still fetched with no
-checksum, which is the obvious next thing to fix here.
+The runner took the longer way round to the same place. Its package was once
+the last thing keeping a third-party apt repository in this estate's sources,
+on the one host that cannot afford a careless removal, and that package
+shipped upstream's binary **unchanged** — identical `sha256` — so it bought
+nothing; the role fetched the binary to `/usr/local/bin` instead and pinned
+its digest. Since 2026-12-03 the package is built here, in
+`pillarsdotnet/forgejo-runner-debian`, which costs no third-party repository
+and gets a system binary back out of `/usr/local/bin`.
+
+That also closed the gap this runbook used to name as the obvious next fix.
+The runner is now verified against **upstream's OpenPGP signature**, checked
+at package build time against the `Forgejo` release key pinned in that
+repository, rather than against a digest copied into `defaults/main.yml`. The
+forge binary beside it is still installed from a package built without such a
+check, which is the obvious next thing to fix here.
 
 ## Where the name records actually live
 

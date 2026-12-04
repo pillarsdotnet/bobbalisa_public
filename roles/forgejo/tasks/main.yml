@@ -30,9 +30,9 @@
         - "forgejo_restore_dump | length > 0"
         - "forgejo_restore_source_version | length > 0"
 
-    # More than one apt source can offer a forgejo package - racknerd has
-    # deb.griffo.io enabled as well as the registry - and only the registry's
-    # carries the patch the estate key needs. The epoch on the registry's
+    # More than one apt source can offer a forgejo package - deb.griffo.io
+    # did until it was removed on 2026-12-03 - and only the registry's carries
+    # the patch the estate key needs. The epoch on the registry's
     # version is what keeps apt from crossing to the other one, so the
     # candidate is read and reported here: if it is ever not the registry's,
     # that is worth seeing before the install rather than after.
@@ -47,7 +47,7 @@
       ansible.builtin.debug:
         msg: >-
           {{ forgejo_apt_policy.stdout_lines
-             | select('search', 'Candidate:|forgejo.bobbalisa.org|griffo')
+             | select('search', 'Candidate:|http')
              | list }}
       when: "forgejo_apt_policy.rc == 0"
 

@@ -8,37 +8,50 @@
 # only if .runner is absent, and leaves it alone afterwards - re-registering
 # would appear in the forge as a second runner and orphan the first.
 
-# THE UPSTREAM BINARY, NOT A PACKAGE, and mirroring how the forge binary is
-# installed a few tasks up in main.yml. The packaged runner was the last thing
-# holding a third-party apt repository in this estate's sources, and it shipped
-# upstream's binary unchanged - identical sha256 - so it bought nothing.
+# THE PACKAGED RUNNER, as the forge itself is, and no longer a download into
+# /usr/local/bin. The package is built in pillarsdotnet/forgejo-runner-debian
+# and published to this account's Debian registry; the sources role supplies
+# that registry as an apt source, so a host that skips it cannot run this
+# role.
 #
-# force: false so an existing binary at the pinned version is left alone; the
-# checksum is what makes that safe, since a truncated earlier download would
-# not match and would be replaced.
-- name: "Install the runner binary"
-  ansible.builtin.get_url:
-    checksum: "sha256:{{ forgejo_runner_sha256 }}"
-    dest: "{{ forgejo_runner_binary }}"
-    force: false
-    group: "root"
-    mode: "u=rwx,g=rx,o=rx"
-    owner: "root"
-    url: >-
-      https://code.forgejo.org/forgejo/runner/releases/download/v{{
-      forgejo_runner_version }}/forgejo-runner-{{
-      forgejo_runner_version }}-linux-amd64
+# It was a pinned download until 2026-12-03, for a reason that had expired by
+# then. The only packaged runner available came from a third-party apt
+# repository and shipped upstream's binary unchanged - identical sha256 - so
+# it bought nothing and cost a repository. A package built here costs no
+# repository, and it moves the verification from a sha256 in this file to
+# upstream's own OpenPGP signature, checked at package build time against a
+# pinned key. See that repository's README.
+- name: "Install the runner"  # noqa: package-latest
+  # "state: latest" FOR THIS ONE PACKAGE, as in the filter-rspamd task in
+  # roles/mail, and silenced on this task alone rather than in .ansible-lint -
+  # whose skip_list is deliberately empty.
+  #
+  # "present" is satisfied by ANY installed version, so on a host already
+  # carrying another build of forgejo-runner it installs nothing and leaves
+  # that build in place. That is not hypothetical: on racknerd 2026-12-03 a
+  # third party's 13.2.2 stayed put under "present" and the assert below
+  # caught it. The forge gets away with "present" because an epoch makes the
+  # registry's version win the sources role's upgrade pass; the runner has no
+  # epoch and its version is asserted here, so this task has to be able to
+  # move the package itself.
+  #
+  # apt needs no pin: the registry build is served at priority 990 against
+  # the default 500, so it wins on merit.
+  ansible.builtin.apt:
+    name: "forgejo-runner"
+    state: "latest"
   notify: "Restart the Forgejo runner"
 
 # The proof that the thing just installed is the thing expected, rather than
-# trusting the download. A runner whose binary is wrong takes jobs and fails
-# them, which is harder to read than a failed converge.
+# trusting apt to have reached the version the registry carries. A runner
+# whose binary is wrong takes jobs and fails them, which is harder to read
+# than a failed converge.
 # Skipped in check mode rather than run with check_mode: false, because in
-# check mode the download above did not happen - so on a host that does not
-# have the binary yet this would run --version against a file that is not
-# there and report a failure that says nothing about the change. A verification
-# that depends on a change check mode skipped cannot be meaningful in check
-# mode.
+# check mode the install above did not happen - so on a host that does not
+# have the package yet this would run --version against a file that is not
+# there and report a failure that says nothing about the change. A
+# verification that depends on a change check mode skipped cannot be
+# meaningful in check mode.
 - name: "Check the runner binary reports the pinned version"
   ansible.builtin.command:
     argv:
@@ -53,9 +66,10 @@
     fail_msg: >-
       {{ forgejo_runner_binary }} reports
       "{{ forgejo_runner_installed_version.stdout | trim }}" but
-      forgejo_runner_version is {{ forgejo_runner_version }}. An existing
-      binary is left in place by force: false, so this usually means the
-      version was raised without removing the old one.
+      forgejo_runner_version is {{ forgejo_runner_version }}. The registry
+      supplies this package, so this usually means apt has not seen a newer
+      upload yet, or the registry still carries an older build than this
+      variable names.
     quiet: true
     that:
       - >-
@@ -264,6 +278,24 @@
     owner: "root"
     src: "forgejo-runner.service.j2"
   notify: "Restart the Forgejo runner"
+
+# AFTER the unit above, and the ordering is the whole point. The download this
+# package replaced wrote /usr/local/bin/forgejo-runner, which the package does
+# not own and apt will therefore never remove. Left alone it is a second copy
+# of the same program EARLIER ON THE PATH - /usr/local/bin precedes /usr/bin
+# on an interactive shell - so a person debugging the runner by hand would
+# reach the stale copy while the service runs the package's.
+#
+# Removing it BEFORE the unit was rewritten left the service naming a path
+# that no longer existed: the running daemon carried on from the deleted
+# inode, so nothing looked wrong, and the next restart - or reboot - would
+# have failed. That happened here on 2026-12-03, caught by the version assert
+# aborting the play between the two tasks. The unit is written first so that
+# at no point does the file systemd will exec be the file this removes.
+- name: "Remove the runner binary the download left in /usr/local/bin"
+  ansible.builtin.file:
+    path: "/usr/local/bin/forgejo-runner"
+    state: "absent"
 
 - name: "Enable the runner"
   ansible.builtin.systemd_service:

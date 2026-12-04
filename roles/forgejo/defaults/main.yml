@@ -29,8 +29,10 @@ forgejo_binary: "/usr/bin/forgejo"
 # build, and ~/src/forgejo/forgejo is the packaging that produces one.
 #
 # The package carries an epoch, so an upgrade cannot cross to an unpatched
-# forgejo from another apt source -- deb.griffo.io publishes one, and
-# racknerd has it enabled. The assertion below is the belt to that braces:
+# forgejo from another apt source. One such source was in this estate until
+# 2026-12-03 - deb.griffo.io, which published an unpatched 15.0.12 that sat
+# installed on two hosts - and the epoch is why it never won. The assertion
+# below is the belt to that braces:
 # a Forgejo that has lost the patch starts, serves, and looks healthy, and
 # the only symptom is that the post-quantum key stops working.
 forgejo_require_mldsa: true
@@ -378,32 +380,31 @@ forgejo_client_max_body_size: "2048m"
 # out to be wrong.
 forgejo_runner_enabled: false
 
-# A PINNED UPSTREAM BINARY, as the forge itself is, and no longer the packaged
-# one. The comment here used to say the packaged runner was fine because
-# nothing a version change can corrupt - no schema, no dump - and that reasoning
-# still holds for upgrades. What it missed is where the package came from: it
-# was the only thing keeping a third-party apt repository in this estate's
-# sources, on the one host that cannot afford a careless removal, and the
-# package shipped upstream's binary UNCHANGED - sha256 6b077cca... on both,
-# checked. So the package bought nothing and cost a repository.
+# A PACKAGE FROM THIS ACCOUNT'S OWN REGISTRY, as the forge itself is, and no
+# longer a pinned download into /usr/local/bin.
 #
-# Installed to /usr/local/bin rather than /usr/bin because that is where
-# unpackaged local binaries belong, and because it is where the forge binary
-# already lives - the two now work the same way.
-forgejo_runner_binary: "/usr/local/bin/forgejo-runner"
-forgejo_runner_version: "13.2.2"
-# VERIFIED, unlike the forge binary beside it, which this role still fetches
-# with no checksum at all. Upstream publishes a .sha256 and a .asc for every
-# asset; this pins the sum so that changing forgejo_runner_version is a
-# deliberate act with a new digest rather than a silent pull of whatever is at
-# the URL. Taken from
-# forgejo-runner-13.2.2-linux-amd64.sha256 on 2026-11-26.
+# The download existed because the only packaged runner available came from a
+# third-party apt repository, and that package shipped upstream's binary
+# UNCHANGED - sha256 6b077cca... on both, checked - so it bought nothing and
+# cost a repository. Packaging the runner here, in
+# pillarsdotnet/forgejo-runner-debian, settles that trade differently: no
+# third-party repository, and the binary still arrives as a package.
 #
-# The .asc would be stronger still and is the obvious next step, but it needs
+# WHAT THE MOVE BOUGHT, beyond getting a system binary out of /usr/local/bin:
+# the verification is now upstream's own OpenPGP signature rather than a
+# digest copied into this file. The note that used to sit here said the .asc
+# "would be stronger still and is the obvious next step, but it needs
 # Forgejo's signing key imported and pinned, which is a larger change than
-# this one.
-forgejo_runner_sha256: >-
-  6b077ccadc22036ba049cea39b09cfbdc5e5ad6000a38f90c83a19e4fb815543
+# this one". The package does that, once, at build time, and pins the Forgejo
+# release key's primary fingerprint
+# EB114F5E6C0DC2BCDD183550A4B61A2DC5923710 - so no host has to.
+forgejo_runner_binary: "/usr/bin/forgejo-runner"
+# THE VERSION THE REGISTRY IS EXPECTED TO SUPPLY, not a download URL any more.
+# tasks/runner.yml still reads --version back and refuses a mismatch, which
+# now catches a host whose apt has not seen a newer upload rather than a
+# botched download. Raising this is a two-step act: publish the package first,
+# then name it here.
+forgejo_runner_version: "13.3.0"
 forgejo_runner_user: "forgejo-runner"
 forgejo_runner_home: "/var/lib/forgejo-runner"
 
