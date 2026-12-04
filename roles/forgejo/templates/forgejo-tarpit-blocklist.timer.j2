@@ -1,0 +1,23 @@
+# Managed by ansible (roles/forgejo). Do not edit by hand.
+[Unit]
+Description=Drain the Forgejo tarpit spool every {{ forgejo_tarpit_drain_interval }}
+
+[Timer]
+# A TIMER AND NOT A PATH UNIT, which "immediately" would suggest. A path unit
+# firing on the spool would start the drain again the moment it finished,
+# because at the measured arrival rate the spool is never empty for long -
+# which is a hot loop, not immediacy.
+#
+# What a 60s interval actually costs is one extra request from the address
+# being blocked: measured on racknerd 2026-12-04, the crawl made 1.22
+# requests per address across 249044 requests from 203540 addresses, so by
+# the time any mechanism could react the address has usually finished anyway.
+# Paying a loop to recover a fraction of one request is not a trade worth
+# making.
+OnBootSec={{ forgejo_tarpit_drain_interval }}
+OnUnitActiveSec={{ forgejo_tarpit_drain_interval }}
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

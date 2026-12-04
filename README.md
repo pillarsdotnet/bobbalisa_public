@@ -822,6 +822,13 @@ carries the parts that are not obvious and were expensive to find, including
 where the name records actually live, how to hold a certificate before the name
 moves, and three ways a restore can succeed and still leave the service broken.
 
+Serving public repositories to the open internet is its own problem, and
+[the `tarpit`](docs/TARPIT.md) is how this estate handles it: hidden links that
+identify a crawler by behaviour, because neither its address nor its
+user-agent identifies anything. That page carries the measurements, the four
+guards that stop it blocking the wrong people, and how to read the result
+before arming it.
+
 ## Environment Profiles: VDI and High-Risk Deployments
 
 For VDI environments or systems where supply chain security is a concern, you can filter

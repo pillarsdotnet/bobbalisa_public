@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Robert August Vincent II.
+# Co-author: Claude Code.
+"""Serve a generated link maze and record who walks into it.
+
+The maze exists so the forge can be PUBLIC again. While every repository is
+private, an anonymous request to a repository page can only ever be a 404, so
+nginx can refuse it on the credential test alone and never wake the forge -
+measured on racknerd 2026-12-04, that test covered 219203 of 221698 requests
+over fifteen hours with one false positive. Make the repositories public and
+that signal is gone: the same requests become real page renders, archive
+generation and git operations, which is the expensive direction.
+
+This supplies the replacement signal. A client that follows a link no person
+can see, into a path robots.txt forbids, has identified itself without any
+reference to its address or its user-agent - both of which are worthless
+here. Measured on the same host: 203540 distinct addresses made 249044
+requests in one day, 83.8% of them exactly one request, under rotating
+Chrome and Firefox agent strings. Three mark-recapture estimates off Dec 2-4
+put the pool at 1.19-1.24M addresses, so an address is a label for one
+request and a user-agent is a costume.
+
+NOTHING IS STORED. A tree of 256x256x256 files, as first sketched, needs 16.8
+million inodes and this filesystem has 8355840 in total - it cannot be built,
+and at a realistic page size it would want 256 GB against 70 GB free. So the
+tree is computed instead: the path is hashed, the hash seeds a generator, and
+the generator picks the 256 links the page carries. The same URL yields the
+same page every time, the space is unbounded, and it costs no inodes and no
+bytes. A crawler cannot tell the difference, because it only ever sees one
+page at a time.
+
+Two things this deliberately does NOT do. It does not block: it appends to a
+spool and forgejo-tarpit-blocklist decides, so the only process reachable
+from the internet holds no privilege. And it does not record a request that
+arrives with credentials, however it got here - a signed-in browser that
+speculatively prefetches a hidden link would otherwise have its address
+dropped at the packet level for thirty days, with logging off by default and
+nothing anywhere to explain it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import ipaddress
+import os
+import random
+import socket
+import sys
+import time
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# Coordinates are two hex digits each, so the generated space is exactly the
+# 256 x 256 x 256 that was asked for - it is simply never written down.
+AXIS = 256
+
+# The maze pages carry no prose a person would read, because no person is
+# meant to reach one. The marker is there for whoever greps the logs later.
+PAGE = (
+    "<!DOCTYPE html>\n<html><head><title>{title}</title>\n"
+    '<meta name="robots" content="noindex,nofollow">\n'
+    "</head><body>\n<!-- forgejo-tarpit: generated, not stored. "
+    "See /usr/local/sbin/forgejo-tarpit. -->\n{links}\n</body></html>\n"
+)
+
+
+def page_for(path: str, salt: str, prefix: str, links: int) -> bytes:
+    """Build the page this path always yields.
+
+    Deterministic in (path, salt) so the maze is stable for as long as the
+    salt is: a crawler that revisits a URL sees what it saw before, which is
+    what a real site does. Rotating the salt reshapes the whole space at once
+    without touching any stored thing.
+    """
+    seed = hashlib.blake2b(f"{salt}|{path}".encode(), digest_size=16).digest()
+    rng = random.Random(seed)  # noqa: S311 - not cryptography, just a shape
+    out = []
+    for _ in range(links):
+        a, b, c = (rng.randrange(AXIS) for _ in range(3))
+        # Short on purpose. 256 links at ~30 bytes is ~8 KB a page; the same
+        # 256 links written long would be nearer 20 KB, and this is served to
+        # every crawler that asks. Compressed it goes out at about 1 KB.
+        out.append(f'<a href="/{prefix}/{a:02x}/{b:02x}/{c:02x}.html">.</a>')
+    return PAGE.format(title=path.strip("/")[:60] or "index", links="".join(out)).encode()
+
+
+def entry_links(salt: str, prefix: str, count: int, day: str) -> list[str]:
+    """The maze entrances to advertise on public pages for one day.
+
+    THE SALT DOES NOT ROTATE AND THE ENTRANCES DO. Rotating the salt would
+    reshape the whole maze every night, which sounds tidier and is worse: a
+    crawler that stored a thousand maze URLs yesterday would find them all
+    generating fresh pages anyway, so nothing is gained, while a page a
+    person has open stops agreeing with the server. Mixing the DATE in here
+    instead rotates what the public pages advertise, daily and with no stored
+    state to rotate, over a maze that stays stable underneath.
+
+    Separate seed space from page_for, so knowing a public page's links tells
+    an adversary nothing about what any maze page links to.
+    """
+    seed = hashlib.blake2b(f"{salt}|entry|{day}".encode(), digest_size=16).digest()
+    rng = random.Random(seed)  # noqa: S311 - not cryptography, just a shape
+    picked = []
+    for _ in range(count):
+        a, b, c = (rng.randrange(AXIS) for _ in range(3))
+        picked.append(f"/{prefix}/{a:02x}/{b:02x}/{c:02x}.html")
+    return picked
+
+
+class Handler(BaseHTTPRequestHandler):
+    """One generated page per request, and a spool line for the caller."""
+
+    protocol_version = "HTTP/1.1"
+    # Set by the server below; declared here so the names are visible.
+    salt = ""
+    prefix = "t"
+    links = 256
+    spool = ""
+    healthz = "/-/healthz"
+
+    def log_message(self, fmt: str, *args: object) -> None:
+        """Say nothing.
+
+        The spool is the record, and the whole point of this machinery is to
+        stop paying for a log line per crawler request. On racknerd the
+        forge's own router log was 531060 entries and 106 MB of message text
+        in a day, 58.4% of a 1 GB journal, which had pushed the journal's
+        reach back to three days.
+        """
+
+    def client_address_real(self) -> str | None:
+        """The caller's address, trusting nginx and nothing else.
+
+        X-Real-IP is accepted ONLY from loopback. Honouring it from anywhere
+        else would let the caller name the address to be blocked, which turns
+        this into a way to have any address on the internet dropped for
+        thirty days.
+        """
+        try:
+            peer = ipaddress.ip_address(self.client_address[0])
+        except (ValueError, IndexError):
+            return None
+        if not peer.is_loopback:
+            return str(peer)
+        claimed = self.headers.get("X-Real-IP", "").strip()
+        try:
+            return str(ipaddress.ip_address(claimed))
+        except ValueError:
+            return None
+
+    def record(self, ip: str, path: str) -> None:
+        """Append one spool line, or carry on without it.
+
+        O_APPEND with a single write is atomic for a line this short, so the
+        privileged drainer can read the file while this writes to it without
+        locking. A failure here must never fail the response: the spool going
+        missing costs a block, and raising costs the service.
+        """
+        line = f"{time.time():.0f}\t{ip}\t{path[:200]}\n".encode()
+        try:
+            fd = os.open(self.spool, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o640)
+        except OSError as exc:
+            print(f"warning: cannot open spool {self.spool}: {exc}", file=sys.stderr)
+            return
+        try:
+            os.write(fd, line)
+        except OSError as exc:
+            print(f"warning: cannot write spool: {exc}", file=sys.stderr)
+        finally:
+            os.close(fd)
+
+    def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler's name
+        """Serve a generated page, and spool the caller unless exempt."""
+        path = self.path.split("?", 1)[0]
+        if path == self.healthz:
+            self.respond(b"ok\n", "text/plain; charset=utf-8")
+            return
+        # THE SELF-LOCKOUT GUARD. nginx sets this from the same credential
+        # map that decides whether a page gets maze links at all, so a
+        # signed-in session is served the page and never spooled. Browser
+        # prefetch, a stale tab and a link somebody pasted into a chat all
+        # land here rather than in the blocklist.
+        exempt = self.headers.get("X-Forgejo-Cred", "0").strip() == "1"
+        ip = self.client_address_real()
+        if ip and not exempt:
+            self.record(ip, path)
+        self.respond(page_for(path, self.salt, self.prefix, self.links), "text/html; charset=utf-8")
+
+    def do_HEAD(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler's name
+        """Answer a HEAD without spooling.
+
+        A HEAD is what a link checker and an unfurling chat client send, and
+        neither is walking the maze. Following a link means fetching it.
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", "0")
+        self.send_header("X-Robots-Tag", "noindex, nofollow")
+        self.end_headers()
+
+    def respond(self, body: bytes, ctype: str) -> None:
+        """Send one response, compressed when the caller will take it."""
+        headers = [("Content-Type", ctype), ("X-Robots-Tag", "noindex, nofollow")]
+        accept = self.headers.get("Accept-Encoding", "")
+        if "gzip" in accept.lower():
+            # 256 near-identical anchors compress by roughly eight to one, so
+            # a day of maze traffic goes out in hundreds of MB rather than a
+            # couple of GB. mtime=0 keeps the bytes identical run to run.
+            body = gzip.compress(body, compresslevel=6, mtime=0)
+            headers.append(("Content-Encoding", "gzip"))
+        self.send_response(200)
+        for key, value in [*headers, ("Content-Length", str(len(body)))]:
+            self.send_header(key, value)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # Routine. The address may have been dropped at the packet level
+            # between the spool line and this write.
+            pass
+
+
+class Server(ThreadingHTTPServer):
+    """Threaded because a request is pure computation and never blocks."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+    address_family = socket.AF_INET
+
+
+def main() -> int:
+    """Run the maze server until something stops it."""
+    ap = argparse.ArgumentParser(description="generated link maze for robot identification")
+    ap.add_argument("--listen", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=3080)
+    ap.add_argument("--prefix", default="t", help="URL path prefix the maze lives under")
+    ap.add_argument("--links", type=int, default=256, help="links per generated page")
+    ap.add_argument("--salt-file", default="/var/lib/forgejo-tarpit/salt")
+    ap.add_argument("--spool", default="/var/lib/forgejo-tarpit/spool")
+    ap.add_argument("--healthz", default="/-/healthz")
+    ap.add_argument(
+        "--print-entry-links",
+        type=int,
+        default=0,
+        metavar="N",
+        help="print N maze entrances for --day and exit, instead of serving",
+    )
+    ap.add_argument(
+        "--day",
+        default="",
+        help="UTC date seeding the entrances, YYYY-MM-DD; empty means today",
+    )
+    args = ap.parse_args()
+
+    # Refuse to run saltless rather than inventing one. A salt this process
+    # made up would differ from the one that wrote nginx's entry links, so
+    # every advertised entrance would still generate a page - the maze would
+    # work - but the two halves would be describing different mazes, and the
+    # first person to debug that would have no way to tell.
+    try:
+        with open(args.salt_file, encoding="utf-8") as fh:
+            salt = fh.read().strip()
+    except OSError as exc:
+        print(f"cannot read salt {args.salt_file}: {exc}", file=sys.stderr)
+        return 3
+    if not salt:
+        print(f"salt file {args.salt_file} is empty - refusing to run", file=sys.stderr)
+        return 3
+
+    if args.print_entry_links:
+        day = args.day or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        for link in entry_links(salt, args.prefix.strip("/"), args.print_entry_links, day):
+            print(link)
+        return 0
+
+    Handler.salt = salt
+    Handler.prefix = args.prefix.strip("/")
+    Handler.links = args.links
+    Handler.spool = args.spool
+    Handler.healthz = args.healthz
+
+    os.makedirs(os.path.dirname(args.spool) or ".", exist_ok=True)
+    srv = Server((args.listen, args.port), Handler)
+    print(
+        f"forgejo-tarpit serving /{Handler.prefix}/ on {args.listen}:{args.port}, "
+        f"{args.links} links a page, spooling to {args.spool}"
+    )
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,726 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Robert August Vincent II.
+# Co-author: Claude Code.
+"""Own the tarpit blocklist: the ledger, the kernel set, and the daily links.
+
+The only process that can block anything. forgejo-tarpit faces the internet
+and holds no privilege; it appends a line per maze hit to a spool and stops
+there. This drains that spool, decides, and keeps an nftables set in step.
+Splitting it this way means a flaw in the HTML generator cannot reach
+CAP_NET_ADMIN, and the thing that can is a oneshot that reads two files.
+
+WHY A KERNEL SET AND NOT A USERSPACE LOOKUP. Measured on racknerd
+2026-12-04: 1.2M addresses in an nftables ipv4_addr set with per-element
+timeouts cost ~76 MB of kernel slab, about 65 bytes an element, and 1M of
+them load in 4.22s. Lookup is a hash, so it does not care how large the set
+is. A constant database in userspace - which is how this was solved once -
+would now add a round trip per packet to beat a table the kernel already
+has.
+
+WHY SQLITE AND NOT JSON. forgejo-robot-watch keeps a few thousand addresses
+in a JSON file it rewrites whole. The pool here is larger by two and a half
+orders of magnitude: three mark-recapture estimates off Dec 2-4 agree within
+3.8% on 1.19-1.24M addresses, and at 18.8% resampled a day a 30-day table
+reaches 94.6% of the pool in a fortnight and plateaus near 1.22M. Rewriting
+a 200 MB document every minute to add four hundred rows is not a thing to
+build, so the ledger is a database and the writes are incremental.
+
+THE LEDGER IS AUTHORITATIVE, THE SET IS A CACHE. nftables holds no state
+across a reboot, so "reload-set" rebuilds it from the ledger at boot. That
+also makes "persist 30 days unless manually cleared" mean one thing in one
+place, and makes clearing an address a command rather than an archaeology
+expedition.
+
+NOTHING BLOCKS WITHOUT --apply. The default is a dry run that says what it
+would have done, because the first question this has to answer is whether
+the maze catches a crawler BEFORE it costs a page render - and that question
+is answered by watching, not by blocking.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import ipaddress
+import os
+import re
+import socket
+import sqlite3
+import subprocess
+import sys
+import time
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS blocked (
+    ip          TEXT PRIMARY KEY,
+    first_seen  REAL NOT NULL,
+    last_seen   REAL NOT NULL,
+    hits        INTEGER NOT NULL DEFAULT 1,
+    source      TEXT NOT NULL,
+    path        TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS blocked_last_seen ON blocked (last_seen);
+CREATE INDEX IF NOT EXISTS blocked_first_seen ON blocked (first_seen);
+"""
+
+# nginx "combined", with trailing fields beyond the user-agent ignored so a
+# log_format carrying extras still parses. Same shape forgejo-robot-watch
+# uses, deliberately: two readers of one file should not disagree about it.
+LOG_RE = re.compile(
+    r'^(?P<ip>\S+) \S+ \S+ \[(?P<ts>[^\]]+)\] '
+    r'"(?P<method>\S+) (?P<path>\S*) [^"]*" '
+    r'(?P<status>\d{3})'
+)
+TS_FMT = "%d/%b/%Y:%H:%M:%S %z"
+
+# nginx's configuration buffer. A quoted parameter of 4090 bytes loads and
+# 4096 does not, measured on racknerd 2026-12-04 with nginx 1.30.4.
+NGINX_TOKEN_LIMIT = 4095
+
+# Elements per "add element" statement. 10k keeps each statement well inside
+# nft's parser limits and still loads 1M in a handful of seconds.
+BATCH = 10000
+
+
+def db_open(path: str) -> sqlite3.Connection:
+    """Open the ledger, creating it if this is the first run."""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path, timeout=30)
+    # WAL so a long "report" scan cannot block the minute-by-minute drain.
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA synchronous=NORMAL")
+    con.executescript(SCHEMA)
+    return con
+
+
+def build_allowlist(cidrs: list[str], hosts: list[str]) -> list[ipaddress._BaseNetwork]:
+    """Every network that must never be blocked, resolving names now.
+
+    FAILS CLOSED ON THE EXEMPTION, NOT ON THE BLOCKING. An unresolvable name
+    aborts the run rather than quietly becoming a blockable address: the
+    previous set stays in force and nothing new is added, which is the safe
+    direction. router.bobbalisa.org is the case this exists for - every host
+    on the estate reaches the forge as that one address, so a single element
+    there takes out the whole site and not one crawler.
+    """
+    nets: list[ipaddress._BaseNetwork] = []
+    for cidr in cidrs:
+        try:
+            nets.append(ipaddress.ip_network(cidr, strict=False))
+        except ValueError:
+            print(f"warning: ignoring bad --allow {cidr!r}", file=sys.stderr)
+    for name in hosts:
+        try:
+            infos = socket.getaddrinfo(name, None)
+        except OSError as exc:
+            msg = f"cannot resolve --allow-host {name!r}: {exc}"
+            raise SystemExit(msg) from exc
+        # Deduplicated: getaddrinfo returns one entry per socket type, so a
+        # name with one address comes back three or four times over.
+        for addr in sorted({info[4][0] for info in infos}):
+            nets.append(ipaddress.ip_network(ipaddress.ip_address(addr)))
+            print(f"exempt: {name} -> {addr}")
+    return nets
+
+
+def allowlisted(ip: str, nets: list[ipaddress._BaseNetwork]) -> bool:
+    """True when this address must not be blocked.
+
+    An address that will not parse counts as allowlisted. A value this code
+    cannot understand is not something to act on.
+    """
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return True
+    # is_private is WIDER than "the LAN" and that is wanted: Python reports
+    # True for every IANA special-purpose range, so the documentation blocks
+    # (203.0.113.0/24, 198.51.100.0/24, 2001:db8::/32) and the carrier-grade
+    # NAT space are exempt along with 10/8 and 192.168/16. None of them is a
+    # host that can be crawling this site, and all of them are addresses a
+    # test or a misconfigured proxy might present.
+    if addr.is_private or addr.is_loopback or addr.is_link_local:
+        return True
+    return any(addr in net for net in nets)
+
+
+def nft_apply(statements: list[str], *, apply: bool) -> bool:
+    """Feed nft a batch on stdin, or describe it and change nothing."""
+    if not statements:
+        return True
+    if not apply:
+        print(f"(dry run: would send {len(statements)} statements to nft)")
+        return True
+    proc = subprocess.run(
+        ["nft", "-f", "-"],
+        input="\n".join(statements) + "\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        print(f"nft rejected the batch: {proc.stderr.strip()}", file=sys.stderr)
+        return False
+    return True
+
+
+def set_elements(table: str, setname: str, ips: list[str], retention_days: float) -> list[str]:
+    """Batched "add element" statements for these addresses.
+
+    An explicit per-element timeout, rather than leaning on the set default,
+    so a re-sighting refreshes the full retention from NOW. The kernel then
+    expires elements by itself, which means a drain that never runs again
+    still lets the table drain away rather than blocking for ever.
+    """
+    out = []
+    timeout = f"{int(retention_days * 86400)}s"
+    for i in range(0, len(ips), BATCH):
+        chunk = ", ".join(f"{ip} timeout {timeout}" for ip in ips[i : i + BATCH])
+        out.append(f"add element inet {table} {setname} {{ {chunk} }}")
+    return out
+
+
+def split_family(ips: list[str]) -> tuple[list[str], list[str]]:
+    """Separate v4 from v6: nftables keeps a set per address family."""
+    v4, v6 = [], []
+    for ip in ips:
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        (v4 if addr.version == 4 else v6).append(ip)
+    return v4, v6
+
+
+def push(args: argparse.Namespace, ips: list[str]) -> bool:
+    """Put these addresses into the kernel set, v4 and v6 separately."""
+    v4, v6 = split_family(ips)
+    statements = set_elements(args.table, args.set4, v4, args.retention_days)
+    statements += set_elements(args.table, args.set6, v6, args.retention_days)
+    return nft_apply(statements, apply=args.apply)
+
+
+def record(
+    con: sqlite3.Connection,
+    seen: Counter,
+    paths: dict[str, str],
+    source: str,
+    nets: list[ipaddress._BaseNetwork],
+) -> list[str]:
+    """Upsert these sightings into the ledger; return the addresses to add.
+
+    "New" means new to the kernel set, which is not the same as new to the
+    ledger: an address whose row exists still has to be re-added, because its
+    element may have timed out while the row lived on.
+    """
+    now = time.time()
+    fresh = []
+    rows = []
+    for ip, hits in seen.items():
+        if allowlisted(ip, nets):
+            continue
+        rows.append((ip, now, now, hits, source, paths.get(ip, "")[:200]))
+        fresh.append(ip)
+    con.executemany(
+        """
+        INSERT INTO blocked (ip, first_seen, last_seen, hits, source, path)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(ip) DO UPDATE SET
+            last_seen = excluded.last_seen,
+            hits      = blocked.hits + excluded.hits
+        """,
+        rows,
+    )
+    con.commit()
+    return fresh
+
+
+def cmd_drain(con: sqlite3.Connection, args: argparse.Namespace) -> int:
+    """Move the spool into the ledger and the kernel set.
+
+    THE SPOOL IS RENAMED BEFORE IT IS READ, and the allowlist is built before
+    anything is renamed. forgejo-tarpit opens the spool with O_APPEND|O_CREAT
+    for each line and closes it again, holding no descriptor between writes,
+    so a rename here loses nothing: lines already written travel with the
+    renamed file and the next line recreates the original. Reading in place
+    and truncating afterwards would silently drop whatever arrived in
+    between, and renaming before the allowlist could resolve would strand a
+    file that the next run then renamed over.
+
+    The rename target carries a timestamp and every one of them is picked up,
+    so a run that died mid-flight leaves work for its successor rather than
+    a file nobody reads again.
+    """
+    # First, because it can exit: an unresolvable --allow-host must leave the
+    # spool exactly where it was.
+    nets = build_allowlist(args.allow, args.allow_host)
+
+    spool = Path(args.spool)
+    if spool.exists():
+        try:
+            spool.rename(spool.with_suffix(f".draining.{time.time():.0f}"))
+        except OSError as exc:
+            print(f"cannot rename spool: {exc}", file=sys.stderr)
+            return 3
+    pending = sorted(spool.parent.glob(f"{spool.name}.draining.*"))
+    if not pending:
+        print("change: none (no spool)")
+        return 0
+
+    seen: Counter = Counter()
+    paths: dict[str, str] = {}
+    lines = 0
+    for taken in pending:
+        with taken.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) < 3:
+                    continue
+                lines += 1
+                seen[parts[1]] += 1
+                paths.setdefault(parts[1], parts[2])
+
+    before = con.execute("SELECT count(*) FROM blocked").fetchone()[0]
+    fresh = record(con, seen, paths, "maze", nets)
+    if not push(args, fresh):
+        # Leave the files in place so the next run retries rather than
+        # losing the hits.
+        return 4
+    for taken in pending:
+        taken.unlink(missing_ok=True)
+
+    after = con.execute("SELECT count(*) FROM blocked").fetchone()[0]
+    brand_new = after - before
+    print(
+        f"change: {brand_new} new, {len(fresh) - brand_new} refreshed, "
+        f"{len(seen) - len(fresh)} exempt, from {lines} maze hits; ledger now {after}"
+    )
+    if not args.apply:
+        print("(report only - pass --apply to block)")
+    return 0
+
+
+def public_matchers(patterns: list[str]) -> list[re.Pattern]:
+    """Compile the path spaces that do NOT imply a credential."""
+    return [re.compile(p) for p in patterns]
+
+
+def cmd_seed(con: sqlite3.Connection, args: argparse.Namespace) -> int:
+    """Pre-seed from nginx logs: every address that asked for a private path.
+
+    RUN THIS ONLY WHILE THE REPOSITORIES ARE PRIVATE, and once. The test it
+    applies - "asked for something a credential-free client could not have
+    been shown" - is exactly the test that stops being true the moment a
+    repository goes public, at which point the same scan would seed the
+    addresses of everybody legitimately reading the site. It is an operator
+    command and deliberately not on a timer.
+
+    It is worth running. The union of the three access logs on racknerd on
+    2026-12-04 held 675237 distinct addresses on repository paths, around 55%
+    of the estimated pool, so seeding starts the table most of the way up its
+    curve instead of climbing it over a fortnight.
+    """
+    public = public_matchers(args.public_path)
+    seen: Counter = Counter()
+    paths: dict[str, str] = {}
+    scanned = 0
+    for name in args.log:
+        p = Path(name)
+        if not p.exists():
+            print(f"warning: {p}: missing", file=sys.stderr)
+            continue
+        opener = gzip.open if p.suffix == ".gz" else open
+        with opener(p, "rt", errors="replace") as fh:  # type: ignore[operator]
+            for line in fh:
+                m = LOG_RE.match(line)
+                if not m:
+                    continue
+                scanned += 1
+                path = m["path"].split("?", 1)[0]
+                if any(rx.match(path) for rx in public):
+                    continue
+                seen[m["ip"]] += 1
+                paths.setdefault(m["ip"], path)
+    nets = build_allowlist(args.allow, args.allow_host)
+    fresh = record(con, seen, paths, "seed", nets)
+    if not push(args, fresh):
+        return 4
+    active = con.execute("SELECT count(*) FROM blocked").fetchone()[0]
+    print(
+        f"change: seeded {len(fresh)} addresses ({len(seen) - len(fresh)} exempt) "
+        f"from {scanned} log lines; ledger now {active}"
+    )
+    if not args.apply:
+        print("(report only - pass --apply to block)")
+    return 0
+
+
+def cmd_reload_set(con: sqlite3.Connection, args: argparse.Namespace) -> int:
+    """Rebuild the kernel set from the ledger, for a boot or after a flush."""
+    cutoff = time.time() - args.retention_days * 86400
+    ips = [r[0] for r in con.execute("SELECT ip FROM blocked WHERE last_seen >= ?", (cutoff,))]
+    nets = build_allowlist(args.allow, args.allow_host)
+    ips = [ip for ip in ips if not allowlisted(ip, nets)]
+    started = time.time()
+    if not push(args, ips):
+        return 4
+    print(f"change: loaded {len(ips)} addresses into the set in {time.time() - started:.1f}s")
+    return 0
+
+
+def cmd_expire(con: sqlite3.Connection, args: argparse.Namespace) -> int:
+    """Drop ledger rows past retention. The kernel expires its own elements."""
+    cutoff = time.time() - args.retention_days * 86400
+    cur = con.execute("DELETE FROM blocked WHERE last_seen < ?", (cutoff,))
+    con.commit()
+    print(f"change: expired {cur.rowcount} rows older than {args.retention_days:g} days")
+    return 0
+
+
+def cmd_clear(con: sqlite3.Connection, args: argparse.Namespace) -> int:
+    """Clear addresses by hand - the documented escape hatch.
+
+    Removes the ledger row AND the kernel element, in that order, so a drain
+    racing this cannot re-add from a row that is still there.
+    """
+    statements = []
+    for ip in args.ip:
+        con.execute("DELETE FROM blocked WHERE ip = ?", (ip,))
+        try:
+            setname = args.set4 if ipaddress.ip_address(ip).version == 4 else args.set6
+        except ValueError:
+            print(f"warning: {ip!r} is not an address", file=sys.stderr)
+            continue
+        statements.append(f"destroy element inet {args.table} {setname} {{ {ip} }}")
+    con.commit()
+    # "destroy", not "delete". Measured on racknerd 2026-12-04 with nft
+    # 1.1.6: deleting an element that is not in the set fails the whole batch
+    # with "Could not process rule: No such file or directory", and an
+    # address whose element has already timed out while its ledger row lived
+    # on is the ordinary case here, not an edge one. "destroy" is the
+    # idempotent form and exits 0 whether the element was there or not.
+    nft_apply(statements, apply=args.apply)
+    print(f"change: cleared {len(args.ip)} addresses")
+    return 0
+
+
+def nft_counter(table: str, chain: str) -> str:
+    """What the drop rule has actually dropped, without any logging."""
+    proc = subprocess.run(
+        ["nft", "list", "chain", "inet", table, chain],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return "(chain not present)"
+    hits = re.findall(r"counter packets (\d+) bytes (\d+)", proc.stdout)
+    if not hits:
+        return "(no counter)"
+    return "; ".join(f"{int(p):,} packets / {int(b):,} bytes" for p, b in hits)
+
+
+def cmd_report(con: sqlite3.Connection, args: argparse.Namespace) -> int:
+    """Answer the two questions this experiment was set up to answer."""
+    total = con.execute("SELECT count(*) FROM blocked").fetchone()[0]
+    print(f"ledger: {total:,} addresses")
+    print(f"kernel: {nft_counter(args.table, args.chain)}")
+    print(f"memory: ~{total * 65 / 1024 / 1024:.0f} MB of slab at 65 bytes an element")
+
+    print("\n=== question 1: has the rate of additions slowed? ===")
+    rows = con.execute(
+        """
+        SELECT date(first_seen, 'unixepoch') AS day, count(*)
+        FROM blocked GROUP BY day ORDER BY day DESC LIMIT 21
+        """
+    ).fetchall()
+    if not rows:
+        print("  no additions yet")
+    for day, n in rows:
+        bar = "#" * min(60, max(1, n // 2500))
+        print(f"  {day}  {n:>8,}  {bar}")
+    if len(rows) >= 4:
+        recent = sum(n for _, n in rows[:3]) / 3
+        older = sum(n for _, n in rows[-3:]) / 3
+        if older:
+            print(f"  last 3 days average {recent:,.0f}/day against {older:,.0f}/day earliest")
+            print(f"  => {100 * (1 - recent / older):+.1f}% change in the addition rate")
+
+    print("\n=== question 2: is the maze catching them early enough to go public? ===")
+    if not args.access_log:
+        print("  pass --access-log to measure this")
+        return 0
+    # THE NUMBER THAT DECIDES THE FLIP. Not "does the maze catch crawlers" -
+    # it does, that is what the ledger counts - but whether it catches one
+    # before it has had whatever a public repository would have cost. So:
+    # for each address the maze caught, how many OTHER requests did it make,
+    # and how many of those came first.
+    caught = {r[0]: r[1] for r in con.execute("SELECT ip, first_seen FROM blocked WHERE source='maze'")}
+    if not caught:
+        print("  no maze-sourced entries yet")
+        return 0
+    before: Counter = Counter()
+    after: Counter = Counter()
+    for name in args.access_log:
+        p = Path(name)
+        if not p.exists():
+            continue
+        opener = gzip.open if p.suffix == ".gz" else open
+        with opener(p, "rt", errors="replace") as fh:  # type: ignore[operator]
+            for line in fh:
+                m = LOG_RE.match(line)
+                if not m or m["ip"] not in caught:
+                    continue
+                path = m["path"].split("?", 1)[0]
+                if path.startswith(f"/{args.prefix}/"):
+                    continue
+                try:
+                    when = datetime.strptime(m["ts"], TS_FMT).timestamp()
+                except ValueError:
+                    continue
+                (before if when < caught[m["ip"]] else after)[m["ip"]] += 1
+    n = len(caught)
+    lead = sum(before.values())
+    print(f"  maze-caught addresses:            {n:,}")
+    print(f"  non-maze requests BEFORE capture: {lead:,} ({lead / n:.2f} per address)")
+    print(f"  non-maze requests AFTER capture:  {sum(after.values()):,}")
+    clean = n - len(before)
+    print(f"  caught before any other request:  {clean:,} ({100 * clean / n:.1f}%)")
+    print(
+        "\n  Read it this way: the first figure is what a public repository would\n"
+        "  have cost per crawler before the maze shut it out. The last is the\n"
+        "  share that cost nothing at all."
+    )
+    return 0
+
+
+def cmd_rotate(con: sqlite3.Connection, args: argparse.Namespace) -> int:
+    """Write today's maze entrances for nginx, and refresh robots.txt.
+
+    Both outputs are generated rather than templated because both depend on
+    something Ansible does not know at deploy time: the day, and whatever
+    Disallow lines the forge's own robots.txt currently carries.
+    """
+    del con
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    proc = subprocess.run(
+        [
+            args.tarpit_binary,
+            "--salt-file",
+            args.salt_file,
+            "--prefix",
+            args.prefix,
+            "--print-entry-links",
+            str(args.entry_links),
+            "--day",
+            day,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        print(f"cannot generate entry links: {proc.stderr.strip()}", file=sys.stderr)
+        return 3
+    links = [ln for ln in proc.stdout.splitlines() if ln.startswith("/")]
+    if len(links) != args.entry_links:
+        print(f"expected {args.entry_links} links, got {len(links)}", file=sys.stderr)
+        return 3
+
+    # display:none with aria-hidden, NOT white-on-white. A crawler never
+    # evaluates CSS so it follows either, and a screen reader respects the
+    # first and reads the second out loud. tabindex=-1 keeps them off the
+    # keyboard path too. rel=nofollow is there so a compliant crawler that
+    # somehow reaches this has been told twice.
+    #
+    # SPLIT ACROSS SEVERAL MAPS, because nginx cannot parse one long value.
+    # Measured on racknerd 2026-12-04: a quoted parameter of 4090 bytes is
+    # accepted and 4096 is not - the configuration buffer is 4096 and the
+    # token has to fit inside it - so 256 anchors at ~68 bytes, which is
+    # 17541 bytes in one string, fails with "too long parameter, probably
+    # missing terminating \" character" and takes the whole vhost down.
+    #
+    # Each chunk is a complete hidden div rather than a fragment of one, so
+    # the page stays valid however many chunks there are and a missing
+    # variable cannot leave an unclosed tag. The count is FIXED by
+    # --link-chunks rather than derived from the length, because the vhost
+    # has to name these variables at template time and cannot know what the
+    # rotation will produce.
+    chunks: list[str] = []
+    per = -(-len(links) // args.link_chunks)  # ceiling, so nothing is dropped
+    for i in range(args.link_chunks):
+        part = links[i * per : (i + 1) * per]
+        if not part:
+            chunks.append("")
+            continue
+        anchors = "".join(
+            f'<a href=\\"{ln}\\" rel=\\"nofollow\\" tabindex=\\"-1\\">.</a>' for ln in part
+        )
+        chunks.append(
+            f'<div style=\\"display:none\\" aria-hidden=\\"true\\" '
+            f'data-generated=\\"{day}\\">{anchors}</div>'
+        )
+    # Refuse rather than write a file nginx will reject. The operator's fix is
+    # to raise --link-chunks or lower --entry-links, and saying so here is
+    # cheaper than finding it in a failed reload.
+    for i, chunk in enumerate(chunks, 1):
+        if len(chunk) >= NGINX_TOKEN_LIMIT:
+            print(
+                f"chunk {i} is {len(chunk)} bytes, at or over nginx's "
+                f"{NGINX_TOKEN_LIMIT}-byte parameter limit: raise --link-chunks "
+                f"above {args.link_chunks} or lower --entry-links below "
+                f"{args.entry_links}",
+                file=sys.stderr,
+            )
+            return 3
+
+    conf = Path(args.links_conf)
+    previous = conf.read_text(encoding="utf-8") if conf.exists() else ""
+    body = [
+        "# Generated by forgejo-tarpit-blocklist rotate. Do not edit by hand.",
+        f"# {len(links)} maze entrances for {day}, in {args.link_chunks} maps.",
+        "#",
+        "# Several maps and not one, because nginx's configuration buffer caps a",
+        "# single quoted parameter at 4095 bytes. Each is empty for any request",
+        "# that carries a credential, so a signed-in browser is never shown a",
+        "# link its prefetcher could walk into.",
+        "",
+    ]
+    for i, chunk in enumerate(chunks, 1):
+        body += [
+            f"map $forgejo_has_cred $forgejo_trap_links_{i} {{",
+            '    1 "";',
+            f'    0 "{chunk}";',
+            "}",
+            "",
+        ]
+    conf.write_text("\n".join(body), encoding="utf-8")
+
+    if args.robots_out:
+        rc = refresh_robots(args)
+        if rc:
+            conf.write_text(previous, encoding="utf-8")
+            return rc
+
+    test = subprocess.run(["nginx", "-t"], capture_output=True, text=True, check=False)
+    if test.returncode != 0:
+        conf.write_text(previous or "", encoding="utf-8")
+        print(f"nginx -t rejected the links, reverted: {test.stderr.strip()}", file=sys.stderr)
+        return 4
+    if args.apply:
+        subprocess.run(["systemctl", "reload", "nginx"], check=False)
+        print(f"change: rotated to {len(links)} entrances for {day} and reloaded nginx")
+    else:
+        print(f"change: would rotate to {len(links)} entrances for {day} (no --apply)")
+    return 0
+
+
+def refresh_robots(args: argparse.Namespace) -> int:
+    """Serve the forge's own robots.txt with the maze added to it.
+
+    The forge's file carries 56 Disallow lines and gains more across
+    upgrades, so this reads the live one and appends rather than shipping a
+    replacement that would silently fall behind. On a failure it leaves
+    whatever is already there: a robots.txt that has lost the forge's rules
+    is worse than one that is a day stale.
+    """
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(args.robots_url, timeout=20) as fh:  # noqa: S310
+            upstream = fh.read().decode("utf-8", "replace")
+    except Exception as exc:  # noqa: BLE001 - any failure means "keep what we have"
+        print(f"warning: cannot read {args.robots_url}: {exc}", file=sys.stderr)
+        return 0
+    if "Disallow:" not in upstream:
+        print(f"warning: {args.robots_url} carried no Disallow lines, keeping the old file")
+        return 0
+    rule = f"Disallow: /{args.prefix}/"
+    if rule in upstream:
+        out = upstream
+    else:
+        # Inserted immediately after the wildcard agent line, so it lands
+        # inside the block that applies to everything.
+        out = re.sub(
+            r"(?im)^(User-agent:\s*\*\s*)$",
+            r"\1\n" + rule,
+            upstream,
+            count=1,
+        )
+        if rule not in out:
+            out = f"User-agent: *\n{rule}\n\n{upstream}"
+    Path(args.robots_out).write_text(out, encoding="utf-8")
+    print(f"change: robots.txt refreshed, {out.count('Disallow:')} Disallow lines")
+    return 0
+
+
+def main() -> int:
+    """Dispatch one subcommand."""
+    ap = argparse.ArgumentParser(description="tarpit ledger, kernel set and daily links")
+    ap.add_argument("--db", default="/var/lib/forgejo-tarpit/ledger.sqlite3")
+    ap.add_argument("--spool", default="/var/lib/forgejo-tarpit/spool")
+    ap.add_argument("--salt-file", default="/var/lib/forgejo-tarpit/salt")
+    ap.add_argument("--tarpit-binary", default="/usr/local/sbin/forgejo-tarpit")
+    ap.add_argument("--prefix", default="t")
+    ap.add_argument("--table", default="forgejo_tarpit")
+    ap.add_argument("--set4", default="blocked4")
+    ap.add_argument("--set6", default="blocked6")
+    ap.add_argument("--chain", default="prerouting")
+    ap.add_argument("--retention-days", type=float, default=30)
+    ap.add_argument("--entry-links", type=int, default=256)
+    ap.add_argument(
+        "--link-chunks",
+        type=int,
+        default=8,
+        help="nginx maps to spread the entrances over; see NGINX_TOKEN_LIMIT",
+    )
+    ap.add_argument("--links-conf", default="/etc/nginx/forgejo-trap-links.conf")
+    ap.add_argument("--robots-out", default="")
+    ap.add_argument("--robots-url", default="http://127.0.0.1:3000/robots.txt")
+    ap.add_argument("--allow", action="append", default=[], help="CIDR never blocked")
+    ap.add_argument("--allow-host", action="append", default=[], help="name resolved every run")
+    ap.add_argument("--log", action="append", default=[], help="nginx log for seed")
+    ap.add_argument("--access-log", action="append", default=[], help="nginx log for report")
+    ap.add_argument(
+        "--public-path",
+        action="append",
+        default=[],
+        help="regex for a path that implies no credential (repeatable, for seed)",
+    )
+    ap.add_argument("--apply", action="store_true", help="actually block; default is a dry run")
+    ap.add_argument(
+        "command",
+        choices=["drain", "seed", "reload-set", "expire", "clear", "report", "rotate"],
+    )
+    ap.add_argument("ip", nargs="*", help="addresses, for clear")
+    args = ap.parse_args()
+
+    if args.command == "seed" and not args.public_path:
+        print(
+            "seed needs at least one --public-path, or it would treat the home\n"
+            "page and the login form as private and seed every visitor.",
+            file=sys.stderr,
+        )
+        return 2
+
+    con = db_open(args.db)
+    handlers = {
+        "drain": cmd_drain,
+        "seed": cmd_seed,
+        "reload-set": cmd_reload_set,
+        "expire": cmd_expire,
+        "clear": cmd_clear,
+        "report": cmd_report,
+        "rotate": cmd_rotate,
+    }
+    try:
+        return handlers[args.command](con, args)
+    finally:
+        con.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

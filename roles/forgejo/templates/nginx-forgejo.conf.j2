@@ -55,14 +55,83 @@ server {
         return 403;
     }
 
+{% endif %}
 {% if forgejo_robot_watch_enabled %}
     # Addresses blocked by forgejo-robot-watch: each behaved like a loop AND
     # fetched a path robots.txt forbids. Generated hourly; the file always
     # exists, because an nginx include of a missing file is a hard config
     # error and would take the vhost down the first time the timer had not
     # yet run.
+    #
+    # Gated on its own variable now rather than nesting inside the
+    # user-agent block above, which used to mean emptying
+    # forgejo_nginx_blocked_agents silently turned the blocklist off too.
     include /etc/nginx/forgejo-robot-blocklist.conf;
 {% endif %}
+{% if forgejo_nginx_require_cred %}
+
+    # REFUSE A CREDENTIAL-FREE REQUEST FOR A REPOSITORY PAGE HERE, rather
+    # than proxying it to the forge to be told the same thing. Correct only
+    # while every repository is private, which is why it has its own
+    # variable and defaults off - see forgejo_nginx_require_cred.
+    #
+    # Measured on racknerd 2026-12-04: the forge was spending 22.6% of one
+    # core and 531060 journal entries a day answering these, and nginx
+    # answers them for about 2% with no journal at all. Replayed against
+    # fifteen hours of real traffic it covered 219203 of 221698 requests
+    # with one false positive, since a private repository can only ever 404
+    # for a client that cannot authenticate.
+    if ($forgejo_refuse) {
+        return 403;
+    }
+
+    # The refusals go to their own file so they stop burying the real
+    # traffic: the main log was running at 114 MB a day, most of it these.
+    # gzip because the lines are near-identical and compress about fifteen
+    # to one; buffered so this is not a write syscall per refusal.
+    access_log {{ forgejo_nginx_access_log }} combined if=$forgejo_logged;
+    access_log {{ forgejo_nginx_refused_log }} combined buffer=64k flush=10s gzip=1 if=$forgejo_refuse;
+{% endif %}
+{% if forgejo_tarpit_enabled %}
+{% if forgejo_tarpit_manage_robots %}
+    # THE FORGE'S OWN robots.txt WITH THE MAZE ADDED TO IT, refreshed daily
+    # by forgejo-tarpit-blocklist rotate rather than templated here: the
+    # forge ships 56 Disallow lines and gains more across upgrades, so a
+    # replacement would silently fall behind.
+    #
+    # This is what makes the maze fair. A crawler that honours robots.txt
+    # never reaches a maze page, so following a hidden link into a
+    # disallowed path is a choice the client made - the same standard
+    # forgejo-robot-watch already applies.
+    location = /robots.txt {
+        alias {{ forgejo_tarpit_robots_out }};
+        access_log off;
+    }
+
+{% endif %}
+    # THE MAZE. Every page under here is generated from a hash of its own
+    # path, so the space is unbounded and stores nothing: the 256x256x256
+    # tree this replaces would have wanted 16.8M inodes against the 8355840
+    # this filesystem has, and 256 GB against 70 GB free.
+    #
+    # access_log off, because this is the one path where a log line per
+    # request is guaranteed waste - everything that arrives here has already
+    # identified itself, and the ledger is the record. Turning it on is how
+    # to debug the maze, not how to run it.
+    location /{{ forgejo_tarpit_prefix }}/ {
+        access_log off;
+        proxy_pass http://{{ forgejo_tarpit_listen }}:{{ forgejo_tarpit_port }};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        # THE SELF-LOCKOUT GUARD. The maze serves the page either way and
+        # records the caller only when this is 0, so a signed-in browser
+        # that speculatively prefetches a hidden link is never added to the
+        # blocklist. Without it, the people most likely to be caught are the
+        # ones with accounts.
+        proxy_set_header X-Forgejo-Cred $forgejo_has_cred;
+        proxy_read_timeout 30s;
+    }
 
 {% endif %}
     location / {
@@ -92,5 +161,26 @@ server {
         proxy_read_timeout 600s;
         proxy_send_timeout 600s;
         proxy_request_buffering off;
+{% if forgejo_tarpit_enabled %}
+
+        # ADVERTISE THE MAZE TO CREDENTIAL-FREE CLIENTS ONLY. The map in
+        # conf.d/forgejo-trap-links.conf yields the empty string for any
+        # request carrying a cookie or an Authorization header, so a
+        # signed-in session is never shown a link its prefetcher could walk
+        # into. The links are display:none with aria-hidden, not
+        # white-on-white: a crawler never evaluates CSS so it follows
+        # either, and a screen reader respects the first and reads the
+        # second out loud.
+        #
+        # Accept-Encoding is emptied for the same requests and no others,
+        # because sub_filter cannot match a compressed body. nginx
+        # re-compresses on the way out, so only the loopback hop is plain.
+        proxy_set_header Accept-Encoding $forgejo_accept_encoding;
+        # No sub_filter_types: nginx's default is text/html already, and
+        # naming it again earns a "duplicate MIME type" warning on every
+        # reload. sub_filter_once because each page carries one </body>.
+        sub_filter_once on;
+        sub_filter "{{ forgejo_tarpit_inject_before }}" "{% for n in range(1, forgejo_tarpit_link_chunks | int + 1) %}$forgejo_trap_links_{{ n }}{% endfor %}{{ forgejo_tarpit_inject_before }}";
+{% endif %}
     }
 }

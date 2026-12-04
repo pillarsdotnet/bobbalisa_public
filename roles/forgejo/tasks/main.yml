@@ -365,9 +365,49 @@
       when: "forgejo_archive_fs_enabled | bool"
       ansible.builtin.import_tasks: "archive-fs.yml"
 
+    # BEFORE the nginx tasks, because the vhost they deploy references
+    # $forgejo_trap_links, and nginx refuses a configuration that uses an
+    # undefined variable. This installs the conf.d map that defines it.
+    - name: "Set up the robot tarpit"
+      when: "forgejo_tarpit_enabled | bool"
+      ansible.builtin.import_tasks: "tarpit.yml"
+
     - name: "Serve Forgejo through nginx"
       when: "forgejo_nginx_enabled | bool"
       ansible.builtin.import_tasks: "nginx.yml"
+
+    # AFTER them, because rotating writes an nginx map, tests the
+    # configuration and reloads the service - none of which can happen
+    # before nginx is installed and the vhost is in place. Without this the
+    # public pages would advertise nothing until 04:17, and robots.txt would
+    # still be the placeholder rather than the forge's own list.
+    - name: "Advertise the maze and report on it"
+      when:
+        - "forgejo_tarpit_enabled | bool"
+        - "forgejo_nginx_enabled | bool"
+      block:
+        - name: "Rotate the maze entrances once, now"
+          ansible.builtin.systemd_service:
+            name: "forgejo-tarpit-rotate.service"
+            state: "started"
+          changed_when: true
+
+        - name: "Report what the tarpit is doing"
+          ansible.builtin.command:
+            argv:
+              - "{{ forgejo_tarpit_blocklist_binary }}"
+              - "--db"
+              - "{{ forgejo_tarpit_state_dir }}/ledger.sqlite3"
+              - "--table"
+              - "{{ forgejo_tarpit_nft_table }}"
+              - "report"
+          changed_when: false
+          failed_when: false
+          register: "forgejo_tarpit_report"
+
+        - name: "Show it"
+          ansible.builtin.debug:
+            msg: "{{ forgejo_tarpit_report.stdout_lines }}"
 
 # Outside the block above on purpose: a host may run a runner against a forge
 # that lives somewhere else, so this is gated on its own variable rather than

@@ -1,0 +1,14 @@
+# Managed by ansible (roles/forgejo). Do not edit by hand.
+[Unit]
+Description=Daily rotation of the Forgejo tarpit entrances
+
+[Timer]
+# Daily, offset off midnight so it does not land with logrotate or the
+# forge's own cron. Persistent so a host that was down overnight rotates on
+# the next boot rather than advertising yesterday's entrances all day.
+OnCalendar={{ forgejo_tarpit_rotate_schedule }}
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target

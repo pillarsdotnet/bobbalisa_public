@@ -7,14 +7,23 @@
 
 # Before the vhost, which references the variable this defines: nginx fails
 # to load a configuration using an undefined variable, so the order matters.
-- name: "Deploy the blocked user-agent map"
+# This file carries far more than the user-agent map now: the credential
+# test, the repository-page test and the compression switch all live here,
+# and the vhost and conf.d/forgejo-trap-links.conf both reference them. So it
+# is deployed whenever ANY of the three features needs it, not only when
+# there is a user-agent to block - an empty agent list simply renders a map
+# with nothing but its default.
+- name: "Deploy the blocked user-agent map and the credential tests"
   ansible.builtin.template:
     dest: "/etc/nginx/conf.d/forgejo-blocked-agents.conf"
     group: "root"
     mode: "u=rw,g=r,o=r"
     owner: "root"
     src: "nginx-blocked-agents.conf.j2"
-  when: "forgejo_nginx_blocked_agents | length > 0"
+  when: >-
+    forgejo_nginx_blocked_agents | length > 0
+    or forgejo_tarpit_enabled | bool
+    or forgejo_nginx_require_cred | bool
   notify: "Reload nginx"
 
 - name: "Make sure the robot blocklist exists before the vhost includes it"

@@ -1,0 +1,64 @@
+# Managed by ansible (roles/forgejo). Do not edit by hand.
+[Unit]
+Description=Forgejo tarpit: serve a generated link maze to robots
+Documentation=file:///usr/local/sbin/forgejo-tarpit
+After=network.target
+
+[Service]
+# THE ONLY INTERNET-FACING PIECE, AND IT HOLDS NO PRIVILEGE. It appends a
+# line to a spool; forgejo-tarpit-blocklist decides what that means. So the
+# hardening below is not decoration - this process parses untrusted paths and
+# must not be able to reach anything if it is wrong about one.
+#
+# A FIXED SYSTEM USER, NOT DynamicUser. The salt is written by Ansible and
+# read by this service, and a dynamic uid cannot be granted access to a file
+# that already exists with an owner: systemd chowns a StateDirectory when it
+# creates it and not afterwards, so the first converge after a restart would
+# leave the salt unreadable and the service refusing to start. A named user
+# makes the ownership something Ansible can simply set.
+Type=exec
+User={{ forgejo_tarpit_user }}
+Group={{ forgejo_tarpit_group }}
+ExecStart={{ forgejo_tarpit_binary }} \
+    --listen {{ forgejo_tarpit_listen }} \
+    --port {{ forgejo_tarpit_port }} \
+    --prefix {{ forgejo_tarpit_prefix }} \
+    --links {{ forgejo_tarpit_links_per_page }} \
+    --salt-file {{ forgejo_tarpit_state_dir }}/salt \
+    --spool {{ forgejo_tarpit_state_dir }}/spool
+Restart=always
+RestartSec=5s
+
+# The spool is the only thing it may write, and the state directory is the
+# only path it may write into.
+ReadWritePaths={{ forgejo_tarpit_state_dir }}
+
+# No capability, no new privilege, no filesystem it does not need. It turns a
+# hash into HTML and appends one line.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

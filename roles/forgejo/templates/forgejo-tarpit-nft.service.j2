@@ -1,0 +1,29 @@
+# Managed by ansible (roles/forgejo). Do not edit by hand.
+[Unit]
+Description=Load the Forgejo tarpit nftables table and repopulate it
+Documentation=file:///usr/local/sbin/forgejo-tarpit-blocklist
+After=nftables.service
+# The ledger is on the root filesystem and the set is rebuilt from it here.
+RequiresMountsFor={{ forgejo_tarpit_state_dir }}
+
+[Service]
+Type=oneshot
+# RemainAfterExit so the drain unit's Requires= starts this once and not once
+# a minute. It is also the self-healing path: if the table ever goes away -
+# somebody flushed it, or ufw was reinstalled - stopping this unit and
+# starting the drain rebuilds everything.
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f {{ forgejo_tarpit_nft_conf }}
+# nftables keeps nothing across a reboot, so the kernel set starts empty and
+# the ledger is what refills it. 1M elements loaded in 4.22s when measured,
+# so this is not a slow boot.
+{% if forgejo_tarpit_blocking %}
+ExecStartPost={{ forgejo_tarpit_blocklist_binary }} {{ forgejo_tarpit_common_args }} --apply reload-set
+{% else %}
+# Blocking is off, so the table is created and left EMPTY on purpose. The
+# ledger keeps filling and "report" keeps answering; nothing is dropped.
+ExecStartPost={{ forgejo_tarpit_blocklist_binary }} {{ forgejo_tarpit_common_args }} reload-set
+{% endif %}
+
+[Install]
+WantedBy=multi-user.target

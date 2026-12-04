@@ -1,0 +1,29 @@
+# Managed by ansible (roles/forgejo). Do not edit by hand.
+[Unit]
+Description=Rotate the Forgejo tarpit entrances and refresh robots.txt
+Documentation=file:///usr/local/sbin/forgejo-tarpit-blocklist
+After=nginx.service forgejo.service
+
+[Service]
+Type=oneshot
+# Needs root to write under /etc/nginx and reload the service.
+#
+# --apply here is NOT the blocking switch. Rotation writes an nginx map and
+# reloads; it adds nothing to any set. Without --apply it writes the file and
+# tests the configuration without reloading, which is what a dry run of a
+# rotation should mean. So it is passed unconditionally, and whether anything
+# is BLOCKED remains forgejo_tarpit_blocking's business alone.
+ExecStart={{ forgejo_tarpit_blocklist_binary }} \
+    --prefix {{ forgejo_tarpit_prefix }} \
+    --salt-file {{ forgejo_tarpit_state_dir }}/salt \
+    --tarpit-binary {{ forgejo_tarpit_binary }} \
+    --entry-links {{ forgejo_tarpit_entry_links }} \
+    --link-chunks {{ forgejo_tarpit_link_chunks }} \
+    --links-conf {{ forgejo_tarpit_links_conf }} \
+    --db {{ forgejo_tarpit_state_dir }}/ledger.sqlite3 \
+{% if forgejo_tarpit_manage_robots %}
+    --robots-out {{ forgejo_tarpit_robots_out }} \
+    --robots-url http://{{ forgejo_http_addr }}:{{ forgejo_http_port }}/robots.txt \
+{% endif %}
+    --apply \
+    rotate

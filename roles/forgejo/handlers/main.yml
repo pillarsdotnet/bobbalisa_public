@@ -15,3 +15,19 @@
     daemon_reload: true
     name: "forgejo-runner"
     state: "restarted"
+
+- name: "Restart the Forgejo tarpit"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    name: "forgejo-tarpit"
+    state: "restarted"
+
+# Stopped and started rather than restarted, because the unit is
+# RemainAfterExit: a "restart" of an exited oneshot is the only way to make
+# it run its ExecStart again, and that ExecStart reloads the table AND
+# repopulates the set from the ledger. So this is the full rebuild path.
+- name: "Reload the Forgejo tarpit nftables table"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    name: "forgejo-tarpit-nft"
+    state: "restarted"

@@ -1,0 +1,63 @@
+# Managed by ansible (roles/forgejo). Do not edit by hand.
+#
+# A table of this role's OWN, deliberately not ufw's. ufw on this host drives
+# iptables-nft - "iptables v1.8.11 (nf_tables)" - so its rules live in
+# "table ip filter" through the compatibility layer. Adding to that table
+# would put these rules at the mercy of the next "ufw reload", which rewrites
+# it wholesale. A separate inet table is invisible to ufw and survives it.
+#
+# PRIORITY {{ forgejo_tarpit_nft_priority }}, WHICH IS BEFORE CONNTRACK. The
+# cheapest possible place to lose a packet: prerouting at raw priority runs
+# before connection tracking allocates anything for the flow, so a dropped
+# crawler costs no conntrack entry and no further traversal. It also means an
+# address added mid-response has the rest of that response dropped, which is
+# intended.
+#
+# THE COUNTER IS THE WHOLE INSTRUMENT. Logging drops is off by default and is
+# meant to stay off - the journal is what this exercise is trying to stop
+# filling. A counter on the rule gives packets and bytes for nothing, and
+# "forgejo-tarpit-blocklist report" reads it.
+#
+# Written with "add", not "create", so re-running this file keeps whatever is
+# already in the sets. The chain IS flushed first, because "add rule" would
+# otherwise append a second copy of the same rule on every run; that resets
+# the counters, which is why this file is loaded at boot and not on a timer.
+add table inet {{ forgejo_tarpit_nft_table }}
+
+# size, because a set that grows past its default hash size slows down rather
+# than refusing. The pool measured on racknerd over 2026-12-02 to 12-04 was
+# 1.19-1.24M addresses by three agreeing mark-recapture estimates, so the
+# default here is twice the plateau and the memory is ~65 bytes an element.
+add set inet {{ forgejo_tarpit_nft_table }} {{ forgejo_tarpit_nft_set4 }} { \
+    type ipv4_addr; flags timeout; \
+    timeout {{ forgejo_tarpit_retention_days }}d; \
+    size {{ forgejo_tarpit_nft_set_size }}; \
+}
+add set inet {{ forgejo_tarpit_nft_table }} {{ forgejo_tarpit_nft_set6 }} { \
+    type ipv6_addr; flags timeout; \
+    timeout {{ forgejo_tarpit_retention_days }}d; \
+    size {{ forgejo_tarpit_nft_set_size }}; \
+}
+
+add chain inet {{ forgejo_tarpit_nft_table }} {{ forgejo_tarpit_nft_chain }} { \
+    type filter hook prerouting priority {{ forgejo_tarpit_nft_priority }}; \
+    policy accept; \
+}
+flush chain inet {{ forgejo_tarpit_nft_table }} {{ forgejo_tarpit_nft_chain }}
+{% if forgejo_tarpit_log_drops %}
+# Logging is ON, which is not the default. Rate-limited regardless: at the
+# volumes this set sees, an unlimited log rule would refill the journal that
+# the whole arrangement exists to empty.
+add rule inet {{ forgejo_tarpit_nft_table }} {{ forgejo_tarpit_nft_chain }} \
+    ip saddr @{{ forgejo_tarpit_nft_set4 }} \
+    limit rate {{ forgejo_tarpit_log_rate }} \
+    log prefix "forgejo-tarpit: " level info
+add rule inet {{ forgejo_tarpit_nft_table }} {{ forgejo_tarpit_nft_chain }} \
+    ip6 saddr @{{ forgejo_tarpit_nft_set6 }} \
+    limit rate {{ forgejo_tarpit_log_rate }} \
+    log prefix "forgejo-tarpit: " level info
+{% endif %}
+add rule inet {{ forgejo_tarpit_nft_table }} {{ forgejo_tarpit_nft_chain }} \
+    ip saddr @{{ forgejo_tarpit_nft_set4 }} counter drop
+add rule inet {{ forgejo_tarpit_nft_table }} {{ forgejo_tarpit_nft_chain }} \
+    ip6 saddr @{{ forgejo_tarpit_nft_set6 }} counter drop

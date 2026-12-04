@@ -1,0 +1,41 @@
+# Managed by ansible (roles/forgejo). Do not edit by hand.
+[Unit]
+Description=Drain the Forgejo tarpit spool into the ledger and the kernel set
+Documentation=file:///usr/local/sbin/forgejo-tarpit-blocklist
+# Requires, so the table and the set exist before anything is added to them.
+# That unit is RemainAfterExit, so this starts it once rather than once a
+# minute, and stopping it is how to force a full rebuild.
+Requires=forgejo-tarpit-nft.service
+After=forgejo-tarpit-nft.service
+
+[Service]
+Type=oneshot
+# Root, and it needs to be: it writes an nftables set. Everything that reads
+# untrusted input happens in forgejo-tarpit.service, which is not root.
+#
+# THE ALLOWLIST IS THE SAFETY INTERLOCK, and it is passed here rather than
+# compiled in. forgejo_tarpit_allow_hosts carries NAMES that are resolved on
+# every run, which is what a dynamic residential address needs: a CIDR would
+# be right until the lease changed and then silently wrong. An unresolvable
+# name aborts the run and leaves the spool in place, so an exemption can
+# never quietly become a blockable address.
+#
+# router.bobbalisa.org is the case this exists for. Every host on the estate
+# reaches the forge as that one address, so a single element there takes out
+# the whole site and not one crawler.
+#
+# Explanatory prose stays HERE and never inside the ExecStart continuation
+# below: a Jinja comment there renders as a blank line, which silently ends
+# the continuation and truncates the command.
+ExecStart={{ forgejo_tarpit_blocklist_binary }} \
+    {{ forgejo_tarpit_common_args }} \
+{% if forgejo_tarpit_blocking %}
+    --apply \
+{% endif %}
+    drain
+# Expiring the ledger is cheap and idempotent, and doing it here rather than
+# on a timer of its own means the row count can never drift far from what the
+# kernel is holding.
+ExecStartPost=-{{ forgejo_tarpit_blocklist_binary }} {{ forgejo_tarpit_common_args }} expire
+Nice=10
+IOSchedulingClass=idle

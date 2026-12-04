@@ -54,3 +54,86 @@ limit_req_zone $forgejo_archive_all zone=forgejo_archive_total:1m rate={{ forgej
 # down, not that the service is broken, and the distinction matters when
 # reading the access log months later.
 limit_req_status 429;
+
+# ---------------------------------------------------------------------------
+# DOES THIS REQUEST CARRY ANYTHING THAT COULD AUTHENTICATE IT?
+#
+# The test is "any cookie or any Authorization header", not "the session
+# cookie by name", and that is deliberate on two counts. It stays correct
+# whatever [session] COOKIE_NAME is set to; and it means an anonymous person
+# is safe too, because a browser picks up a cookie on the home page before it
+# ever reaches a repository link. The crawl keeps no cookie jar - 203540
+# addresses made 249044 requests in a day on racknerd, 83.8% of them a single
+# request - so it cannot acquire one by accident.
+#
+# This drives three separate things: whether a page is shown maze links at
+# all, whether the maze records the caller, and (when
+# forgejo_nginx_require_cred is on) whether a repository page is refused
+# here instead of at the forge.
+map $http_authorization$http_cookie $forgejo_has_cred {
+    default 1;
+    ""      0;
+}
+
+# IS THIS A REPOSITORY WEB PAGE - the link space the crawl walks?
+#
+# Order matters: nginx tries regex entries in the order written and takes the
+# first match, so every exemption precedes the catch-all.
+#
+# The exemptions are not cosmetic. /api/ and /v2/ are the package and
+# container registries, which serve anonymous clients all day - 14396
+# anonymous 200s to the Debian registry in fifteen hours - and both, like the
+# git transport below, authenticate BY CHALLENGE: the client's first request
+# carries no credential, gets a 401, and retries. Treat those as private and
+# every legitimate clone and apt run is refused on its first try.
+#
+# /[^/]+/-/ is the user-scoped page space, e.g. /owner/-/packages. It was the
+# single false positive when this map was replayed against fifteen hours of
+# real traffic: 221698 repository-web requests, 219203 already 404, and that
+# one.
+map $request_uri $forgejo_repo_web {
+    default                                    0;
+    "~^/api/"                                  0;
+    "~^/v2/"                                   0;
+    "~^/assets/"                               0;
+    "~^/avatars/"                              0;
+    "~^/repo-avatars/"                         0;
+    "~^/user/"                                 0;
+    "~^/explore/"                              0;
+    "~^/\.well-known/"                         0;
+    "~^/{{ forgejo_tarpit_prefix }}/"          0;
+    "~^/[^/]+/-/"                              0;
+    "~^/[^/]+/[^/]+\.git(/|$)"                 0;
+    "~^/[^/]+/[^/]+/(info/refs|git-upload-pack|git-receive-pack|git-upload-archive)" 0;
+    "~^/[^/]+/[^/]+/"                          1;
+}
+
+# A credential-free request for a repository web page. Only acted on when
+# forgejo_nginx_require_cred is set, which is only correct while every
+# repository is private.
+map $forgejo_repo_web$forgejo_has_cred $forgejo_refuse {
+    default 0;
+    "10"    1;
+}
+
+# The inverse, for the split access log. nginx takes an if= on access_log, so
+# the refusals can go to their own file instead of burying the real traffic:
+# the main log was running at 114 MB a day, most of it refusals.
+map $forgejo_refuse $forgejo_logged {
+    0 1;
+    1 0;
+}
+
+# SUB_FILTER CANNOT MATCH A COMPRESSED BODY, so the maze links can only be
+# injected into a response the forge sent uncompressed. Rather than turning
+# backend compression off for everybody, this turns it off only for the
+# requests that are candidates for injection - credential-free ones. A
+# signed-in session keeps end-to-end compression and is never injected into
+# anyway.
+#
+# The cost is small and local: the forge and nginx talk over loopback, and
+# nginx re-compresses for the client on the way out.
+map $forgejo_has_cred $forgejo_accept_encoding {
+    0 "";
+    1 $http_accept_encoding;
+}

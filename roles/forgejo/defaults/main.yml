@@ -484,3 +484,224 @@ forgejo_runner_valid_volumes: []
 #
 # homelab never hit it: it is a desktop, so the keyring really does answer.
 forgejo_runner_docker_credstore: ""
+
+# ---------------------------------------------------------------------------
+# The tarpit: a generated link maze that identifies robots by behaviour, so
+# the repositories can be PUBLIC without feeding the crawl.
+#
+# WHY THIS EXISTS AT ALL. While every repository is private, nginx can refuse
+# an anonymous repository request on the credential test alone and never wake
+# the forge - see forgejo_nginx_require_cred, which costs about 2% of one
+# core. Make the repositories public and that signal is gone: the same
+# requests become real page renders, archive generation and git operations.
+# The maze is the replacement signal, and it is what the flip to public
+# depends on.
+#
+# WHAT THE MEASUREMENTS SAID, on racknerd 2026-12-04:
+#   - forgejo.service was burning 22.6% of one core, essentially all of it on
+#     404s, and its router log was 531060 journal entries and 106 MB of
+#     message text in a day - 58.4% of a 1 GB journal, which had pushed the
+#     journal's reach back to three days.
+#   - 203540 distinct addresses made 249044 requests in a day, 83.8% of them
+#     exactly one request, under rotating Chrome and Firefox agent strings.
+#     So neither the address nor the user-agent identifies anything.
+#   - Three mark-recapture estimates off 12-02, 12-03 and 12-04 agree within
+#     3.8% on a pool of 1.19-1.24M addresses. At 18.8% resampled a day, a
+#     30-day table reaches 94.6% of that pool in a fortnight and plateaus
+#     near 1.22M, which is ~76 MB of kernel slab at a measured 65 bytes an
+#     element. 1M elements load in 4.22s.
+#   - A blocklist carried over from the previous day would have caught 37.0%
+#     of a day's requests. The credential test caught 219203 of 221698 with
+#     one false positive. Blocking by address alone is not enough; it is the
+#     behaviour that identifies.
+#
+# BLOCKING IS OFF BY DEFAULT and that is the point. The first question to
+# answer is whether the maze catches a crawler BEFORE it costs a page render,
+# and that is answered by watching. Deploy, leave it, read
+# "forgejo-tarpit-blocklist report" after a few weeks, and only then set
+# forgejo_tarpit_blocking.
+forgejo_tarpit_enabled: false
+
+# The switch that arms it. False still records everything: the ledger fills,
+# the report answers, and nothing is dropped.
+forgejo_tarpit_blocking: false
+
+# Logging of dropped connections. Off, deliberately and by default - the
+# journal is what this whole arrangement exists to stop filling. The counter
+# on the nftables rule gives packets and bytes for free, and the report reads
+# it, so "how much is being dropped" needs no log at all.
+forgejo_tarpit_log_drops: false
+forgejo_tarpit_log_rate: "10/minute"
+
+# How long an address stays blocked without being seen again. Thirty days is
+# not arbitrary: at the measured 18.8% resampled a day, an address already in
+# the pool has a 99.8% chance of being seen again inside thirty, so entries
+# refresh themselves rather than the table constantly relearning the same
+# pool. Clearing before then is a command:
+#   forgejo-tarpit-blocklist --apply clear 198.51.100.7
+forgejo_tarpit_retention_days: 30
+
+forgejo_tarpit_user: "forgejo-tarpit"
+forgejo_tarpit_group: "forgejo-tarpit"
+forgejo_tarpit_state_name: "forgejo-tarpit"
+forgejo_tarpit_state_dir: "/var/lib/{{ forgejo_tarpit_state_name }}"
+forgejo_tarpit_binary: "/usr/local/sbin/forgejo-tarpit"
+forgejo_tarpit_blocklist_binary: "/usr/local/sbin/forgejo-tarpit-blocklist"
+
+# Where the maze lives in the URL space, and how big each page is.
+#
+# 256 links a page is what was asked for and it is cheap: the generated page
+# is 8413 bytes and gzips to 1756 on the wire, measured, so a day of maze
+# traffic at the current arrival rate is around 350 MB and falls as the pool
+# saturates. The same 256 links written with long names would be nearer 20 KB
+# uncompressed.
+forgejo_tarpit_prefix: "t"
+forgejo_tarpit_links_per_page: 256
+forgejo_tarpit_listen: "127.0.0.1"
+forgejo_tarpit_port: 3080
+
+# How many maze entrances are hidden on each public page, and when they
+# change. The entrances rotate daily off the date; the maze underneath does
+# NOT, so a crawler's stored URLs keep working and keep leading nowhere.
+#
+# 256 is what was asked for and costs ~15 KB on a public page. Eight would
+# catch the same crawlers - one followed link is all it takes - so lower this
+# if the home page's weight ever matters more than the margin.
+forgejo_tarpit_entry_links: 256
+
+# How many nginx maps the entrances are spread over. More than one is not
+# optional: nginx's configuration buffer caps a single quoted parameter at
+# 4095 bytes, measured - 4090 loads and 4096 does not - and 256 anchors in
+# one string is 17541 bytes, which fails with "too long parameter" and
+# takes the whole vhost down with it.
+#
+# 8 chunks of 32 anchors is about 2.2 KB each, comfortably inside the cap.
+# The rotation refuses to write a file that would exceed it and says which
+# number to change, so this cannot fail silently.
+forgejo_tarpit_link_chunks: 8
+forgejo_tarpit_rotate_schedule: "*-*-* 04:17:00"
+forgejo_tarpit_links_conf: "/etc/nginx/conf.d/forgejo-trap-links.conf"
+
+# How often the spool is drained into the ledger and the kernel set. See the
+# timer template for why this is a timer and not a path unit, and why 60s
+# costs about one request.
+forgejo_tarpit_drain_interval: "60s"
+
+# Serve the forge's own robots.txt with the maze's Disallow added to it.
+#
+# ON BY DEFAULT, because it is what makes the maze fair: a crawler that
+# honours robots.txt never sees a maze page, so following a hidden link into
+# a disallowed path is a choice the client made. That is the same standard
+# forgejo-robot-watch already applies - being a robot is not grounds for
+# blocking, ignoring robots.txt is.
+#
+# The file is generated by reading the live robots.txt and appending, not
+# templated, because the forge ships 56 Disallow lines and gains more across
+# upgrades; a replacement would silently fall behind.
+forgejo_tarpit_manage_robots: true
+forgejo_tarpit_robots_out: "/var/www/forgejo-robots/robots.txt"
+
+# nftables placement. A table of this role's own, because ufw here drives
+# iptables-nft and rewrites "table ip filter" wholesale on reload.
+forgejo_tarpit_nft_table: "forgejo_tarpit"
+forgejo_tarpit_nft_set4: "blocked4"
+forgejo_tarpit_nft_set6: "blocked6"
+forgejo_tarpit_nft_chain: "prerouting"
+forgejo_tarpit_nft_conf: "/etc/nftables.d/forgejo-tarpit.nft"
+# raw priority: before conntrack, so a dropped crawler costs no state entry.
+forgejo_tarpit_nft_priority: -300
+# Twice the measured plateau of 1.22M.
+forgejo_tarpit_nft_set_size: 2500000
+
+# ADDRESSES THAT MUST NEVER BE BLOCKED. This is the safety interlock, and the
+# failure it prevents is total rather than partial: every host on this estate
+# reaches the forge through one NAT address, so a single element there takes
+# out the whole site and not one crawler.
+#
+# The host's own address is here because the runner polls the forge from it.
+# Private, loopback, link-local and the IANA special-purpose ranges are
+# exempt in the script itself and need no entry.
+forgejo_tarpit_allow:
+  - "{{ ansible_facts.default_ipv4.address }}/32"
+
+# NAMES, resolved on every run, for an address that moves - a NAT gateway on
+# a dynamic residential line, where a CIDR would be right until the lease
+# changed and then silently wrong. An unresolvable name aborts the run rather
+# than letting an exemption quietly become a blockable address.
+forgejo_tarpit_allow_hosts: []
+
+# Path spaces a credential-free client is legitimately shown. Used by the
+# one-shot "seed" command, which blocks every address that asked for anything
+# NOT in this list.
+#
+# THE REGISTRIES AND THE GIT TRANSPORT ARE IN HERE FOR A REASON, and leaving
+# them out is the mistake worth naming. HTTP authentication works by
+# challenge: a git client's and a docker client's first request carries no
+# credential by design, gets a 401, and retries with one. Measured on
+# racknerd, the git transport showed exactly that - six 200s and a 401 - and
+# /v2/ the same. Treat those paths as private and every legitimate clone and
+# every apt run seeds its own address.
+forgejo_tarpit_public_paths:
+  - "^/$"
+  - "^/favicon"
+  - "^/robots\\.txt$"
+  - "^/assets/"
+  - "^/avatars/"
+  - "^/repo-avatars/"
+  - "^/user/"
+  - "^/explore/"
+  - "^/\\.well-known/"
+  - "^/api/packages/"
+  - "^/v2/"
+  - "^/[^/]+/-/"
+  - "^/[^/]+/[^/]+\\.git(/|$)"
+  - "^/[^/]+/[^/]+/(info/refs|git-upload-pack|git-receive-pack|git-upload-archive)"
+
+# Assembled once here rather than repeated in three unit templates.
+forgejo_tarpit_common_args: >-
+  --db {{ forgejo_tarpit_state_dir }}/ledger.sqlite3
+  --spool {{ forgejo_tarpit_state_dir }}/spool
+  --salt-file {{ forgejo_tarpit_state_dir }}/salt
+  --tarpit-binary {{ forgejo_tarpit_binary }}
+  --prefix {{ forgejo_tarpit_prefix }}
+  --table {{ forgejo_tarpit_nft_table }}
+  --set4 {{ forgejo_tarpit_nft_set4 }}
+  --set6 {{ forgejo_tarpit_nft_set6 }}
+  --chain {{ forgejo_tarpit_nft_chain }}
+  --retention-days {{ forgejo_tarpit_retention_days }}
+  {{ forgejo_tarpit_allow | map('regex_replace', '^(.+)$', '--allow \1') | join(' ') }}
+  {{ forgejo_tarpit_allow_hosts | map('regex_replace', '^(.+)$', '--allow-host \1') | join(' ') }}
+
+# Refuse a credential-free request to a repository web page at nginx, instead
+# of proxying it to the forge to be told the same thing.
+#
+# OFF BY DEFAULT because it is only correct while every repository is
+# private. It is the cheap fix for exactly that situation - measured at ~2% of
+# one core against the forge's 22.6%, covering 219203 of 221698 requests over
+# fifteen hours with one false positive - and it becomes wrong the moment a
+# repository goes public, because then an anonymous repository request is a
+# legitimate one. Turn it on while private, turn it off when flipping, and
+# let the tarpit carry the load from there.
+forgejo_nginx_require_cred: false
+
+# The literal string the maze links are injected before. nginx's sub_filter
+# does literal matching only, so this cannot be a pattern.
+#
+# </body> RATHER THAN <body>, which "at the top of the page" would suggest.
+# The forge's body tag carries attributes - measured: <body class="no-js"
+# hx-swap="outerHTML" hx-ext="morph" hx-push-url="false"> - and they change
+# across versions, so there is no literal opening tag to match. Injecting
+# after </head> instead would put content outside the body, which every
+# browser silently relocates but which is invalid all the same.
+#
+# What this costs is that a crawler reading only the first few KB of a page
+# would miss the links. Nothing measured here does that, and the pages a
+# credential-free client can reach are small: / is a 303 to the login form,
+# so the login page and /explore/repos are the whole anonymous surface, and
+# both carry exactly one </body>.
+forgejo_tarpit_inject_before: "</body>"
+
+# Where the vhost's access log goes, and where refusals go when
+# forgejo_nginx_require_cred splits them out.
+forgejo_nginx_access_log: "/var/log/nginx/access.log"
+forgejo_nginx_refused_log: "/var/log/nginx/forgejo-refused.log.gz"
