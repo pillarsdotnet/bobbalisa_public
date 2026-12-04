@@ -5,6 +5,22 @@
 repos:
   - repo: "local"
     hooks:
+      # FIRST, because ruff's CPY001 requires the notice this puts there.
+      # The address lives in .copyright-header and nowhere else, so the year
+      # or the contact changes in one place and this rewrites every file.
+      # Seed or re-seed the template with:
+      #   scripts/apply-copyright-header.py --seed-from roles/nut/files/nut-check
+      # roles/terminal is deliberately absent from the file list: it holds
+      # shell fragments and a KDL config, and KDL comments with "//" rather
+      # than "#". The script refuses a file that shows no sign of "#"
+      # comments anyway, so that is belt and braces.
+      - id: "copyright-header"
+        name: "copyright header"
+        entry: ".venv/bin/python scripts/apply-copyright-header.py"
+        language: "system"
+        files: '^(roles/[^/]+/files/.*|scripts/.*\.py|filter_plugins/.*\.py|tools/.*\.sh|\.forgejo/workflows/.*\.yml|trivy\.yaml)$'
+        exclude: '^roles/terminal/'
+        require_serial: true
       - id: "ansible-lint"
         name: "ansible-lint"
         # The whole rule set, not just the formatting tags. This hook used to

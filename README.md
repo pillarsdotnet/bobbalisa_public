@@ -1000,6 +1000,35 @@ Then run the linter over the whole repository:
 
 New code should lint clean against the `production` profile before committing.
 
+### The copyright header is generated, not typed
+
+`.copyright-header` holds the notice, and the `copyright-header` hook puts it
+in every source file. Change the year or the contact address there and the
+next run rewrites all 24 of them; nothing else carries a copy to go stale.
+Before this there were two versions of the notice in the tree and no single
+place to edit.
+
+Only the run of lines starting `# Copyright` is managed, so a
+`# Co-author:` line underneath stays put. A file with no notice gets one
+below its shebang, or below a leading `---`, or at the top. A file that shows
+no sign of using `#` for comments is skipped rather than corrupted --
+`roles/terminal/files/zellij-config.kdl` comments with `//`, and that whole
+directory is excluded as well.
+
+Re-seed the template from any file that already carries the notice:
+
+```bash
+scripts/apply-copyright-header.py --seed-from roles/nut/files/nut-check
+```
+
+The indirection earns its keep beyond tidiness: an agent working in this
+repository is blocked from writing a contact address into a file, so without a
+template every script it adds arrives with an incomplete notice. Reading the
+template is permitted, so the hook fills it in.
+
+There is still no `LICENSE` or `COPYING` file. Twenty-four files assert
+copyright and nothing states terms.
+
 ---
 
 ## `Kubernetes` VIP

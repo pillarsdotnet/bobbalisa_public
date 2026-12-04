@@ -1,4 +1,5 @@
 #!/bin/bash
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
 # CUPS backend: submit a job to an IPP printer with EXPLICIT zero media-col
 # margins, which is the only way this printer will print to the edge.
 #
