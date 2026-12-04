@@ -303,61 +303,6 @@ def cmd_drain(con: sqlite3.Connection, args: argparse.Namespace) -> int:
     return 0
 
 
-def public_matchers(patterns: list[str]) -> list[re.Pattern]:
-    """Compile the path spaces that do NOT imply a credential."""
-    return [re.compile(p) for p in patterns]
-
-
-def cmd_seed(con: sqlite3.Connection, args: argparse.Namespace) -> int:
-    """Pre-seed from nginx logs: every address that asked for a private path.
-
-    RUN THIS ONLY WHILE THE REPOSITORIES ARE PRIVATE, and once. The test it
-    applies - "asked for something a credential-free client could not have
-    been shown" - is exactly the test that stops being true the moment a
-    repository goes public, at which point the same scan would seed the
-    addresses of everybody legitimately reading the site. It is an operator
-    command and deliberately not on a timer.
-
-    It is worth running. The union of the three access logs on racknerd on
-    2026-12-04 held 675237 distinct addresses on repository paths, around 55%
-    of the estimated pool, so seeding starts the table most of the way up its
-    curve instead of climbing it over a fortnight.
-    """
-    public = public_matchers(args.public_path)
-    seen: Counter = Counter()
-    paths: dict[str, str] = {}
-    scanned = 0
-    for name in args.log:
-        p = Path(name)
-        if not p.exists():
-            print(f"warning: {p}: missing", file=sys.stderr)
-            continue
-        opener = gzip.open if p.suffix == ".gz" else open
-        with opener(p, "rt", errors="replace") as fh:  # type: ignore[operator]
-            for line in fh:
-                m = LOG_RE.match(line)
-                if not m:
-                    continue
-                scanned += 1
-                path = m["path"].split("?", 1)[0]
-                if any(rx.match(path) for rx in public):
-                    continue
-                seen[m["ip"]] += 1
-                paths.setdefault(m["ip"], path)
-    nets = build_allowlist(args.allow, args.allow_host)
-    fresh = record(con, seen, paths, "seed", nets)
-    if not push(args, fresh):
-        return 4
-    active = con.execute("SELECT count(*) FROM blocked").fetchone()[0]
-    print(
-        f"change: seeded {len(fresh)} addresses ({len(seen) - len(fresh)} exempt) "
-        f"from {scanned} log lines; ledger now {active}"
-    )
-    if not args.apply:
-        print("(report only - pass --apply to block)")
-    return 0
-
-
 def cmd_reload_set(con: sqlite3.Connection, args: argparse.Namespace) -> int:
     """Rebuild the kernel set from the ledger, for a boot or after a flush."""
     cutoff = time.time() - args.retention_days * 86400
@@ -682,34 +627,18 @@ def main() -> int:
     ap.add_argument("--robots-url", default="http://127.0.0.1:3000/robots.txt")
     ap.add_argument("--allow", action="append", default=[], help="CIDR never blocked")
     ap.add_argument("--allow-host", action="append", default=[], help="name resolved every run")
-    ap.add_argument("--log", action="append", default=[], help="nginx log for seed")
     ap.add_argument("--access-log", action="append", default=[], help="nginx log for report")
-    ap.add_argument(
-        "--public-path",
-        action="append",
-        default=[],
-        help="regex for a path that implies no credential (repeatable, for seed)",
-    )
     ap.add_argument("--apply", action="store_true", help="actually block; default is a dry run")
     ap.add_argument(
         "command",
-        choices=["drain", "seed", "reload-set", "expire", "clear", "report", "rotate"],
+        choices=["drain", "reload-set", "expire", "clear", "report", "rotate"],
     )
     ap.add_argument("ip", nargs="*", help="addresses, for clear")
     args = ap.parse_args()
 
-    if args.command == "seed" and not args.public_path:
-        print(
-            "seed needs at least one --public-path, or it would treat the home\n"
-            "page and the login form as private and seed every visitor.",
-            file=sys.stderr,
-        )
-        return 2
-
     con = db_open(args.db)
     handlers = {
         "drain": cmd_drain,
-        "seed": cmd_seed,
         "reload-set": cmd_reload_set,
         "expire": cmd_expire,
         "clear": cmd_clear,

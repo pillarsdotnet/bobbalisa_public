@@ -507,9 +507,11 @@ forgejo_runner_docker_credstore: ""
 #     So neither the address nor the user-agent identifies anything.
 #   - Three mark-recapture estimates off 12-02, 12-03 and 12-04 agree within
 #     3.8% on a pool of 1.19-1.24M addresses. At 18.8% resampled a day, a
-#     30-day table reaches 94.6% of that pool in a fortnight and plateaus
-#     near 1.22M, which is ~76 MB of kernel slab at a measured 65 bytes an
-#     element. 1M elements load in 4.22s.
+#     30-day table reaches 94.6% of that pool in a fortnight. The one-shot
+#     seed then counted the pool outright and found it LARGER than any of the
+#     three estimates: 1795311 addresses from 5275202 log lines, 111 MB of
+#     kernel slab at a measured 65 bytes an element. 1M elements load in
+#     4.22s. Treat mark-recapture here as a lower bound, not a plateau.
 #   - A blocklist carried over from the previous day would have caught 37.0%
 #     of a day's requests. The credential test caught 219203 of 221698 with
 #     one false positive. Blocking by address alone is not enough; it is the
@@ -610,7 +612,10 @@ forgejo_tarpit_nft_chain: "prerouting"
 forgejo_tarpit_nft_conf: "/etc/nftables.d/forgejo-tarpit.nft"
 # raw priority: before conntrack, so a dropped crawler costs no state entry.
 forgejo_tarpit_nft_priority: -300
-# Twice the measured plateau of 1.22M.
+# HEADROOM, and it is thinner than it looks. 2.5M was twice the 1.22M that
+# mark-recapture estimated; the seed then put 1795311 real addresses in, so
+# the set is 71.8% full on day one. nftables does not refuse an insert past
+# "size" - it degrades - so this is a number to watch rather than trust.
 forgejo_tarpit_nft_set_size: 2500000
 
 # ADDRESSES THAT MUST NEVER BE BLOCKED. This is the safety interlock, and the
@@ -629,33 +634,6 @@ forgejo_tarpit_allow:
 # changed and then silently wrong. An unresolvable name aborts the run rather
 # than letting an exemption quietly become a blockable address.
 forgejo_tarpit_allow_hosts: []
-
-# Path spaces a credential-free client is legitimately shown. Used by the
-# one-shot "seed" command, which blocks every address that asked for anything
-# NOT in this list.
-#
-# THE REGISTRIES AND THE GIT TRANSPORT ARE IN HERE FOR A REASON, and leaving
-# them out is the mistake worth naming. HTTP authentication works by
-# challenge: a git client's and a docker client's first request carries no
-# credential by design, gets a 401, and retries with one. Measured on
-# racknerd, the git transport showed exactly that - six 200s and a 401 - and
-# /v2/ the same. Treat those paths as private and every legitimate clone and
-# every apt run seeds its own address.
-forgejo_tarpit_public_paths:
-  - "^/$"
-  - "^/favicon"
-  - "^/robots\\.txt$"
-  - "^/assets/"
-  - "^/avatars/"
-  - "^/repo-avatars/"
-  - "^/user/"
-  - "^/explore/"
-  - "^/\\.well-known/"
-  - "^/api/packages/"
-  - "^/v2/"
-  - "^/[^/]+/-/"
-  - "^/[^/]+/[^/]+\\.git(/|$)"
-  - "^/[^/]+/[^/]+/(info/refs|git-upload-pack|git-receive-pack|git-upload-archive)"
 
 # Assembled once here rather than repeated in three unit templates.
 forgejo_tarpit_common_args: >-

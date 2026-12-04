@@ -91,27 +91,18 @@ forgejo_tarpit_allow_hosts:
   - "router.bobbalisa.org"
 ```
 
-Optionally pre-seed from the logs, which is worth doing — the union of the
-three logs on `racknerd` held 675,237 distinct addresses on repository paths,
-around 55% of the pool, so the table starts most of the way up its curve:
+**The ledger was seeded once from the logs, and the command that did it has
+been removed.** On 2026-12-04 the union of fifteen access logs on `racknerd`
+yielded 1,795,311 addresses from 5,275,202 lines — every address that had
+asked for something a credential-free client could not have been shown. That
+started the table at its plateau instead of climbing to it over a fortnight.
 
-```bash
-forgejo-tarpit-blocklist \
-    --db /var/lib/forgejo-tarpit/ledger.sqlite3 \
-    --log /var/log/nginx/access.log \
-    --log /var/log/nginx/access.log.1 \
-    --allow-host router.bobbalisa.org \
-    $(printf -- '--public-path %s ' '^/$' '^/assets/' '^/user/' \
-        '^/api/packages/' '^/v2/' '^/favicon' '^/robots\.txt$') \
-    seed
-```
-
-**Run `seed` only while the repositories are private, and once.** Its test is
-"asked for something a credential-free client could not have been shown",
-which is exactly the test that stops being true when a repository goes public.
-It is an operator command and deliberately not on a timer.
-
-That command above is a dry run. Add `--apply` to make it block.
+The command is gone rather than documented-with-a-warning because its test
+stops being true the moment a repository goes public: the same scan would then
+block every legitimate reader of the site. There is no safe second run, so
+there is no reason to keep a way to make one. `drain` is how addresses are
+added from here on, and the report counts only `source='maze'`, so the seeded
+rows never flatter the catch rate.
 
 ## Reading the result
 
@@ -123,8 +114,10 @@ forgejo-tarpit-blocklist --db /var/lib/forgejo-tarpit/ledger.sqlite3 \
 The report answers both questions the experiment was set up to answer. The
 first is whether additions have slowed, as a per-day histogram; expect a knee
 inside two weeks, because at 18.8% of the pool sampled a day a 30-day table
-reaches 94.6% of it in a fortnight and then plateaus near 1.22M entries —
-about 95 MB of kernel slab at a measured 65 bytes an element.
+reaches 94.6% of it in a fortnight. The pool is larger than the 1.22M that
+sampling estimated: the one-shot seed found 1,795,311 addresses outright, for
+111 MB of kernel slab at a measured 65 bytes an element. That is 72% of
+`forgejo_tarpit_nft_set_size`, so watch the headroom rather than assuming it.
 
 The second is the one that decides the flip: for every address the maze
 caught, how many other requests it made **before** being caught. That is what
