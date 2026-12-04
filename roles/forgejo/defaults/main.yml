@@ -684,6 +684,29 @@ forgejo_tarpit_common_args: >-
 # let the tarpit carry the load from there.
 forgejo_nginx_require_cred: false
 
+# WHAT A REFUSED REQUEST IS SENT, and why it is HTML rather than nginx's bare
+# 403 page.
+#
+# Measured on racknerd 2026-12-04, right after the maze went live: of 20000
+# consecutive requests, 17172 were 404s, and of 16992 distinct addresses only
+# 32 - 0.19% - ever received an HTML page at all. Forgejo answers a request for
+# a private repository with "Not found.": 11 bytes of text/plain, no </body>,
+# so sub_filter has nothing to inject the maze entrances into and correctly
+# does nothing. The maze was therefore invisible to 99.8% of the crawl.
+#
+# This closes that gap. The refusal nginx already serves becomes a real HTML
+# page, so the entrances ride along on the one response the crawl actually
+# receives. It is the same injection as on a public page, on the surface that
+# carries the traffic.
+#
+# It has to read sensibly to a person, because an anonymous visitor to a
+# private repository gets this page too - hence the sign-in link rather than a
+# bare refusal.
+forgejo_nginx_refused_title: "Sign in required"
+forgejo_nginx_refused_body: >-
+  <p>Every repository here is private at the moment. Sign in to continue.</p>
+  <p><a href="/user/login">Sign in</a></p>
+
 # The literal string the maze links are injected before. nginx's sub_filter
 # does literal matching only, so this cannot be a pattern.
 #

@@ -81,8 +81,21 @@ server {
     # fifteen hours of real traffic it covered 219203 of 221698 requests
     # with one false positive, since a private repository can only ever 404
     # for a client that cannot authenticate.
+    # THE REFUSAL IS AN HTML PAGE, not nginx's bare 403, and that is the whole
+    # point of serving it here. Measured 2026-12-04, minutes after the maze
+    # went live: of 20000 consecutive requests 17172 were 404s, and of 16992
+    # distinct addresses only 32 - 0.19% - ever received an HTML page. The
+    # forge answers a private repository with "Not found.", 11 bytes of
+    # text/plain, so there is no </body> for sub_filter to inject entrances
+    # before and the maze was invisible to 99.8% of the crawl. This page is the
+    # one response that traffic does receive, so the entrances ride on it.
+    #
+    # default_type because "return 403 <text>" takes its content type from
+    # there; everything else on this vhost is proxied and carries a type from
+    # upstream, so setting it is safe.
+    default_type text/html;
     if ($forgejo_refuse) {
-        return 403;
+        return 403 '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{{ forgejo_nginx_refused_title }}</title></head><body><h1>{{ forgejo_nginx_refused_title }}</h1>{{ forgejo_nginx_refused_body | trim }}{% if forgejo_tarpit_enabled %}{% for n in range(1, forgejo_tarpit_link_chunks | int + 1) %}$forgejo_trap_links_{{ n }}{% endfor %}{% endif %}</body></html>';
     }
 
     # The refusals go to their own file so they stop burying the real
