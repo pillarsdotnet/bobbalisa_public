@@ -103,7 +103,18 @@ free_gb() {
 # set by the kernel on write and an SMB client cannot set it, so it cannot be
 # backdated to hurry a torn snapshot either.
 newest_change() {
-  find "$1" -type f -printf '%C@\n' 2>/dev/null | sort -rn | head -1 | cut -d. -f1
+  # ONE PASS, AND NOT "sort -rn | head -1", which is what used to be here.
+  # "head" exits as soon as it has its line, so "sort" takes EPIPE on the
+  # 34631 lines nobody is reading any more and says so on every single run:
+  # "sort: write failed: 'standard output': Broken pipe", logged by the unit
+  # as if something had gone wrong. Nothing had. Taking the maximum in awk
+  # reads the whole stream, so there is no short reader to break the pipe,
+  # and it does not sort 34632 lines to use one of them.
+  #
+  # "if (NR)" so a share holding no files still prints nothing rather than 0,
+  # which is the emptiness the caller tests for.
+  find "$1" -type f -printf '%C@\n' 2>/dev/null \
+    | awk 'NR == 1 || $1 > max { max = $1 } END { if (NR) printf "%d\n", max }'
 }
 
 is_subvolume() {
@@ -172,8 +183,11 @@ snapshot() {
   local count
   count="$(find "$history" -mindepth 1 -maxdepth 1 -name "$stamp_glob" -printf '%f\n' 2>/dev/null | wc -l)"
   if [ "$count" -gt "$KEEP" ]; then
+    # "awk NR <= n" rather than "head -n n", for the reason in
+    # newest_change: head stops reading and sort reports the broken pipe.
+    # This list is short enough that reading all of it costs nothing.
     find "$history" -mindepth 1 -maxdepth 1 -name "$stamp_glob" -printf '%f\n' 2>/dev/null \
-      | sort | head -n "$((count - KEEP))" \
+      | sort | awk -v n="$((count - KEEP))" 'NR <= n' \
       | while read -r old; do
           [[ "$old" =~ $stamp_re ]] || { log "refusing to prune unexpected name: $old"; continue; }
           # ${var:?} so this can never be asked to delete the history root.
