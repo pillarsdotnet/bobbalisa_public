@@ -146,21 +146,36 @@ chmod 600 ~/.ansible/vault_pass
 The project's `ansible.cfg` already points `vault_password_file` at
 `~/.ansible/vault_pass`, so no flag is needed once that file exists.
 
-### 2. Get deb.griffo.io credentials
+### 2. Get a `Forgejo` registry token
 
-Since 2026-10-01, deb.griffo.io requires a subscription to download
-packages (`apt update` and browsing stay free). After subscribing at
-<https://deb.griffo.io/>, the login (the email address paid with) and
-password arrive by email. They go in `sources_apt_auth` below, which the
-sources role writes to `/etc/apt/auth.conf.d/griffo.conf` on every host.
+The vault carries a token for the estate's own `Debian` registry on
+`forgejo.bobbalisa.org`. Generate one on the forge host:
 
-If the vault has no `griffo` entry, the sources role skips the repository rather
-than installing one that would 401 on every download: no
-`griffo.sources` file is written, and one left behind by an earlier
-credentialed run is removed by the unmanaged-sources cleanup. On a
-`resolute` host, whose archive carries no `uv` at all, the `uv` package is
-skipped along with the repository; on `stonking` the archive's own (older) `uv`
-installs instead.
+```bash
+sudo -u forgejo forgejo --config /etc/forgejo/app.ini \
+  admin user generate-access-token --username pillarsdotnet \
+  --token-name apt-fleet --scopes read:package --raw
+```
+
+`read:package` is the whole scope needed, because the fleet only downloads.
+The token goes in `sources_apt_auth` below, which the sources role writes to
+`/etc/apt/auth.conf.d/forgejo.conf` on every host.
+
+Every repository on this account went private on 2026-12-03, and this token
+was added expecting package downloads to follow. **Measured afterwards, they
+do not.** With all 70 repositories private, an anonymous fetch returns 200 for
+the `Release` file, the `Packages` index, an owner-scoped `.deb`, the
+repository-linked `home-library` `.deb` and a generic package alike — while
+every repository page and archive returns 404. Registry reads follow the
+owner's visibility, not a linked repository's, and this owner is a public
+account.
+
+So the entry is insurance against that changing, not a dependency: nothing on
+this fleet would fail today without it. That is also why the registry is
+deliberately absent from `sources_auth_required_repos` — listing a repository
+that does not actually require credentials inverts the guard, and a host whose
+vault lacked the entry would skip a registry that would have served it
+anonymously, along with the eight packages that exist nowhere else.
 
 ### 3. Create the vault file
 
@@ -174,10 +189,10 @@ your actual values:
 ```yaml
 ---
 sources_apt_auth:
-  griffo:
-    machine: "deb.griffo.io"
-    login: "REPLACE_WITH_SUBSCRIPTION_EMAIL"
-    password: "REPLACE_WITH_SUBSCRIPTION_PASSWORD"
+  forgejo:
+    machine: "forgejo.bobbalisa.org"
+    login: "REPLACE_WITH_FORGEJO_USERNAME"
+    password: "REPLACE_WITH_FORGEJO_TOKEN"
 ```
 
 Save and close the editor. The file is now AES256-encrypted on disk.

@@ -101,7 +101,8 @@
   loop: "{{ sources_filtered_repos | dict2items }}"
 
 # Before the first update_cache below: a repo that authenticates downloads
-# (griffo) returns 401 on every fetch until its credentials are in place.
+# (the forgejo registry) returns 401 on every fetch until its credentials are
+# in place.
 # no_log keeps the passwords out of the recap and any -v output.
 - name: "Write apt credentials to /etc/apt/auth.conf.d/ folder"
   ansible.builtin.copy:
@@ -115,6 +116,17 @@
     mode: "u=rw,g=,o="
   loop: "{{ sources_apt_auth | dict2items }}"
   no_log: true
+
+# The counterpart to the task above, for the same reason the pins have one -
+# sources_apt_auth writes what it names and removes nothing it stops naming.
+# Here the leftover file holds a password, so a repository that leaves the
+# estate otherwise leaves its credential behind on every host that had it.
+# no_log is not needed: this names a file, it does not read one.
+- name: "Remove apt credentials this role no longer manages"
+  ansible.builtin.file:
+    path: "/etc/apt/auth.conf.d/{{ item }}.conf"
+    state: "absent"
+  loop: "{{ sources_obsolete_apt_auth }}"
 
 - name: "Remove unmanaged .sources files from /etc/apt/sources.list.d/ (VDI cleanup)"
   ansible.builtin.shell:
@@ -176,6 +188,18 @@
     mode: "u=rw,g=r,o=r"
     owner: "root"
   loop: "{{ sources_preferences | dict2items }}"
+
+# The counterpart to the task above, which writes what sources_preferences
+# names and removes nothing it stops naming. Without this, dropping a key from
+# that dict leaves its pin file on every host that already had it, so a rule
+# can outlive both the repository it refers to and the entry that wrote it.
+# sources_obsolete does the same job for /etc/apt/sources.list.d.
+- name: "Remove apt pins this role no longer manages"
+  ansible.builtin.file:
+    path: "/etc/apt/preferences.d/{{ item }}"
+    state: "absent"
+  loop: "{{ sources_obsolete_preferences }}"
+
 - name: "Ensure /etc/apt/sources.list.distrib directory exists"
   ansible.builtin.file:
     group: "root"

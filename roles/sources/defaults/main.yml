@@ -84,16 +84,58 @@ sources_vdi_skip_repos:
 # a repo skipped above need listing: libreoffice, pipewire, tlp, obs-studio and
 # friends are in the Ubuntu archive too, so dropping their PPA just pins them
 # back to the distribution build rather than removing the software.
+#
+# THE REGISTRY-ONLY SET GREW ON 2026-12-03, when deb.griffo.io was removed.
+# headscale, lazyjira, ruff, rumdl and zellij were all carried there as well
+# as in the registry, so skipping the registry alone still left them a
+# candidate and none of them needed listing here. With that repository gone
+# the registry is their only source, and a vdi host - which skips the registry
+# via sources_vdi_skip_repos - would have found no candidate at all for five
+# packages, failing the whole "Install new packages" transaction rather than
+# just those five. No host carries the vdi profile today, so this was latent;
+# it is listed because the list is only useful if it is true.
 sources_vdi_skip_packages:
   - "fnm"              # only the forgejo registry carries it
+  - "headscale"        # only the forgejo registry carries it
   - "helm"             # only the forgejo registry carries it
+  - "lazyjira"         # only the forgejo registry carries it
+  - "ruff"             # only the forgejo registry carries it
+  - "rumdl"            # only the forgejo registry carries it
   - "steam-launcher"   # repo.steampowered.com, "beta stable" suite
   - "steam-libs-amd64"
   - "vale"             # only the forgejo registry carries it
+  - "zellij"           # only the forgejo registry carries it
+
+# Stale files in /etc/apt/auth.conf.d/. sources_apt_auth has the same shape of
+# gap as sources_preferences below, and a worse consequence: the files hold
+# CREDENTIALS, so a repository dropped from the estate leaves its password
+# sitting on every host that ever had it. Found on 2026-12-03 - griffo.conf
+# was still on racknerd, bobse16 and acermagic after the repository itself was
+# gone from sources.list.d and preferences.d alike.
+sources_obsolete_apt_auth:
+  # deb.griffo.io's subscription login and password. The repository was
+  # removed from sources_repos on 2026-12-03; this is the credential it used.
+  - "griffo"
+
+# Stale files in /etc/apt/preferences.d/. sources_preferences writes what it
+# names and nothing removes what it stops naming, so dropping a key from that
+# dict leaves the pin file in place on every host that already has it - which
+# is how a pin can outlive the repository it refers to and the entry that
+# wrote it.
+sources_obsolete_preferences:
+  # Refused fzf, tmux, fastfetch, ripgrep, yq and the two gpu-screen-recorder
+  # packages from deb.griffo.io at Pin-Priority -1. Harmless once that origin
+  # is gone - a pin against an origin no host fetches from matches nothing -
+  # but it is a rule about a repository that no longer exists.
+  - "griffo"
 
 # Stale sources files created by apt-add-repository or packages that duplicate
 # our managed .sources files with conflicting key formats.
 sources_obsolete:
+  # Dario Griffo's repository, removed from sources_repos on 2026-12-03 once
+  # nothing in the estate took a package from it. Dropping the entry stops the
+  # file being written; it does not delete one an earlier run already wrote.
+  - "griffo.sources"
   - "lakinduakash-ubuntu-lwh.sources"
   - "libreoffice-prereleases.sources"
   - "mwt-desktop.sources"
@@ -194,10 +236,30 @@ sources_defaults:
 # _apt, so root-only 0600 files work). Keyed by filename; each entry holds
 # machine, login and password. This default stays empty: the real values are
 # secrets and live in the vaulted group_vars/all/vault.yml - see README
-# "Secrets: Ansible Vault". The griffo repo needs one: deb.griffo.io's
-# metadata is public, but downloading packages requires a subscription since
-# 2026-10-01, and without the credentials the "Upgrade existing packages"
-# task fails with 401 as soon as a griffo package is installed.
+# "Secrets: Ansible Vault".
+#
+# THE FORGEJO REGISTRY CARRIES ONE, AND DOES NOT NEED IT. Every repository on
+# this account went private on 2026-12-03, to stop a distributed crawl of
+# their generated archives, and the entry was added expecting the registry to
+# follow: home-library and home-library-failover are LINKED to
+# pillarsdotnet/library rather than owner-scoped, so their downloads looked
+# like they would start needing credentials.
+#
+# MEASURED AFTERWARDS, THEY DO NOT. With all 70 repositories private, an
+# anonymous GET returns 200 for the Debian Release file, the Packages index,
+# an owner-scoped .deb, the repo-LINKED home-library .deb and a generic
+# package alike, while every repository page and archive returns 404. Package
+# registry reads follow the OWNER's visibility, not the linked repository's,
+# and this owner is a public account.
+#
+# The entry stays because it costs one vaulted secret and covers the case
+# where that changes, or where a future repository really does gate its
+# packages. It is insurance, not a dependency: nothing on this fleet would
+# fail today if it were removed. That is also why the registry is NOT listed
+# in sources_auth_required_repos below.
+#
+# The password is a Forgejo access token carrying the read:package scope, used
+# as the HTTP Basic password; the login is the account that owns the token.
 sources_apt_auth: {}
 # Repos that are unusable without a sources_apt_auth entry of the same name:
 # their metadata is public, but every package download needs the credentials,
@@ -205,24 +267,51 @@ sources_apt_auth: {}
 # from the repo. tasks/main.yml leaves such a repo out of sources_filtered_repos
 # entirely - no .sources file is written, and the unmanaged-sources cleanup
 # removes one written by an earlier run that still had the credentials.
-sources_auth_required_repos:
-  - "griffo"
+# Empty, deliberately: the forgejo registry was listed here on 2026-12-03 and
+# removed the same day, once an anonymous fetch of a repo-linked .deb was
+# measured returning 200 with every repository private. Listing a repo that
+# does not actually require credentials inverts this guard - a host whose
+# vault lacked the entry would skip a registry that would have served it
+# anonymously, and skip the eight packages below with it.
+sources_auth_required_repos: []
 # Packages that, on the current target release, exist nowhere but an
-# auth-required repo above. When the repo is skipped for missing credentials
+# auth-required repo above. Inert while that list is empty, and kept because
+# the measurement behind it stands: these are the packages a skipped registry
+# would take with it. When such a repo is skipped for missing credentials
 # these must be skipped too: a package with no candidate at all fails the
 # whole "Install new packages" apt transaction, taking every other package
-# down with it. uv: resolute's archive carries no uv at all, while stonking's
-# ships one (older than griffo's), so on stonking the archive build installs
-# instead and nothing need be skipped.
+# down with it.
+#
+# MEASURED RATHER THAN GUESSED, and the measurement had to allow for a
+# repository on its way out: while deb.griffo.io was still in the sources, uv,
+# viu, yq-go, atuin, jujutsu and yt-dlp each had a second candidate there,
+# which made the registry look optional for them. Against stonking's archive
+# alone - checked on racknerd and bobse16 on 2026-12-03, which between them
+# carry the common, headless and desktop groups - these eight have no
+# candidate but the registry. emacs-nox is the whole of the headless group and
+# comes from the archive; desktop-extra is a direct .deb URL rather than an
+# apt package, so neither group adds an entry here.
 sources_auth_required_packages:
-  griffo: "{{ ['uv'] if sources_ubuntu_release == 'resolute' else [] }}"
+  forgejo:
+    - "fnm"
+    - "headscale"
+    - "helm"
+    - "lazyjira"
+    - "ruff"
+    - "rumdl"
+    - "vale"
+    - "zellij"
 # Files written to /etc/apt/apt.conf.d/, keyed by filename (keep a .conf
 # suffix: apt silently ignores most other extensions). Empty by default, so a
 # host assigning it in host_vars supplies the whole content and needs no
 # merging.
 # homelab uses this for a DPkg::Post-Invoke hook that restores the ownership
-# of the live Forgejo instance's directories, which the griffo forgejo
-# package's postinst resets to git:git on every configure.
+# of the live Forgejo instance's directories. The postinst that reset them to
+# git:git on every configure belonged to deb.griffo.io's forgejo package,
+# which is gone from this estate as of 2026-12-03 - purged from bobse16 and
+# acermagic, and never installed on homelab - so the hook now guards against a
+# package no host carries. homelab was unreachable when that was established
+# and the hook is harmless, so it stays until it can be checked there.
 # The registry's packages are invisible to unattended-upgrades until its
 # origin is allowed: the default list holds Ubuntu's own origins only. "Forgejo
 # on homelab" is the Origin, and the Label, that the registry's Release file
@@ -246,66 +335,6 @@ sources_apt_conf:
     };
 # Files written to /etc/apt/preferences.d/, keyed by filename.
 sources_preferences:
-  griffo: |
-    # Managed by ansible (roles/sources).
-    #
-    # PACKAGES THIS ESTATE TAKES FROM THE UBUNTU ARCHIVE INSTEAD, refused from
-    # griffo's repo so the archive's build is the one apt installs.
-    #
-    # griffo rebuilds within hours of each upstream release, so its version is
-    # always the higher one and always wins at equal priority. That is the
-    # whole point of the repo and it is why this has to be a pin: for a package
-    # the archive covers adequately, "always newer" is not a reason to carry a
-    # third-party build of it.
-    #
-    # Each of these was checked against upstream rather than assumed:
-    #
-    #   fzf        archive 0.74.1, upstream 0.75.0 - one minor behind
-    #   tmux       archive 3.7b,   upstream 3.8    - one minor behind
-    #   fastfetch  archive 2.66.0, upstream 2.71.0 - five minor, cosmetic tool
-    #   ripgrep    archive 15.2.0, upstream 16.0.0 - one major, but ripgrep is
-    #              stable and 15.2 wants nothing
-    #
-    # FZF IS HERE FOR A SECOND AND BETTER REASON than currency: griffo's fzf
-    # emits an EMPTY "Depends:" field, which crashes apt-xapian-index's
-    # relations plugin and aborts the index rebuild for the whole system
-    # (Debian #1155492, Launchpad #2177236). Of the packages this estate still
-    # took from that repo it was the only one doing so. Moving it to the
-    # archive fixes a defect, not a version number.
-    #
-    # NOT atuin, though it looked like an obvious fifth. It syncs to
-    # api.atuin.sh as a logged-in user, and - measured, not assumed - the
-    # local history database has applied a migration ("history author kind")
-    # that the archive's 18.19.0 binary does not contain. sqlx refuses to run
-    # against a database carrying a migration it cannot resolve, so the
-    # downgrade would break atuin against its own shell history. It stays on a
-    # current build.
-    #
-    # -1 means "never install from here" rather than "prefer the other one".
-    # yq IS LISTED HERE FOR A DIFFERENT REASON than the four above, which are
-    # taken from the archive. griffo publishes Mike Farah's yq under the plain
-    # name "yq", which in Debian and Ubuntu belongs to Kislyuk's Python tool -
-    # so while that package is offered, "apt install yq" on this estate
-    # silently installs a different program from the one the distribution
-    # means. This estate's own build of Farah's yq is the yq-go package, and
-    # refusing griffo's gives the name back to the archive's Python tool for
-    # anyone who ever wants it.
-    # The two gpu-screen-recorder packages are refused here for the plainest
-    # reason on this list: the archive packages this properly - five binary
-    # packages from one source - and the only thing 6.x adds over the
-    # archive's 5.13.8 that this estate would notice is gsr-cli, a 22 KB
-    # client for controlling a running recorder over a socket. Both versions
-    # support the same control surface by SIGNAL (SIGINT, SIGUSR1, SIGUSR2,
-    # SIGRTMIN+n), documented in both man pages, so gsr-cli is a more precise
-    # way to do what signals already do rather than a capability. Against
-    # that: upstream is a cgit instance with no release artifacts and no
-    # checksums, it is GPL-3 meson-built C with about fifteen build
-    # dependencies, it is ABI-pinned to ffmpeg and so needs rebuilding at
-    # every ffmpeg transition, and upstream explicitly calls distro packages
-    # unofficial and asks for issues to be reproduced from source first.
-    Package: fzf tmux fastfetch ripgrep yq gpu-screen-recorder gpu-screen-recorder-cli
-    Pin: origin "deb.griffo.io"
-    Pin-Priority: -1
   forgejo: |
     # Managed by ansible (roles/sources).
     #
@@ -315,12 +344,15 @@ sources_preferences:
     # win on version number to be installed.
     #
     # PREFERRING IS NOT THE SAME AS OUT-VERSIONING, which is why this is a pin.
-    # The local zellij 0.46.1-1 beats griffo's 0.46.1-1~griffo only by the
-    # accident that "~" sorts below nothing, while griffo's viu had already
-    # reached 1.6.1-3~griffo - so the local 1.6.1-1 LOST to it, and the local
+    # The lesson came from deb.griffo.io, removed from this estate on
+    # 2026-12-03: the local zellij 0.46.1-1 beat its 0.46.1-1~griffo only by
+    # the accident that "~" sorts below nothing, while its viu had already
+    # reached 1.6.1-3~griffo - so the local 1.6.1-1 LOST to it, and that
     # package, though built and published, would never have been installed.
     # Chasing another repository's revision numbers is a race with no finish
     # line, and it fails silently: apt reports no error, it just prefers them.
+    # NodeSource is still here and still a repository this has to win against,
+    # so the pin outlives the repository that taught it.
     #
     # 990 AND NOT 1001, AND THE DIFFERENCE WAS MEASURED THE HARD WAY. Only a
     # priority above 1000 permits a DOWNGRADE, and 1001 was tried first on the
@@ -470,50 +502,6 @@ sources_repos:
       server: "https://cli.github.com/packages"
       signed_by: "/githubcli-archive-keyring.gpg"
       uris: ""
-    # Dario Griffo's unofficial repo of current dev-tool builds, rebuilt within
-    # hours of each upstream release.
-    #
-    # NO LONGER HERE FOR uv, which was the original and stated reason. uv is now
-    # built in this estate - forgejo.bobbalisa.org/pillarsdotnet/uv-debian - and
-    # served from the estate's own registry, so the archive's lag, which is real
-    # (stonking ships 0.11 against upstream's 0.13, and its "uv" is not to be
-    # confused with python3-uv-build, which is only the PEP 517 backend), is no
-    # longer a reason to carry a third-party repository.
-    #
-    # NOTHING IS STILL HERE FOR IT, as of 2026-11-26: no host in this estate
-    # carries a single package from this repository any more. It can be removed
-    # from sources_repos whenever someone wants to, and the preferences file
-    # below becomes dead weight at the same time. Both are left in place for
-    # now so that an accidental reinstall of one of these packages still loses
-    # to the estate's own build rather than quietly winning.
-    #
-    # How it ended, for anyone reading this later and wondering why there are
-    # thirteen packaging repositories in the forge:
-    #
-    #   built here        zellij, viu, ruff, jujutsu (+ -doc), uv, yq-go,
-    #                     yt-dlp, lazyjira, rumdl, ble.sh, atuin
-    #   mirrored          headscale - upstream's own .deb is better than
-    #                     anything worth writing, so it is verified and
-    #                     republished rather than rebuilt (see deb-mirror)
-    #   taken from here   fzf, tmux, fastfetch, ripgrep and the two
-    #                     gpu-screen-recorder packages, where the archive's
-    #                     build was good enough and carrying a third-party one
-    #                     bought only a version number
-    #   not a package     forgejo and forgejo-runner on racknerd, both now
-    #                     pinned upstream binaries in /usr/local/bin installed
-    #                     by roles/forgejo
-    #
-    # Packages this estate has taken over are refused from here by
-    # /etc/apt/preferences.d/griffo, and the estate's own registry outranks
-    # everything via ...d/forgejo - both in sources_preferences below. Remove
-    # this repository once the nine above are dealt with.
-    # No "stonking" (26.10) suite here yet; stay on resolute until there is.
-    griffo:
-      comment: "Unofficial builds of modern dev tools; here for astral's uv"
-      server: "https://deb.griffo.io"
-      signed_by: "/EA0F721D231FDD3A0A17B9AC7808B4DD62C41256.asc"
-      suites: "resolute"
-      uris: "/apt"
     # No "stonking" (26.10) suite here yet; stay on resolute until there is.
     hashicorp:
       comment: "Terraform and related tools"
@@ -782,8 +770,17 @@ sources_packages:
     - "firebird3.0-server-core"
     - "flatpak-builder"
     - "fnm"
-    - "forgejo"
-    - "forgejo-runner"
+    # NOT "forgejo" OR "forgejo-runner", both of which were listed here until
+    # 2026-12-03. roles/forgejo installs each on the host that actually runs
+    # it, gated on forgejo_enabled and forgejo_runner_enabled, so naming them
+    # here put a forge and a runner on EVERY host in the estate: binaries
+    # nothing ran, whose units the "Stop and disable services this host does
+    # not use" task then had to switch off on each converge. bobse16 carried a
+    # forge binary that way from 2026-10-13, and a third party's unpatched
+    # build of it from 2026-10-19 - which the forge role would have refused to
+    # run, had anything ever asked it to. Both packages were purged from
+    # bobse16 and acermagic on 2026-12-03, and re-adding either line here
+    # would reinstall it on the next run.
     - "friendly-recovery"
     - "fwupd"
     - "fwupd-signed"
