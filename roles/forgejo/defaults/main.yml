@@ -427,9 +427,42 @@ forgejo_runner_capacity: 1
 # every one of them a 200 saying there was nothing to do. At 10s it is 8640,
 # and the price is that a job can sit up to 8s before a runner notices it.
 #
-# Worth revisiting if forgejo/forgejo#3998 ever lands - it tracks replacing
-# the poll with long polling or a socket, and has been open since 2024.
+# THIS IS NOW THE FALLBACK, not the mechanism. With
+# forgejo_fetch_task_wait_timeout set and a forge carrying this estate's
+# 0002 patch, the forge holds the request open and answers the moment a job
+# exists, so the interval only governs how soon the runner asks again after
+# a hold expires. Leave it at 10s: it is what the estate falls back to if the
+# patch is ever lost in an upstream bump, and the cost of that fallback is
+# the 8640 requests a day described above rather than a job that never runs.
 forgejo_runner_fetch_interval: "10s"
+
+# How long the runner waits for an answer before abandoning the request.
+#
+# A VARIABLE RATHER THAN A LITERAL because forgejo_fetch_task_wait_timeout
+# has to stay under it: the forge holds a request open, and if it holds for
+# longer than the runner is prepared to wait, the runner gives up on a
+# request the forge is about to answer and the job waits for the next poll
+# instead. The assert in tasks/main.yml enforces the relationship rather
+# than trusting two numbers in two files to be edited together.
+forgejo_runner_fetch_timeout: "30s"
+
+# HOLD THE RUNNER'S TASK REQUEST OPEN until there is a job for it, instead of
+# answering "nothing to do" at once. Needs the forge to carry
+# patches/forgejo/0002 from the forgejo packaging repository; an unpatched
+# Forgejo ignores the key, so setting it costs nothing and changes nothing
+# there.
+#
+# 25s against the 30s forgejo_runner_fetch_timeout above. Two ceilings bind
+# it and both are real:
+#   * the runner's fetch_timeout, or the runner abandons a request the forge
+#     is still holding;
+#   * the proxy's read timeout, which is proxy_read_timeout 600s in the
+#     catch-all location of nginx-forgejo.conf.j2, so not the binding one
+#     here - but nginx's own default is 60s, which would be.
+#
+# "0" disables the hold and restores stock polling, which is the value to set
+# while bisecting anything that looks like a stuck job.
+forgejo_fetch_task_wait_timeout: "25s"
 
 # The runs-on labels this runner offers. Copied from homelab's registration so
 # that a workflow which ran there needs no edit to run here.

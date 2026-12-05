@@ -30,7 +30,10 @@ runner:
   # truncates a build that was going to succeed.
   shutdown_timeout: "{{ forgejo_runner_timeout }}"
   insecure: false
-  fetch_timeout: "30s"
+  # A VARIABLE because forgejo_fetch_task_wait_timeout must stay under it; the
+  # forge holds a request open for that long, and a runner that gives up first
+  # abandons an answer it was about to receive.
+  fetch_timeout: "{{ forgejo_runner_fetch_timeout }}"
   # TEN SECONDS, not the two generate-config ships. Forgejo has no push or
   # long-poll dispatch - every job starts because a runner asked - so this
   # interval is the whole cost of an idle runner. At 2s it was 30 requests a
@@ -38,9 +41,15 @@ runner:
   # access log, all of them a 200 saying there was nothing to do. At 10s it
   # is 8640 a day, and a job waits up to 8s longer to start.
   #
-  # Upstream's tracking issue for replacing the loop is forgejo/forgejo#3998,
-  # open since 2024; the one attempt at long polling, PR #3217, was closed
-  # unmerged in June 2024 and its branch deleted.
+  # SINCE 2026-12-05 THIS IS THE FALLBACK, not the mechanism: the forge runs
+  # patches/forgejo/0002, which holds the request open and answers as soon as
+  # a job exists, so the interval governs only how soon the runner asks again
+  # after a hold expires. It still matters - an upstream bump that drops the
+  # patch leaves this as the only way a job is ever noticed.
+  #
+  # Upstream's tracking issue is forgejo/forgejo#3998, open since 2024; the
+  # one attempt at long polling, PR #3217, was closed unmerged in June 2024
+  # and its branch deleted. The patch finishes that work.
   fetch_interval: "{{ forgejo_runner_fetch_interval }}"
   report_interval: "1s"
   # Empty means "use what .runner carries", which is what registration wrote

@@ -316,6 +316,47 @@
         label: "{{ item.option }}={{ item.value }}"
       notify: "Restart Forgejo"
 
+    # HOLD THE RUNNER'S TASK REQUEST OPEN rather than answering "nothing to
+    # do" at once. Same guard and mechanism as the keys above.
+    #
+    # This key exists only in a Forgejo carrying patches/forgejo/0002 from the
+    # forgejo packaging repository. Writing it to a forge without that patch
+    # is harmless - Forgejo ignores an unknown key - so the converge does not
+    # need to know which binary is installed, and a host that is upgraded
+    # before this runs picks the setting up on the next converge rather than
+    # needing one ordered after it.
+    - name: "Prove the hold is shorter than the runner will wait"
+      ansible.builtin.assert:
+        fail_msg: >-
+          forgejo_fetch_task_wait_timeout
+          ({{ forgejo_fetch_task_wait_timeout }}) must be shorter than
+          forgejo_runner_fetch_timeout ({{ forgejo_runner_fetch_timeout }}),
+          or the runner abandons a request the forge is still holding and the
+          job waits for the next poll instead. Both must be written in whole
+          seconds with an "s" suffix so they can be compared here.
+        quiet: true
+        success_msg: >-
+          the forge holds for {{ forgejo_fetch_task_wait_timeout }}, the
+          runner waits {{ forgejo_runner_fetch_timeout }}
+        that:
+          - "forgejo_fetch_task_wait_timeout is match('^[0-9]+s?$')"
+          - "forgejo_runner_fetch_timeout is match('^[0-9]+s?$')"
+          - >-
+            forgejo_fetch_task_wait_timeout | regex_replace('s$', '') | int
+            < forgejo_runner_fetch_timeout | regex_replace('s$', '') | int
+
+    - name: "Hold a runner's task request open until there is a job"
+      when: "forgejo_appini.stat.exists"
+      community.general.ini_file:
+        group: "{{ forgejo_group }}"
+        mode: "u=rw,g=r,o="
+        option: "FETCH_TASK_WAIT_TIMEOUT"
+        owner: "root"
+        path: "{{ forgejo_config_dir }}/app.ini"
+        section: "actions"
+        value: "{{ forgejo_fetch_task_wait_timeout }}"
+      notify: "Restart Forgejo"
+
     # Surgical rather than templated: /etc/hosts carries the distribution's
     # own entries and possibly another role's, so this edits one line and
     # leaves the rest alone.
