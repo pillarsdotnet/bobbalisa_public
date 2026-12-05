@@ -25,7 +25,8 @@ RestartSec=5s
 # The runner's shutdown_timeout was 3h, so the configuration promised a job
 # could finish and systemd ended it ninety seconds into the stop. Measured on
 # racknerd 2026-12-05: "code=killed, status=9/KILL", result 'timeout', a build
-# 38 minutes old marked cancelled, and its container left running orphaned.
+# seven minutes in marked cancelled, and its container left running orphaned
+# for a further 38 until it was removed by hand.
 #
 # shutdown_timeout PLUS A GRACE MARGIN rather than the same number. Equal
 # values are a race: the runner finishes waiting and systemd fires at the
