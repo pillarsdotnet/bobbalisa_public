@@ -292,6 +292,19 @@ So as of 2026-11-25 `racknerd` runs a runner, deliberately and with limits:
   so less than this fails builds that should pass.
 - `forgejo_runner_memory_max: 512M` — set because it is free, not because it
   protects anything. See above.
+- `forgejo_runner_shutdown_timeout: 10m` — how long a restart lets a running
+  job finish, and the single value behind both halves of that promise. Until
+  2026-12-05 the runner's own configuration said `3h` and the unit set no
+  `TimeoutStopSec`, so systemd applied its own 90s default to every graceful
+  stop. A
+  comment-only edit to the configuration template fired the restart handler,
+  `SIGKILL` landed at 90 seconds, a `koreader` build 38 minutes old was marked
+  cancelled, and its container was left running orphaned. The unit now takes
+  this value plus `forgejo_runner_stop_grace`, 30 seconds, so the runner's own
+  graceful stop is what ends a job and systemd is only the backstop for a
+  wedged daemon. **A converge can therefore block for up to ten and a half
+  minutes on a runner restart**, which is what the promise costs when it is
+  true rather than merely written down.
 - **4 GiB of swap added by hand**, bringing that host to 6.5 GiB total
   (`/swapfile`, in `/etc/fstab` beside the existing `vda3` partition). Not
   managed by this repository. It is the cushion that makes a 2 GiB build
