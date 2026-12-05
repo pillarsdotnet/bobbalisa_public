@@ -2,6 +2,16 @@
 # Run "pre-commit install" once per clone to enable these hooks on git commit.
 # The hook uses the project's pinned venv tooling (see requirements.txt); create
 # it with "uv venv && uv pip install -r requirements.txt".
+# A PATCH FILE IS DATA, NOT SOURCE. Nothing here may touch one: an empty
+# context line in a unified diff is a single space, and trailing-whitespace
+# strips it to nothing. `patch` and `quilt` tolerate that; `git apply` calls
+# the file corrupt, and a trailing space inside content rather than in an
+# empty context line applies with fuzz and silently changes what it inserts.
+# Measured 2026-12-05: the hook rewrote eleven lines of a patch on staging,
+# and 45 of 300 patch files in these repositories already carry a
+# zero-length hunk line.
+exclude: \.(patch|diff)$
+
 repos:
   - repo: "local"
     hooks:
