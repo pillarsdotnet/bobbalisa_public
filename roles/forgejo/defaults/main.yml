@@ -475,6 +475,24 @@ forgejo_runner_labels:
 # The instance the runner registers against. Empty follows forgejo_root_url,
 # which is right whenever the runner and the forge are the same host.
 forgejo_runner_instance_url: ""
+
+# WHICH HOST MINTS THE REGISTRATION TOKEN, when the forge is not this one.
+#
+# Registration trades a one-time token for durable credentials, and the token
+# comes from the forge's own binary reading its database directly - so it has
+# to be run where the forge's database is. Empty means here, which is right
+# whenever this host serves the forge, and is what every host did before
+# 2026-12-05. Naming another inventory host delegates that ONE command to it.
+#
+# The same shape as kubernetes_cp_host in roles/kubernetes, where a worker's
+# join token is minted on the control plane. Nothing else is delegated: the
+# runner registers, and runs, on this host.
+#
+# Set this and forgejo_runner_instance_url together. A runner whose forge is
+# elsewhere needs both - the URL to register against, and somewhere to get a
+# token - and setting only one of them fails in a way that reads like the
+# other is wrong.
+forgejo_runner_token_host: ""
 forgejo_runner_timeout: "3h"
 
 # HOW LONG A RESTART MAY WAIT FOR A RUNNING JOB - one value behind both halves

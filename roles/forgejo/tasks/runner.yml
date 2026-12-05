@@ -205,6 +205,13 @@
         path: "/usr/local/bin/docker-credential-{{ forgejo_runner_docker_credstore }}"
       register: "forgejo_runner_credhelper"
 
+    # Skipped in check mode, for the same reason as the version assert above
+    # and stated there: in check mode the helper above was not installed, so on
+    # a host that does not have it yet this would stat a file check mode
+    # declined to write and report a failure that says nothing about the host.
+    # A verification that depends on a change check mode skipped cannot be
+    # meaningful in check mode. Seen 2026-12-05, bringing up the first runner
+    # on a host that had never had one.
     - name: "Refuse a credential store with no helper behind it"
       ansible.builtin.assert:
         fail_msg: >-
@@ -215,6 +222,7 @@
         quiet: true
         that:
           - "forgejo_runner_credhelper.stat.exists"
+      when: "not ansible_check_mode"
 
     # The proof, not the assumption: pull a tiny public image as the runner's
     # own account. This is the exact operation that was failing.
@@ -238,9 +246,22 @@
 - name: "Register this runner with the forge"
   when: "not forgejo_runner_registration.stat.exists"
   block:
-    # Generated locally rather than pasted in from the web interface, which
-    # works because the forge is on this host: the command reads the database
-    # directly and does not need the daemon to be up.
+    # Generated from the forge's own binary rather than pasted in from the web
+    # interface: it reads the database directly and does not need the daemon
+    # to be up.
+    #
+    # DELEGATED WHEN THE FORGE IS ELSEWHERE. An empty
+    # forgejo_runner_token_host means the forge is on this host and nothing is
+    # delegated, which is what every host did before 2026-12-05; naming another
+    # inventory host sends this one command there. See that variable in
+    # defaults/main.yml. The runner still registers, and runs, here.
+    #
+    # The paths below are THIS host's variables even when the command runs
+    # elsewhere, because delegate_to moves where a task executes and not which
+    # host's variables it reads. Both hosts take all three from this role's
+    # defaults, so they agree. A forge that had moved its binary would fail
+    # this command loudly on the delegate rather than quietly mint a token
+    # somewhere unintended, which is the right way round.
     - name: "Generate a registration token from the forge"
       ansible.builtin.command:
         argv:
@@ -252,6 +273,8 @@
       become: true
       become_user: "{{ forgejo_user }}"
       changed_when: true
+      delegate_to: >-
+        {{ forgejo_runner_token_host | default(inventory_hostname, true) }}
       register: "forgejo_runner_token"
       no_log: true
 

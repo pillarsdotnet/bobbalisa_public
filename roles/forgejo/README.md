@@ -313,11 +313,19 @@ So as of 2026-11-25 `racknerd` runs a runner, deliberately and with limits:
   RAM.
 
 Registration is the one step that cannot be declarative, because it trades a
-one-time token for durable credentials. The role generates the token from the
-forge on the same host and registers only when `.runner` is absent —
-re-registering would appear in the forge as a second runner and orphan the
-first. It must therefore run **after** the name resolves to this host, or the
-runner registers against whatever is still answering.
+one-time token for durable credentials. The role registers only when `.runner`
+is absent — re-registering would appear in the forge as a second runner and
+orphan the first.
+
+The token comes from the forge's own binary reading its database directly, so
+it has to be minted where that database is. On a host that serves the forge
+itself that is simply here, and registration must therefore run **after** the
+name resolves to this host, or the runner registers against whatever is still
+answering. On a host that only builds, set `forgejo_runner_token_host` to the
+inventory name of the forge's host and `forgejo_runner_instance_url` to its
+URL: the role then delegates that one command and nothing else, the same shape
+as `kubernetes_cp_host` in `roles/kubernetes`, where a worker's join token is
+minted on the control plane. `acermagic` has run that way since 2026-12-05.
 
 ## Moving the library and the table
 
