@@ -31,6 +31,7 @@
     sources_skip_packages: >-
       {{ (sources_skip_packages +
           (sources_vdi_skip_packages if sources_environment_profile == 'vdi' else []) +
+          (sources_gpu_packages if not sources_gpu | bool else []) +
           (missing_auth_repos | select('in', sources_auth_required_packages)
            | map('extract', sources_auth_required_packages) | flatten))
          | unique }}
@@ -346,6 +347,70 @@
     state: "stopped"
   loop: "{{ sources_disabled_services }}"
   tags:
+    - "requires_systemd"
+# Tagged "gpu" as well, so this hygiene can be re-applied on its own:
+# the rest of this role ends in a full upgrade, which is not something to run
+# just to confirm a GPU package is still gone.
+#
+# After the install, and gated on sources_gpu rather than on bootstrap_gui: a
+# host can run a display manager over a virtual framebuffer, and a host with
+# a GPU can sit headless. See sources_gpu_packages in defaults/main.yml for
+# what this list holds, and for the five things measured to belong to
+# software this fleet uses and therefore left alone.
+- name: "Purge the GPU packages a host with no GPU cannot use"
+  ansible.builtin.apt:
+    autoremove: true
+    name: "{{ sources_gpu_packages }}"
+    purge: true
+    state: "absent"
+  when: "not sources_gpu | bool"
+  tags:
+    - "gpu"
+    - "install_optional_packages"
+# MASKED AND NOTHING ELSE. "enabled" or "state" on a unit the host does not
+# have fails the module outright - "Could not find the requested service" -
+# and three of these units belong to packages the task above purges;
+# measured against this host 2026-12-05. Masking alone is sufficient anyway:
+# systemd refuses to start a masked unit whatever still wants it, and all
+# four units were inactive when measured.
+- name: "Mask the GPU services a host with no GPU cannot run"
+  ansible.builtin.systemd_service:
+    masked: true
+    name: "{{ item }}"
+  loop: "{{ sources_gpu_services }}"
+  when: "not sources_gpu | bool"
+  tags:
+    - "gpu"
+    - "requires_systemd"
+# A SYMLINK, NOT THE MODULE. Masking a user unit for every user means a link
+# to /dev/null in /etc/systemd/user, which outranks the package's copy in
+# /usr/lib/systemd/user and applies to every user manager, including that of
+# an account created later. The module cannot do it: scope "global" makes it
+# run "systemctl --global mask", and systemd answers "--global is not
+# supported for this operation" - measured 2026-12-05. --global takes enable
+# and disable only.
+- name: "Make sure the directory a global user mask lives in exists"
+  ansible.builtin.file:
+    group: "root"
+    mode: "u=rwx,g=rx,o=rx"
+    owner: "root"
+    path: "/etc/systemd/user"
+    state: "directory"
+  when: "not sources_gpu | bool"
+  tags:
+    - "gpu"
+    - "requires_systemd"
+
+- name: "Mask the GPU user services a host with no GPU cannot run"
+  ansible.builtin.file:
+    dest: "/etc/systemd/user/{{ item }}"
+    force: true
+    src: "/dev/null"
+    state: "link"
+  loop: "{{ sources_gpu_user_services }}"
+  when: "not sources_gpu | bool"
+  tags:
+    - "gpu"
     - "requires_systemd"
 # Before DisplayLink, so EVDI is not built for kernels about to be purged.
 - name: "Purge old kernels and their boot entries"

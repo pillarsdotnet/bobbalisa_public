@@ -173,6 +173,84 @@ sources_obsolete:
 # 30-second reconnect loop triggers every 20-40 minutes. Fixed upstream; the
 # installer's 37.0.1 survives the same churn.
 # https://bugs.launchpad.net/ubuntu/+source/android-platform-tools/+bug/2172431
+# Whether this host has a GPU. True everywhere by default, because getting it
+# wrong the other way purges a workstation's graphics stack; a host that has
+# none sets it false in host_vars/<hostname>.yml.
+#
+# Not detected from facts. A KVM guest still presents a VGA device and still
+# has /sys/class/drm/card0, so every cheap probe says "GPU" on exactly the
+# host this is for, and a wrong answer here is destructive.
+sources_gpu: true
+
+# Purged where sources_gpu is false, and added to sources_skip_packages there
+# so the install step does not put them back. Measured on racknerd
+# 2026-12-05: purging these four takes only libdisplay-info3 with them,
+# which nothing else wants once mesa-vulkan-drivers is gone.
+#
+# clinfo is the only one of the four that this role installs - it is in
+# sources_packages.common. The rest are leftovers from before roles/bootstrap
+# learned to derive bootstrap_gui from a running display manager, when a
+# headless VPS with the desktop metapackages installed counted as a desktop.
+#
+# WHAT IS DELIBERATELY NOT HERE, all of it measured on the same host:
+#
+# - The GL, EGL, GBM, DRM and Vulkan loader libraries. They are a dependency
+#   of software this host does use: libavutil60 (ffmpeg), libqt6gui6,
+#   libgstreamer-gl1.0-0, 1password, qemu-system-gui, x11-utils, webp,
+#   libskia146 and fwupd all pull part of the stack. A library that loads a
+#   GPU driver at runtime and falls back to software costs nothing idle.
+# - The ROCm runtime (libamd-comgr3-rocm, libamdhip64-7, libhsa-runtime64-1,
+#   libhsakmt1). Ubuntu builds UCX against ROCm, so libucx0 and libucc1
+#   depend on HIP and OpenMPI depends on them: purging the four removes 18
+#   packages, OpenMPI, HDF5, FFTW and xmds2 among them.
+# - linux-firmware-amd-graphics and the other -graphics firmware. Each is a
+#   dependency of the linux-firmware metapackage, which linux-image-generic
+#   depends on, so purging one proposes removing the kernel metapackage.
+# - ubuntu-drivers-common, which ubuntu-server-minimal depends on. Its two
+#   services are masked instead; see sources_gpu_services.
+# - plymouth. It draws on a text console where there is no KMS device, so it
+#   is not GPU-dependent, and it owns boot-time units a purge would disturb.
+# - colord, which looks like a GPU package and is not. It manages ICC colour
+#   profiles for printers and scanners as well as displays, cups and
+#   cups-daemon recommend it, and purging it proposed taking the whole
+#   scanner stack - sane-utils, libsane1, libgphoto2, sane-airscan - with it.
+#   This host runs cups.
+sources_gpu_packages:
+  - "clinfo"
+  - "gpu-screen-recorder-cli"
+  - "gpu-screen-recorder-service"
+  - "mesa-vulkan-drivers"
+
+# Masked where sources_gpu is false. MASKED, not merely disabled: one of
+# these belongs to a package already purged by hand and another to a package
+# this list purges, and masking is what keeps them from running if anything
+# reinstalls one.
+#
+# gpu-manager and ubuntu-drivers are the pair that cannot be purged, because
+# ubuntu-server-minimal depends on ubuntu-drivers-common. Both were enabled
+# and inactive on racknerd; gpu-manager writes an xorg.conf for hybrid
+# graphics and ubuntu-drivers looks for proprietary drivers to install.
+#
+# Both were measured inactive, so masking them changes nothing that is
+# running - it stops the next boot from starting either.
+#
+# switcheroo-control is listed although the package is already gone: it is
+# the dbus service that arbitrates between two GPUs, and masking the unit
+# means a reinstall cannot quietly start it.
+#
+# colord.service is NOT here. It is wanted by cups, and the daemon handles
+# printer and scanner profiles, not just display ones.
+sources_gpu_services:
+  - "gpu-manager.service"
+  - "switcheroo-control.service"
+  - "ubuntu-drivers.service"
+
+# The same, for units that live in the user manager rather than the system
+# one. Masked --global, which covers every user including ones created later.
+# gpu-screen-recorder-service ships this and enables it by default.
+sources_gpu_user_services:
+  - "gpu-screen-recorder.service"
+
 sources_purge_packages:
   - "adb"
   - "android-sdk"
