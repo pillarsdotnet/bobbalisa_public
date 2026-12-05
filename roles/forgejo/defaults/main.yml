@@ -477,6 +477,37 @@ forgejo_runner_labels:
 forgejo_runner_instance_url: ""
 forgejo_runner_timeout: "3h"
 
+# HOW LONG A RESTART MAY WAIT FOR A RUNNING JOB - one value behind both halves
+# of that promise: the runner's own shutdown_timeout and the unit's
+# TimeoutStopSec.
+#
+# This was forgejo_runner_timeout, 3h, until 2026-12-05, which made the claim
+# in the config template false. The runner waited 3h; the unit set no
+# TimeoutStopSec, so systemd's default 90s decided, and systemd won. That
+# evening on racknerd a comment-only edit to the config template fired the
+# restart handler, systemd sent SIGKILL at 90s, koreader task 2099 was marked
+# cancelled and its build container was left running, orphaned, for 38
+# minutes. A promise one of the two sides does not know about is not a
+# setting, it is a comment.
+#
+# 10m rather than 3h because the number has to be one an unattended converge
+# may block on. At 3h a restart can stall a run for an afternoon; at 90s the
+# promise is a lie. A build still going after ten minutes is cancelled and
+# restartable, which is the trade made knowingly rather than by default.
+#
+# Whole number with an s, m or h suffix: systemd's time spans and Go's
+# duration parser agree on that form and on little else - systemd reads a
+# bare number as seconds, Go rejects it outright. Asserted in tasks/runner.yml
+# rather than trusted, because the unit arithmetic below depends on the
+# suffix.
+forgejo_runner_shutdown_timeout: "10m"
+
+# SECONDS ADDED TO THE ABOVE for the unit's TimeoutStopSec, so systemd is the
+# outer bound and never the one that decides. Big enough that a runner
+# reporting a cancelled job's result to the forge finishes doing so, small
+# enough that a wedged daemon is still killed promptly.
+forgejo_runner_stop_grace: 30
+
 # systemd MemoryMax for the runner DAEMON. Empty leaves it unbounded.
 #
 # Worth being exact about what this does and does not bound, because the

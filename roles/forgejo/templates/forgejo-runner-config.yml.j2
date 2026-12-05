@@ -26,9 +26,10 @@ runner:
   env_file: ".env"
   timeout: "{{ forgejo_runner_timeout }}"
   # Let a job finish when the daemon is asked to stop, rather than cancelling
-  # it. The same value as the job timeout, so restarting the runner never
-  # truncates a build that was going to succeed.
-  shutdown_timeout: "{{ forgejo_runner_timeout }}"
+  # it at once. HALF OF A PAIR: the unit's TimeoutStopSec has to be larger
+  # than this or systemd ends the wait before the runner does, which is
+  # exactly what happened on 2026-12-05. See forgejo_runner_shutdown_timeout.
+  shutdown_timeout: "{{ forgejo_runner_shutdown_timeout }}"
   insecure: false
   # A VARIABLE because forgejo_fetch_task_wait_timeout must stay under it; the
   # forge holds a request open for that long, and a runner that gives up first

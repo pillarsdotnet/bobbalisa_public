@@ -8,6 +8,30 @@
 # only if .runner is absent, and leaves it alone afterwards - re-registering
 # would appear in the forge as a second runner and orphan the first.
 
+# FIRST, because the unit template does arithmetic on this value and a
+# converge that is going to render a wrong TimeoutStopSec should fail before
+# it has installed, written or restarted anything.
+#
+# The suffix is what matters. systemd reads a bare "600" as seconds and Go's
+# duration parser rejects it, so a value without one would give the runner and
+# systemd two different ideas of the same setting - which is the failure this
+# variable exists to end.
+- name: "Prove the stop timeout is written in a form both halves agree on"
+  ansible.builtin.assert:
+    fail_msg: >-
+      forgejo_runner_shutdown_timeout
+      ({{ forgejo_runner_shutdown_timeout }}) must be a whole number with an
+      s, m or h suffix. It is read by two parsers that disagree about every
+      other form: the runner's Go duration parser rejects a bare number, and
+      systemd reads one as seconds.
+    quiet: true
+    success_msg: >-
+      a job gets {{ forgejo_runner_shutdown_timeout }} to finish, and systemd
+      waits {{ forgejo_runner_stop_grace }}s longer than that
+    that:
+      - "forgejo_runner_shutdown_timeout is match('^[0-9]+[smh]$')"
+      - "forgejo_runner_stop_grace | int > 0"
+
 # THE PACKAGED RUNNER, as the forge itself is, and no longer a download into
 # /usr/local/bin. The package is built in pillarsdotnet/forgejo-runner-debian
 # and published to this account's Debian registry; the sources role supplies

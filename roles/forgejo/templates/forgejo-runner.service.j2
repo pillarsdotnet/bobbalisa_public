@@ -18,6 +18,29 @@ WorkingDirectory={{ forgejo_runner_home }}
 ExecStart={{ forgejo_runner_binary }} daemon -c {{ forgejo_runner_home }}/config.yml
 Restart=always
 RestartSec=5s
+
+# THE OUTER BOUND ON A GRACEFUL STOP, and the whole reason this line exists:
+# without it systemd uses DefaultTimeoutStopSec, 90s on this distribution,
+# and sends SIGKILL at 90s however long the runner was told it could wait.
+# The runner's shutdown_timeout was 3h, so the configuration promised a job
+# could finish and systemd ended it ninety seconds into the stop. Measured on
+# racknerd 2026-12-05: "code=killed, status=9/KILL", result 'timeout', a build
+# 38 minutes old marked cancelled, and its container left running orphaned.
+#
+# shutdown_timeout PLUS A GRACE MARGIN rather than the same number. Equal
+# values are a race: the runner finishes waiting and systemd fires at the
+# same instant, and whichever lands first decides whether the job's result
+# is reported. The margin leaves the runner's own graceful stop as the thing
+# that ends the job and systemd as the backstop for a daemon that is wedged.
+#
+# Written in seconds because the margin is arithmetic. The variable itself
+# carries an s, m or h suffix - the one form systemd's time spans and Go's
+# duration parser read alike - and tasks/runner.yml asserts that, so an
+# unexpected suffix fails the converge instead of rendering a wrong number
+# here. The lookup below would raise on it in any case.
+{% set _stop_mult = {'s': 1, 'm': 60, 'h': 3600} %}
+{% set _stop_secs = forgejo_runner_shutdown_timeout[:-1] | int * _stop_mult[forgejo_runner_shutdown_timeout[-1]] %}
+TimeoutStopSec={{ _stop_secs + forgejo_runner_stop_grace }}s
 {% if forgejo_runner_memory_max | length > 0 %}
 
 # Bounds the runner DAEMON only, and that is worth stating because it is easy
