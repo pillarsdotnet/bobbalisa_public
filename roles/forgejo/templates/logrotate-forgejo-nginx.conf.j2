@@ -1,0 +1,35 @@
+# Managed by ansible (roles/forgejo). Do not edit by hand.
+#
+# A STANZA OF ITS OWN, because the stock nginx stanza globs
+# /var/log/nginx/*.log and this file ends in .log.gz. nginx compresses the
+# stream itself - gzip=1 on the access_log directive - so the name carries
+# that extension and the glob misses it. Measured on racknerd 2026-12-05:
+# 15 MB and 177926 lines in the 10.6 hours since the split went in, with
+# nothing to truncate it ever, and "logrotate -d" naming the file zero times.
+#
+# It cannot simply be added to the stock stanza either, because that one
+# compresses and this file must not be compressed twice. Hence a separate
+# file, which also keeps the change out of a dpkg conffile.
+{{ forgejo_nginx_refused_log }} {
+    daily
+    missingok
+    rotate {{ forgejo_nginx_refused_log_keep }}
+    # NOT compress. nginx is already writing a gzip stream here, so a second
+    # pass would spend CPU to gain nothing and leave a .log.gz.gz that no
+    # single zcat can read.
+    nocompress
+    notifempty
+    # Matching the stock stanza. nginx created this file itself the first
+    # time, as 0644 www-data root, which is wider than anything else in the
+    # directory and owned by the wrong group for the adm readers.
+    create 0640 www-data adm
+    sharedscripts
+    # NOT copytruncate. nginx holds the descriptor and is mid-gzip-stream:
+    # truncating under it corrupts the tail and leaves the next write at the
+    # old offset, so the file reads as garbage from the cut onwards. Renaming
+    # and then telling nginx to reopen starts a fresh stream, which is the
+    # only way to end up with a file that decompresses end to end.
+    postrotate
+        invoke-rc.d nginx rotate >/dev/null 2>&1
+    endscript
+}

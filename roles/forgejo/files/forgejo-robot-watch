@@ -46,6 +46,7 @@ Writes an nginx include of "deny" lines. Nothing is blocked without --apply.
 from __future__ import annotations
 
 import argparse
+import gzip
 import ipaddress
 import json
 import re
@@ -92,16 +93,25 @@ def parse_robots(text: str) -> list[re.Pattern]:
     return pats
 
 
+def _is_gzip(p: Path) -> bool:
+    """Report whether the file starts with the gzip magic bytes.
+
+    SNIFFED, NOT TAKEN FROM THE EXTENSION. nginx compresses the refusal log
+    itself, so that file is named .log.gz and logrotate renames it to
+    .log.gz.1 - a gzip file whose extension is ".1". Testing the extension
+    opened it as text, matched no line against the log format and reported
+    nothing: a silent blind spot rather than an error. Two bytes per file.
+    """
+    with p.open("rb") as fh:
+        return fh.read(2) == b"\x1f\x8b"
+
+
 def read_logs(paths: list[Path], since: float):
     for p in paths:
         if not p.exists():
             continue
-        opener = open
-        if p.suffix == ".gz":
-            import gzip
-
-            opener = gzip.open
         try:
+            opener = gzip.open if _is_gzip(p) else open
             with opener(p, "rt", errors="replace") as fh:
                 for line in fh:
                     m = LOG_RE.match(line)
@@ -113,7 +123,13 @@ def read_logs(paths: list[Path], since: float):
                         continue
                     if when >= since:
                         yield when, m["ip"], m["path"], m["ua"]
-        except OSError as exc:
+        # EOFError as well as OSError: the refusal log is a gzip stream nginx
+        # is still writing, so a read that catches it between a flush and the
+        # end of a member raises "Compressed file ended before the
+        # end-of-stream marker was reached", which is not an OSError. The
+        # lines already yielded stand; only the unfinished tail is lost, and
+        # the next run reads it.
+        except (OSError, EOFError) as exc:
             print(f"warning: {p}: {exc}", file=sys.stderr)
 
 

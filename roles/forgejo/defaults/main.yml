@@ -418,6 +418,19 @@ forgejo_runner_home: "/var/lib/forgejo-runner"
 # serves this estate's authoritative DNS and its mail.
 forgejo_runner_capacity: 1
 
+# How often an idle runner asks the forge for work. Ten seconds, against the
+# 2s generate-config ships.
+#
+# This is the whole cost of an idle runner, because nothing pushes a job:
+# Forgejo dispatches only in answer to a FetchTask poll. At 2s that was 43200
+# requests a day through nginx, 82.7% of the lines in the access log and
+# every one of them a 200 saying there was nothing to do. At 10s it is 8640,
+# and the price is that a job can sit up to 8s before a runner notices it.
+#
+# Worth revisiting if forgejo/forgejo#3998 ever lands - it tracks replacing
+# the poll with long polling or a socket, and has been open since 2024.
+forgejo_runner_fetch_interval: "10s"
+
 # The runs-on labels this runner offers. Copied from homelab's registration so
 # that a workflow which ran there needs no edit to run here.
 forgejo_runner_labels:
@@ -726,3 +739,39 @@ forgejo_tarpit_inject_before: "</body>"
 # forgejo_nginx_require_cred splits them out.
 forgejo_nginx_access_log: "/var/log/nginx/access.log"
 forgejo_nginx_refused_log: "/var/log/nginx/forgejo-refused.log.gz"
+
+# How many rotated refusal logs to keep. Fourteen, matching the stock nginx
+# stanza, which this file cannot be covered by: that one globs *.log and this
+# name ends in .log.gz, so until 2026-12-05 the file was never rotated at all
+# and had reached 15 MB in half a day.
+forgejo_nginx_refused_log_keep: 14
+
+# Drop delaycompress from the stock nginx stanza, so a rotated log is
+# compressed on the spot rather than one run later.
+#
+# What it buys is disk: access.log.1 was sitting at 149 MB uncompressed,
+# easily the largest file under /var/log, against 31 MB for the generation
+# before it. What delaycompress is FOR is a writer that keeps the old
+# descriptor open and would have its data compressed out from under it, and
+# nginx is not one - the postrotate reopens the files, which is the supported
+# path and what the stock stanza already relies on for the rename.
+#
+# This edits a dpkg conffile, so an nginx upgrade that ships a new one will
+# prompt rather than replace it silently. That is the cost of the setting
+# living in a packaged file with no include mechanism to override it.
+forgejo_nginx_logrotate_delaycompress: false
+
+# Paths nginx does not log, beyond the refusals the credential test splits
+# off. EXACT MATCHES against $request_uri.
+#
+# The runner's task poll is here because it is almost the whole log and says
+# nothing: 3898 of 4711 lines on 2026-12-05, every one a 200 reporting no
+# work. Raising forgejo_runner_fetch_interval cuts how many there are; this
+# keeps the rest out of the file the robot watcher reads.
+#
+# MATCHED ON PATH, NOT USER AGENT. A user agent is whatever the client types:
+# ClaudeBot's string was already arriving from three addresses outside
+# Anthropic's range, one of them asking for /wp-login.php. Keying suppression
+# on an agent would let anyone go unlogged by claiming to be the runner.
+forgejo_nginx_unlogged_paths:
+  - "/api/actions/runner.v1.RunnerService/FetchTask"

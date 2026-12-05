@@ -31,7 +31,17 @@ runner:
   shutdown_timeout: "{{ forgejo_runner_timeout }}"
   insecure: false
   fetch_timeout: "30s"
-  fetch_interval: "2s"
+  # TEN SECONDS, not the two generate-config ships. Forgejo has no push or
+  # long-poll dispatch - every job starts because a runner asked - so this
+  # interval is the whole cost of an idle runner. At 2s it was 30 requests a
+  # minute, 43200 a day, 82.7% of the lines and 80.7% of the bytes in nginx's
+  # access log, all of them a 200 saying there was nothing to do. At 10s it
+  # is 8640 a day, and a job waits up to 8s longer to start.
+  #
+  # Upstream's tracking issue for replacing the loop is forgejo/forgejo#3998,
+  # open since 2024; the one attempt at long polling, PR #3217, was closed
+  # unmerged in June 2024 and its branch deleted.
+  fetch_interval: "{{ forgejo_runner_fetch_interval }}"
   report_interval: "1s"
   # Empty means "use what .runner carries", which is what registration wrote
   # from forgejo_runner_labels. Setting them here would quietly outrank it.

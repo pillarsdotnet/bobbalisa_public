@@ -116,12 +116,31 @@ map $forgejo_repo_web$forgejo_has_cred $forgejo_refuse {
     "10"    1;
 }
 
+# Paths kept out of the access log whatever their outcome. The runner's task
+# poll is the one that matters: 3898 of 4711 lines on 2026-12-05, each a 200
+# reporting no work, which buried the 813 lines of real traffic underneath
+# them.
+#
+# $request_uri, so the key is the path as the client sent it, and an exact
+# match rather than a prefix: this suppresses one endpoint, not everything
+# the runner protocol might add later. Querystrings would defeat the match,
+# and FetchTask sends none.
+map $request_uri $forgejo_unlogged_path {
+    default 0;
+{% for path in forgejo_nginx_unlogged_paths %}
+    "{{ path }}" 1;
+{% endfor %}
+}
+
 # The inverse, for the split access log. nginx takes an if= on access_log, so
 # the refusals can go to their own file instead of burying the real traffic:
 # the main log was running at 114 MB a day, most of it refusals.
-map $forgejo_refuse $forgejo_logged {
-    0 1;
-    1 0;
+#
+# Two keys concatenated, so logging needs BOTH to be 0 - the default branch
+# covers "a refusal", "a suppressed path" and "both at once" together.
+map $forgejo_refuse$forgejo_unlogged_path $forgejo_logged {
+    default 0;
+    "00"    1;
 }
 
 # SUB_FILTER CANNOT MATCH A COMPRESSED BODY, so the maze links can only be

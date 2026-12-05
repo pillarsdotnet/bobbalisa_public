@@ -5,6 +5,49 @@
     name: "nginx"
     state: "present"
 
+# AFTER nginx, which ships the stanza this one sits alongside, and before
+# the vhost, so the file nginx is about to start writing is covered from its
+# first line rather than from the next deploy.
+- name: "Rotate the refusal log, which the stock nginx stanza misses"
+  ansible.builtin.template:
+    dest: "/etc/logrotate.d/forgejo-nginx"
+    group: "root"
+    mode: "u=rw,g=r,o=r"
+    owner: "root"
+    src: "logrotate-forgejo-nginx.conf.j2"
+  when: "forgejo_nginx_require_cred | bool"
+
+# backrefs, so a run that finds nothing to match leaves the file alone
+# instead of appending the line to the end of it - which in a logrotate
+# config would land outside every stanza and change nothing, silently.
+#
+# The line is commented rather than removed so the diff an nginx upgrade
+# prompts about says what was changed and by whom.
+- name: "Compress a rotated nginx log on the spot, not a run later"
+  ansible.builtin.lineinfile:
+    backrefs: true
+    line: "\t# delaycompress  # dropped by ansible (roles/forgejo)"
+    path: "/etc/logrotate.d/nginx"
+    regexp: "^\\s*delaycompress\\s*$"
+  when: "not forgejo_nginx_logrotate_delaycompress | bool"
+
+# A stanza that does not match its file is the failure this whole change is
+# about, and it is invisible: logrotate reports success having done nothing.
+# So assert that logrotate names the file, rather than trusting the glob.
+#
+# STDERR, NOT STDOUT. logrotate --debug writes every one of its debug lines
+# to stderr and leaves stdout empty, so a check against stdout fails for a
+# working stanza; measured on racknerd 2026-12-05, where it did.
+- name: "Prove logrotate now sees the refusal log"
+  ansible.builtin.command:
+    argv: ["logrotate", "--debug", "/etc/logrotate.d/forgejo-nginx"]
+  changed_when: false
+  failed_when: >-
+    "considering log " ~ forgejo_nginx_refused_log
+    not in forgejo_logrotate_debug.stderr
+  register: "forgejo_logrotate_debug"
+  when: "forgejo_nginx_require_cred | bool"
+
 # Before the vhost, which references the variable this defines: nginx fails
 # to load a configuration using an undefined variable, so the order matters.
 # This file carries far more than the user-agent map now: the credential

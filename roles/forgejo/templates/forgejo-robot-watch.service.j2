@@ -25,9 +25,20 @@ After=nginx.service forgejo.service
 Type=oneshot
 # Needs root: it reads nginx's logs, writes an include under /etc/nginx and
 # reloads the service.
+# BOTH NAMES FOR THE PREVIOUS GENERATION, because dropping delaycompress
+# means a rotated log is access.log.1.gz immediately rather than a run later.
+# The script skips a path that does not exist without a word, so listing both
+# costs nothing and reads whichever one is there. Listing only the plain name
+# would have silently cut the window short on the run after each rotation -
+# the kind of gap that loses a robot rather than inventing one.
 ExecStart=/usr/local/sbin/forgejo-robot-watch \
     --log /var/log/nginx/access.log \
     --log /var/log/nginx/access.log.1 \
+    --log /var/log/nginx/access.log.1.gz \
+{% if forgejo_nginx_require_cred %}
+    --log {{ forgejo_nginx_refused_log }} \
+    --log {{ forgejo_nginx_refused_log }}.1 \
+{% endif %}
     --robots-url http://{{ forgejo_http_addr }}:{{ forgejo_http_port }}/robots.txt \
     --window {{ forgejo_robot_watch_window }} \
     --min-hits {{ forgejo_robot_watch_min_hits }} \
