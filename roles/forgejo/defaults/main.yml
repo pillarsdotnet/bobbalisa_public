@@ -706,6 +706,22 @@ forgejo_tarpit_drain_interval: "60s"
 forgejo_tarpit_manage_robots: true
 forgejo_tarpit_robots_out: "/var/www/forgejo-robots/robots.txt"
 
+# EXTRA Disallow LINES, appended to the forge's own by the daily refresh.
+#
+# The forge ships "Disallow: /explore/*?*", which covers a filtered explore
+# page and not the bare one, so /explore/users and /explore/repos stay
+# crawlable - and the first of them is a directory of this instance's
+# accounts, reachable with no credential at about 31 KB a render.
+#
+# Disallowing them does two things at once. A crawler that honours robots.txt
+# stops asking, which is the polite half; and one that asks anyway has
+# violated robots.txt, which is exactly the signal forgejo-robot-watch and the
+# maze already judge a client by. Written verbatim into the file, so a
+# trailing slash here means a trailing slash there.
+forgejo_tarpit_robots_extra_disallow:
+  - "/explore/users"
+  - "/explore/repos"
+
 # nftables placement. A table of this role's own, because ufw here drives
 # iptables-nft and rewrites "table ip filter" wholesale on reload.
 forgejo_tarpit_nft_table: "forgejo_tarpit"
@@ -799,6 +815,33 @@ forgejo_nginx_refused_title: "Sign in required"
 forgejo_nginx_refused_body: >-
   <p>Every repository here is private at the moment. Sign in to continue.</p>
   <p><a href="/user/login">Sign in</a></p>
+
+# THE SAME TREATMENT FOR THE 404, which is the response most of the traffic
+# actually gets. The refusal above covers a blocked agent and a private
+# repository page; everything else arriving at a path that does not exist got
+# the forge's "Not found." - 11 bytes of text/plain with no </body>, so no
+# entrances. Measured 2026-12-04: 17172 of 20000 consecutive requests were
+# 404s and 99.8% of addresses never saw an HTML page at all.
+#
+# Reads sensibly to a person for the same reason the refusal does: a mistyped
+# URL from somebody with an account lands here, and for them the entrances
+# expand to nothing.
+forgejo_nginx_notfound_title: "Not found"
+forgejo_nginx_notfound_body: >-
+  <p>There is nothing at this address.</p>
+  <p><a href="/">Go to the front page</a></p>
+
+# REFUSE THE SITEMAP rather than let the forge serve it. Three paths answer
+# 200 - /sitemap.xml, and a sitemap-N.xml under each /explore/<kind>/ - and on
+# an instance whose every repository is private the only thing they advertise
+# is the user directory: the index points at /explore/users/sitemap-1.xml,
+# which carries an account's profile URL and a lastmod timestamp.
+#
+# Off would be the right value on a forge with public repositories that wants
+# them indexed. Here it is on, and the 404 it returns goes through the same
+# handler as any other, so a crawler asking for a map of the site receives the
+# maze entrances instead of one.
+forgejo_nginx_block_sitemap: true
 
 # The literal string the maze links are injected before. nginx's sub_filter
 # does literal matching only, so this cannot be a pattern.

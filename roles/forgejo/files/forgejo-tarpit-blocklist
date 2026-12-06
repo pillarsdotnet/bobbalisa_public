@@ -702,13 +702,20 @@ def cmd_rotate(con: sqlite3.Connection, args: argparse.Namespace) -> int:
 
 
 def refresh_robots(args: argparse.Namespace) -> int:
-    """Serve the forge's own robots.txt with the maze added to it.
+    """Serve the forge's own robots.txt with the maze and extras added to it.
 
     The forge's file carries 56 Disallow lines and gains more across
     upgrades, so this reads the live one and appends rather than shipping a
     replacement that would silently fall behind. On a failure it leaves
     whatever is already there: a robots.txt that has lost the forge's rules
     is worse than one that is a day stale.
+
+    --extra-disallow adds paths the forge itself does not disallow. The forge
+    ships "Disallow: /explore/*?*", which covers a filtered explore page and
+    not the bare one, so /explore/users and /explore/repos stay crawlable and
+    the user directory is reachable - see forgejo_tarpit_robots_extra_disallow.
+    Each is written exactly as given, so a caller decides whether a rule is a
+    prefix with a trailing slash or not.
     """
     import urllib.request
 
@@ -721,20 +728,25 @@ def refresh_robots(args: argparse.Namespace) -> int:
     if "Disallow:" not in upstream:
         print(f"warning: {args.robots_url} carried no Disallow lines, keeping the old file")
         return 0
-    rule = f"Disallow: /{args.prefix}/"
-    if rule in upstream:
-        out = upstream
-    else:
+    # The maze first, then whatever the caller named. Anchored line matching
+    # rather than a substring test: "Disallow: /explore/users" is a substring
+    # of no rule the forge ships, but a future one could contain it and the
+    # rule would then be silently skipped.
+    out = upstream
+    for path in [f"/{args.prefix}/"] + [p.strip() for p in args.extra_disallow if p.strip()]:
+        rule = f"Disallow: {path}"
+        if re.search(rf"(?im)^{re.escape(rule)}\s*$", out):
+            continue
         # Inserted immediately after the wildcard agent line, so it lands
         # inside the block that applies to everything.
         out = re.sub(
             r"(?im)^(User-agent:\s*\*\s*)$",
             r"\1\n" + rule,
-            upstream,
+            out,
             count=1,
         )
         if rule not in out:
-            out = f"User-agent: *\n{rule}\n\n{upstream}"
+            out = f"User-agent: *\n{rule}\n\n{out}"
     Path(args.robots_out).write_text(out, encoding="utf-8")
     print(f"change: robots.txt refreshed, {out.count('Disallow:')} Disallow lines")
     return 0
@@ -763,6 +775,12 @@ def main() -> int:
     ap.add_argument("--links-conf", default="/etc/nginx/forgejo-trap-links.conf")
     ap.add_argument("--robots-out", default="")
     ap.add_argument("--robots-url", default="http://127.0.0.1:3000/robots.txt")
+    ap.add_argument(
+        "--extra-disallow",
+        action="append",
+        default=[],
+        help="extra robots.txt Disallow path, repeatable; written verbatim",
+    )
     ap.add_argument("--allow", action="append", default=[], help="CIDR never blocked")
     ap.add_argument("--allow-host", action="append", default=[], help="name resolved every run")
     ap.add_argument("--access-log", action="append", default=[], help="nginx log for report")

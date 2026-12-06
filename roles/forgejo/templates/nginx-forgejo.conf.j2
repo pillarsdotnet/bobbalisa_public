@@ -1,6 +1,30 @@
 # Managed by ansible (roles/forgejo).
 # TLS terminates here and the forge is proxied on loopback; see
 # forgejo_http_addr for why it is not exposed directly.
+#
+# The two blocks below exist so a string used in more than one place has one
+# definition. "trap_links" is the maze entrance expansion, wanted by the 403
+# refusal, the 404 page and the sub_filter on a 200; "proxy_common" is the
+# directive set shared by "location /" and "location /api/", which differ in
+# one directive and must not drift in the others. Jinja renders both, so nginx
+# never sees the indirection.
+{% set trap_links %}{% if forgejo_tarpit_enabled %}{% for n in range(1, forgejo_tarpit_link_chunks | int + 1) %}$forgejo_trap_links_{{ n }}{% endfor %}{% endif %}{% endset %}
+{%- set proxy_common %}
+        proxy_pass http://{{ forgejo_http_addr }}:{{ forgejo_http_port }};
+        # 1.1, not the proxy default of 1.0: keepalive to the backend, and
+        # chunked request bodies, which large package uploads use.
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # git pushes and large package uploads stream for a long time on a
+        # slow link; the 60s default cuts them off mid-transfer.
+        proxy_connect_timeout 60s;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+        proxy_request_buffering off;
+{%- endset %}
 {% if forgejo_tls_cert | length > 0 %}
 server {
     listen 80;
@@ -95,7 +119,7 @@ server {
     # upstream, so setting it is safe.
     default_type text/html;
     if ($forgejo_refuse) {
-        return 403 '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{{ forgejo_nginx_refused_title }}</title></head><body><h1>{{ forgejo_nginx_refused_title }}</h1>{{ forgejo_nginx_refused_body | trim }}{% if forgejo_tarpit_enabled %}{% for n in range(1, forgejo_tarpit_link_chunks | int + 1) %}$forgejo_trap_links_{{ n }}{% endfor %}{% endif %}</body></html>';
+        return 403 '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{{ forgejo_nginx_refused_title }}</title></head><body><h1>{{ forgejo_nginx_refused_title }}</h1>{{ forgejo_nginx_refused_body | trim }}{{ trap_links }}</body></html>';
     }
 
     # The refusals go to their own file so they stop burying the real
@@ -147,6 +171,74 @@ server {
     }
 
 {% endif %}
+    # THE 404 CARRIES THE ENTRANCES TOO, and of the responses that can carry
+    # them this is the one that matters. Measured 2026-12-04, minutes after the
+    # maze went live: 17172 of 20000 consecutive requests were 404s, and of
+    # 16992 distinct addresses only 32 - 0.19% - ever received an HTML page,
+    # because the forge answers an unknown path with "Not found.", 11 bytes of
+    # text/plain carrying no </body> for sub_filter to work on. The 403 above
+    # fixed that for blocked agents; this fixes it for the rest of the traffic,
+    # which is merely asking for things that are not here.
+    #
+    # proxy_intercept_errors in "location /" is what routes the forge's own 404
+    # to the handler below, and only 404: no other status is named here, so a
+    # 500 still reaches the client as the forge wrote it.
+    error_page 404 @trap404;
+
+    # No access_log of its own, deliberately. nginx logs a request once, using
+    # the location it ended in, so anything set here would decide how every
+    # 404 on this vhost is logged - and those 404s are the record the tarpit
+    # and forgejo-robot-watch are both read from.
+    location @trap404 {
+        # "types { }" EMPTIES THE MIME MAP for this location, and without it
+        # the entrances are wasted on the paths most worth catching.
+        # default_type is only a fallback: nginx resolves a type from the
+        # request's extension first, so /ads.txt came back as text/plain and
+        # /sitemap.xml as text/xml, both carrying an HTML body. Measured
+        # 2026-12-06, 16460 bytes of maze mislabelled as plain text - which a
+        # crawler has no reason to parse for links, and a browser renders as
+        # source. With the map empty there is no extension to resolve and
+        # default_type decides.
+        types { }
+        default_type text/html;
+        charset utf-8;
+        return 404 '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{{ forgejo_nginx_notfound_title }}</title></head><body><h1>{{ forgejo_nginx_notfound_title }}</h1>{{ forgejo_nginx_notfound_body | trim }}{{ trap_links }}</body></html>';
+    }
+
+{% if forgejo_nginx_block_sitemap %}
+    # THE SITEMAP, REFUSED HERE rather than served by the forge. On an instance
+    # whose every repository is private the only thing it advertises is the
+    # user directory: /sitemap.xml is an index pointing at
+    # /explore/users/sitemap-1.xml, which carries an account's profile URL and
+    # a lastmod timestamp. Measured 2026-12-05 over fourteen days: 79 external
+    # requests for /sitemap.xml from 55 addresses, plus about thirty for
+    # variant spellings - sitemap-products.xml among them - that only a scanner
+    # would try.
+    #
+    # Matches just the three paths that answered 200; every other spelling
+    # already 404s at the forge and now reaches the handler above anyway. This
+    # return goes through error_page too, so a crawler that asked for a map of
+    # the site is handed the entrances instead of one.
+    location ~ ^/(?:sitemap\.xml|explore/[^/]+/sitemap-[0-9]+\.xml)$ {
+        return 404;
+    }
+
+{% endif %}
+    # THE API AND THE PACKAGE REGISTRY, a separate block for one directive.
+    #
+    # proxy_intercept_errors MUST stay off here. Every host in this estate
+    # installs forgejo and forgejo-runner from the Debian registry under
+    # /api/packages/, apt meets 404s there as a matter of course - a missing
+    # by-hash index, an optional InRelease - and an API client json-decodes
+    # what it is handed. Replacing those bodies with an HTML maze page would
+    # break the fleet's own package source to put trap links somewhere no
+    # crawler looks. The archive limit_req is absent for a similar reason: its
+    # key is empty away from the archive paths, so it never applied here.
+    location /api/ {
+        proxy_intercept_errors off;
+{{ proxy_common }}
+    }
+
     location / {
         # Applies to archive downloads ONLY: $forgejo_archive_key is empty for
         # every other URI and nginx skips limit_req on an empty key, so the
@@ -160,20 +252,10 @@ server {
         # of. See the maps in conf.d/forgejo-blocked-agents.conf.
         limit_req zone=forgejo_archive burst={{ forgejo_nginx_archive_burst }} nodelay;
         limit_req zone=forgejo_archive_total burst={{ forgejo_nginx_archive_total_burst }} nodelay;
-        proxy_pass http://{{ forgejo_http_addr }}:{{ forgejo_http_port }};
-        # 1.1, not the proxy default of 1.0: keepalive to the backend, and
-        # chunked request bodies, which large package uploads use.
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        # git pushes and large package uploads stream for a long time on a
-        # slow link; the 60s default cuts them off mid-transfer.
-        proxy_connect_timeout 60s;
-        proxy_read_timeout 600s;
-        proxy_send_timeout 600s;
-        proxy_request_buffering off;
+        # What sends the forge's bare "Not found." to @trap404 above. Scoped
+        # to this location rather than the server, so /api/ can opt out.
+        proxy_intercept_errors on;
+{{ proxy_common }}
 {% if forgejo_tarpit_enabled %}
 
         # ADVERTISE THE MAZE TO CREDENTIAL-FREE CLIENTS ONLY. The map in
@@ -193,7 +275,7 @@ server {
         # naming it again earns a "duplicate MIME type" warning on every
         # reload. sub_filter_once because each page carries one </body>.
         sub_filter_once on;
-        sub_filter "{{ forgejo_tarpit_inject_before }}" "{% for n in range(1, forgejo_tarpit_link_chunks | int + 1) %}$forgejo_trap_links_{{ n }}{% endfor %}{{ forgejo_tarpit_inject_before }}";
+        sub_filter "{{ forgejo_tarpit_inject_before }}" "{{ trap_links }}{{ forgejo_tarpit_inject_before }}";
 {% endif %}
     }
 }

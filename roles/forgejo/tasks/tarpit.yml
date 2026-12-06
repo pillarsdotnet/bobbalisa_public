@@ -167,6 +167,9 @@
     content: |
       User-agent: *
       Disallow: /{{ forgejo_tarpit_prefix }}/
+      {% for path in forgejo_tarpit_robots_extra_disallow %}
+      Disallow: {{ path }}
+      {% endfor %}
     dest: "{{ forgejo_tarpit_robots_out }}"
     force: false
     group: "root"

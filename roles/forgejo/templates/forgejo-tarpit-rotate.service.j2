@@ -29,6 +29,9 @@ ExecStart={{ forgejo_tarpit_blocklist_binary }} \
 {% if forgejo_tarpit_manage_robots %}
     --robots-out {{ forgejo_tarpit_robots_out }} \
     --robots-url http://{{ forgejo_http_addr }}:{{ forgejo_http_port }}/robots.txt \
+{% for path in forgejo_tarpit_robots_extra_disallow %}
+    --extra-disallow {{ path }} \
+{% endfor %}
 {% endif %}
     --apply \
     rotate

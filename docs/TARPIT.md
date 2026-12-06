@@ -211,6 +211,26 @@ matching only, so there is no opening tag to match; injecting after `</head>`
 would put content outside the body. The cost is that a crawler reading only
 the first few KB of a page would miss them.
 
+The entrances ride on three responses, and the 404 is the one that matters.
+`sub_filter` reaches a 200 only, and the refusal page covers a blocked agent,
+but of 20,000 consecutive requests measured on 2026-12-04 some 17,172 were
+404s and only 0.19% of addresses ever received a page with a `</body>` in it
+at all — the forge answers an unknown path with `Not found.`, 11 bytes of
+`text/plain`. `proxy_intercept_errors` in `location /` routes that status to a
+named location which returns the same entrances, so the surface that carries
+the traffic now carries them too.
+
+Two things that surface gets wrong if written the obvious way. `default_type`
+is not enough: `nginx` resolves a type from the request's extension first, so
+`/ads.txt` came back as `text/plain` and `/sitemap.xml` as `text/xml`, both
+with 16,460 bytes of maze in the body — mislabelled, which a crawler has no
+reason to parse and a browser renders as source. An empty `types { }` block
+clears the map so `default_type` decides. And `proxy_intercept_errors` must
+stay **off** under `/api/`: every host here installs from the Debian registry
+beneath that prefix, `apt` meets 404s there as a matter of course, and an API
+client decodes what it is handed, so replacing those bodies would break the
+fleet's package source to put links where no crawler looks.
+
 Maze pages gzip from 8,413 bytes to 1,756 on the wire, so a day of maze
 traffic at the arrival rate measured here is around 350 MB, falling as the
 pool saturates.
