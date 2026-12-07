@@ -379,6 +379,53 @@
   when: "sources_snap_packages | length > 0"
   tags:
     - "install_optional_packages"
+# MASKED AND NOT PURGED, and that is the point: lxd-installer exists to run
+# "snap install lxd" the first time somebody types lxc or lxd, so it is a snap
+# vector that outlives the purge above. It cannot simply be removed, because
+# ubuntu-server depends on it - "apt-get -s purge --auto-remove lxd-installer"
+# on racknerd takes ubuntu-server with it, and the install task above runs a
+# global autoremove, which is how orphaning a metapackage strips a host days
+# later on an unrelated run rather than at the moment of the mistake.
+#
+# NO "when" ON THE UNIT ITSELF, because masking a unit the host does not have
+# is a no-op: acermagic and bobse16 both report this socket not-found and mask
+# cleanly. Masking is also sufficient going forward - systemd refuses to start
+# a masked unit whatever still wants it.
+#
+# WHAT MASKING DOES NOT DO is stop a unit that is already running, and unlike
+# the GPU units above this one was ACTIVE when measured: racknerd on
+# 2026-12-06, enabled and listening on /run/lxd-installer.socket with
+# Accept=true. That one instance was stopped by hand the same day. Every host
+# from here on is masked before the socket can ever start.
+- name: "Mask the services that would install a snap on demand"
+  ansible.builtin.systemd_service:
+    masked: true
+    name: "{{ item }}"
+  loop: "{{ sources_snap_services }}"
+  when: "sources_snap_services | length > 0"
+  tags:
+    - "install_optional_packages"
+    - "requires_systemd"
+# PAM reads /etc/environment into every login session, so /snap/bin lands in
+# the PATH of every shell on the fleet - naming a directory that, with snapd
+# gone, does not exist on any host here. Harmless on its own. Left in place it
+# makes "echo $PATH" misreport what these hosts can run, and it is a standing
+# invitation to put something back there.
+#
+# "replace" AND NOT "lineinfile": the rest of that line is Ubuntu's own PATH
+# and none of this role's business, so this removes one element and rewrites
+# nothing else. A lineinfile would have to restate the whole PATH and would
+# then own it on every release that changes it.
+#
+# The second alternative covers /snap/bin arriving first in the list, where
+# the separator follows it instead of preceding it. Ubuntu puts it last on all
+# four hosts measured; the alternative costs nothing and means this does not
+# silently no-op if that ever changes.
+- name: "Strip /snap/bin from the system PATH"
+  ansible.builtin.replace:
+    path: "/etc/environment"
+    regexp: ':/snap/bin(?=[":]|$)|/snap/bin:'
+    replace: ""
 # MASKED AND NOTHING ELSE. "enabled" or "state" on a unit the host does not
 # have fails the module outright - "Could not find the requested service" -
 # and three of these units belong to packages the task above purges;

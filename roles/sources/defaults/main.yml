@@ -250,6 +250,11 @@ sources_snap_packages:
   - "plasma-discover-backend-snap"
   - "snapd"
 
+# Masked, not purged, and that distinction is the whole entry. See the
+# matching task in tasks/main.yml.
+sources_snap_services:
+  - "lxd-installer.socket"
+
 sources_gpu_packages:
   - "clinfo"
   - "gpu-screen-recorder-cli"
