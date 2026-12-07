@@ -54,19 +54,18 @@ sources_ubuntu_pockets:
 #     ("nightly"), steam ("beta stable"), toolchain (ubuntu-toolchain-r/test)
 #   - Launchpad PPAs, where any account can upload and nothing is reviewed by
 #     the Ubuntu archive: libreoffice-frexh, linux-wifi-hotspot, openshot,
-#     pipewire, tlp, wireplumber - and forgejo, Bob's own registry, which is
-#     self-hosted and just as unreviewed
+#     pipewire, tlp and wireplumber
 #   - third-party rebuilds and mirrors of someone else's software:
 #     github-desktop (an unofficial build mirrored at mirror.mwt.me), waydroid
 # Vendor repos for the vendor's own software (1password, acli, azure-cli,
 # docker, gcloud, github-cli, google-chrome, hashicorp, k8s, kitware,
-# microsoft-prod, mozilla, nodesource, puppet, slack, trivy, vscode) stay:
-# their provenance is accountable.
+# microsoft-prod, mozilla, puppet, slack, trivy, vscode) stay: their
+# provenance is accountable. Forgejo is enabled for VDI so Node.js can migrate
+# off NodeSource; see the VDI package exclusions below.
 # Note the "ubuntu" repo cannot be listed here - dropping it would leave the
 # host with no archive at all. To keep the archive but refuse its "-proposed"
 # pre-release pocket, narrow sources_ubuntu_pockets for that host.
 sources_vdi_skip_repos:
-  - "forgejo"        # Bob's own packages: nothing any distribution has reviewed
   - "github-desktop"
   - "libreoffice-frexh"
   - "linux-wifi-hotspot"
@@ -80,31 +79,20 @@ sources_vdi_skip_repos:
   - "waydroid"
   - "wireplumber"
 
-# Packages dropped under the "vdi" profile. Only those that exist *nowhere but*
-# a repo skipped above need listing: libreoffice, pipewire, tlp, obs-studio and
-# friends are in the Ubuntu archive too, so dropping their PPA just pins them
-# back to the distribution build rather than removing the software.
-#
-# THE REGISTRY-ONLY SET GREW ON 2026-12-03, when deb.griffo.io was removed.
-# headscale, lazyjira, ruff, rumdl and zellij were all carried there as well
-# as in the registry, so skipping the registry alone still left them a
-# candidate and none of them needed listing here. With that repository gone
-# the registry is their only source, and a vdi host - which skips the registry
-# via sources_vdi_skip_repos - would have found no candidate at all for five
-# packages, failing the whole "Install new packages" transaction rather than
-# just those five. No host carries the vdi profile today, so this was latent;
-# it is listed because the list is only useful if it is true.
+# Packages intentionally withheld under the "vdi" profile. Forgejo is
+# available there for the Node.js migration, but these optional tools remain
+# excluded so enabling that repository does not expand the VDI package set.
 sources_vdi_skip_packages:
-  - "fnm"              # only the forgejo registry carries it
-  - "headscale"        # only the forgejo registry carries it
-  - "helm"             # only the forgejo registry carries it
-  - "lazyjira"         # only the forgejo registry carries it
-  - "ruff"             # only the forgejo registry carries it
-  - "rumdl"            # only the forgejo registry carries it
+  - "fnm"
+  - "headscale"
+  - "helm"
+  - "lazyjira"
+  - "ruff"
+  - "rumdl"
   - "steam-launcher"   # repo.steampowered.com, "beta stable" suite
   - "steam-libs-amd64"
-  - "vale"             # only the forgejo registry carries it
-  - "zellij"           # only the forgejo registry carries it
+  - "vale"
+  - "zellij"
 
 # Stale files in /etc/apt/auth.conf.d/. sources_apt_auth has the same shape of
 # gap as sources_preferences below, and a worse consequence: the files hold
@@ -146,6 +134,9 @@ sources_obsolete:
   - "puppet-tools.sources"
   - "slack-jessie.sources"
   - "wireplumber-upstream.sources"
+  # Node.js is now provided by Forgejo; remove either old NodeSource filename.
+  - "nodesource.sources"
+  - "nodesource.list"
 
 # Packages purged before the install below, because apt cannot resolve them
 # away by itself. Each one owns a file under /usr/lib/android-sdk/platform-tools
@@ -469,8 +460,8 @@ sources_preferences:
     # package, though built and published, would never have been installed.
     # Chasing another repository's revision numbers is a race with no finish
     # line, and it fails silently: apt reports no error, it just prefers them.
-    # NodeSource is still here and still a repository this has to win against,
-    # so the pin outlives the repository that taught it.
+    # The estate's registry remains preferred over vendor repositories, so the
+    # pin outlives the specific repository that taught it.
     #
     # 990 AND NOT 1001, AND THE DIFFERENCE WAS MEASURED THE HARD WAY. Only a
     # priority above 1000 permits a DOWNGRADE, and 1001 was tried first on the
@@ -481,9 +472,10 @@ sources_preferences:
     # were left unconfigured including nodejs itself. npm went with it, because
     # the NodeSource package bundles npm and the Debian packaging splits it out.
     #
-    # 990 keeps the preference and removes that whole class of failure: this
-    # registry still outranks every other repository for a new install or an
-    # upgrade, and it can never downgrade a package that is already installed.
+    # 990 keeps the preference: this registry still outranks every other
+    # repository for a new install or an upgrade, and it can never downgrade a
+    # package that is already installed. The sources role removes the old
+    # Node.js package before upgrading, so dpkg can transfer corepack cleanly.
     # Where a downgrade IS wanted - taking a package over from another repo that
     # had a higher revision - do it once and explicitly:
     #
@@ -714,12 +706,6 @@ sources_repos:
       signed_by: "{{ sources_microsoft_keys }}"
       suites: "nightly"
       uris: "/repos/microsoft-ubuntu-mantic-prod"
-    nodesource:
-      comment: "NodeJS tools and software"
-      server: "https://deb.nodesource.com"
-      signed_by: "/gpgkey/nodesource-repo.gpg.key"
-      suites: "nodistro"
-      uris: "/node_24.x"
     puppet:
       comment: "Client-server configuration management"
       components: "puppet-tools"
