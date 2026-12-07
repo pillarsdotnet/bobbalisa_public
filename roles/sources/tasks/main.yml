@@ -273,6 +273,29 @@
     value: "false"
     vtype: "boolean"
   when: "bootstrap_gui | bool"
+# NodeSource's nodejs package owns /usr/bin/corepack, while Ubuntu and Forgejo
+# package corepack separately. Remove NodeSource's package first so dpkg can
+# unpack the Forgejo package set without a file-ownership collision.
+- name: "Check whether Node.js needs migration from NodeSource"
+  ansible.builtin.command:
+    cmd: >-
+      dpkg-query -W -f='${db:Status-Abbrev} ${Version}\n' nodejs
+  changed_when: false
+  failed_when: "sources_nodejs_status.rc not in [0, 1]"
+  register: "sources_nodejs_status"
+- name: "Decide whether installed Node.js needs migration"
+  ansible.builtin.set_fact:
+    sources_migrate_nodejs: >-
+      {{ sources_nodejs_status.rc == 0 and
+         (sources_nodejs_status.stdout.split() | length > 1) and
+         sources_nodejs_status.stdout.split()[0][0:1] == 'i' and
+         (sources_nodejs_status.stdout.split()[0][1:2] != 'i' or
+          'nodesource' in (sources_nodejs_status.stdout.split()[1] | lower)) }}
+- name: "Remove Node.js before migrating its package source"
+  ansible.builtin.command:
+    cmd: "dpkg --remove nodejs"
+  changed_when: true
+  when: "sources_migrate_nodejs | bool"
 - name: "Upgrade existing packages"
   ansible.builtin.apt:
     auto_install_module_deps: true
@@ -332,6 +355,7 @@
     vdi_extra_packages: "{{ ['1password-cli'] if sources_environment_profile == 'vdi' else [] }}"
     all_packages: >-
       {{ sources_packages.common + extra + vdi_extra_packages
+         + (['nodejs'] if sources_migrate_nodejs | bool else [])
          + [sources_mail_transport_agent] }}
     extra: >-
       {{ sources_packages.desktop if bootstrap_gui | bool
