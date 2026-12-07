@@ -215,6 +215,41 @@ sources_gpu: true
 #   cups-daemon recommend it, and purging it proposed taking the whole
 #   scanner stack - sane-utils, libsane1, libgphoto2, sane-airscan - with it.
 #   This host runs cups.
+# Purged on every host, unconditionally. The policy, and why the pin is the
+# load-bearing half of it, is in the no-snap entry of sources_preferences.
+#
+# MEASURED BEFORE IT WAS RUN, on bobse16 2026-12-06: "apt-get -s purge
+# --auto-remove" over this list removes exactly four packages - these three
+# and libsnapd-qt-2-1 - and not one desktop component. That check was not
+# optional. Both desktop metapackages only RECOMMEND firefox and snapd, so
+# neither is dragged out with them, and that mattered because the install
+# task below runs a global autoremove: orphaning "kubuntu-desktop" here would
+# have stripped KDE on the next converge rather than at the moment of the
+# mistake. acermagic is the proof the removal is safe - same release, same
+# kubuntu-desktop, no snapd, working desktop.
+#
+# plasma-discover-backend-snap is listed because this role used to install it.
+# It is the Discover backend that offers snaps in the software centre and it
+# Recommends snapd, so leaving it would reinstate both the offer and the
+# recommendation. It was dropped from sources_packages.desktop in the same
+# commit: a package must not sit in both lists, or every converge would
+# install it and then purge it again.
+#
+# firefox here is the transitional deb, not a browser. Removing it takes
+# Firefox off the host altogether, because Ubuntu ships no other build of it.
+# Both desktop hosts already answer x-www-browser with Google Chrome, so
+# neither is left without one - check that again before adding a host.
+#
+# This purges the apt packages and not the snaps themselves. Where a host
+# still has snaps mounted, remove those first ("snap remove --purge", apps
+# before bases) and then let this run; purging snapd underneath a mounted
+# squashfs is the documented way to leave stale mounts behind. The pin is
+# what makes that a one-time problem.
+sources_snap_packages:
+  - "firefox"
+  - "plasma-discover-backend-snap"
+  - "snapd"
+
 sources_gpu_packages:
   - "clinfo"
   - "gpu-screen-recorder-cli"
@@ -476,6 +511,40 @@ sources_preferences:
     # Belt and braces: never take these from cloud-sdk, whatever the epoch says.
     Package: kubeadm kubectl kubelet
     Pin: origin "packages.cloud.google.com"
+    Pin-Priority: -1
+  no-snap: |
+    # Managed by ansible (roles/sources).
+    #
+    # NO SNAPS ON THIS FLEET, REFUSED AT APT RATHER THAN CHASED AROUND.
+    # Measured 2026-12-06: bobse16 carried twelve snaps and acermagic none, on
+    # the same release with the same "kubuntu-desktop" metapackage. Nothing in
+    # this repository has ever asked for one. The entire chain is a Recommends
+    # - "ubuntu-desktop-minimal Recommends snapd" - and the "firefox" deb is a
+    # transitional package whose only job is to install the Firefox snap.
+    #
+    # A RECOMMENDS IS EXACTLY WHY THE PURGE ALONE WOULD NOT HOLD. This role
+    # installs with install_recommends true, so the next upgrade of either
+    # desktop metapackage would pull snapd and firefox straight back in.
+    # sources_snap_packages clears what is already there; this file is what
+    # keeps it from coming back, and it is the half that matters.
+    #
+    # -1 AND NOT MERELY A LOW NUMBER. A negative priority forbids installation
+    # outright instead of losing a comparison, so apt refuses these even when
+    # nothing else provides them. "release a=*" matches every archive, which
+    # is the point: this is not a preference between repositories, it is a no.
+    #
+    # PINNING FIREFOX TOO IS DELIBERATE, though snapd alone would technically
+    # do it - firefox PreDepends on snapd. Without the second stanza the
+    # refusal surfaces as an unsatisfiable dependency rather than as policy,
+    # and the install task below is one all-or-nothing transaction where a
+    # misleading solver error costs far more than three extra lines.
+    #
+    # NOT PINNED: libsnapd-glib and libsnapd-qt. Both only Suggest snapd, so
+    # neither can bring it back, and refusing a library that some unrelated
+    # package may legitimately depend on would break an install transaction
+    # to prevent nothing.
+    Package: snapd firefox
+    Pin: release a=*
     Pin-Priority: -1
   microsoft-prod: |
     # Managed by ansible (roles/sources).
@@ -1630,7 +1699,6 @@ sources_packages:
     - "plasma-calendar-addons"
     - "plasma-discover-backend-flatpak"
     - "plasma-discover-backend-fwupd"
-    - "plasma-discover-backend-snap"
     - "plasma-discover-notifier"
     - "plasma-disks"
     - "plasma-distro-release-notifier"

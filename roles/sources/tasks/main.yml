@@ -367,6 +367,18 @@
   tags:
     - "gpu"
     - "install_optional_packages"
+# Unconditional, unlike the GPU purge above, which a host with a GPU needs
+# skipped: no host in this estate wants a snap, so there is no flag to gate
+# this on. The list and the reasoning are in sources_snap_packages.
+- name: "Purge snapd and the packages that bring it back"
+  ansible.builtin.apt:
+    autoremove: true
+    name: "{{ sources_snap_packages }}"
+    purge: true
+    state: "absent"
+  when: "sources_snap_packages | length > 0"
+  tags:
+    - "install_optional_packages"
 # MASKED AND NOTHING ELSE. "enabled" or "state" on a unit the host does not
 # have fails the module outright - "Could not find the requested service" -
 # and three of these units belong to packages the task above purges;
