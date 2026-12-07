@@ -292,9 +292,30 @@
          sources_nodejs_status.stdout.split()[0][0:1] == 'i' and
          (sources_nodejs_status.stdout.split()[0][1:2] != 'i' or
           'nodesource' in (sources_nodejs_status.stdout.split()[1] | lower)) }}
-- name: "Remove Node.js before migrating its package source"
-  ansible.builtin.command:
-    cmd: "dpkg --remove nodejs"
+# --force-depends because anything installed against NodeSource's nodejs
+# still depends on it, and plain "dpkg --remove nodejs" refuses while it does -
+# which is how this failed on a host outside the fleet on 2026-12-07. Only
+# that one force: --force-all would also allow removing essential packages
+# and overwriting other packages' files, none of which this needs.
+#
+# The replacement goes in within the same task, so the dependents are
+# satisfied again before the full-upgrade below sees them. It has to start
+# with a bare --fix-broken: apt 3.2 refuses any install that names packages
+# while dependencies are broken ("Try 'apt --fix-broken install' with no
+# packages"), and --fix-broken itself brings nodejs back for whatever depends
+# on it. Measured in a resolute container: NodeSource 24.23.0 plus a
+# dependent, to the registry's nodejs with Ubuntu's npm and node-corepack, a
+# clean full-upgrade and an empty dpkg --audit.
+- name: "Replace Node.js from its new package source"
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      export DEBIAN_FRONTEND=noninteractive
+      dpkg --remove --force-depends nodejs
+      apt-get update -qq
+      apt-get install -y --fix-broken
+      apt-get install -y nodejs npm
+    executable: "/bin/bash"
   changed_when: true
   when: "sources_migrate_nodejs | bool"
 - name: "Upgrade existing packages"
