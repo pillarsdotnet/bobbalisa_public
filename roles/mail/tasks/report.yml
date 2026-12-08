@@ -32,5 +32,12 @@
       - "MX     {{ mail_domain }}.  10 {{ mail_hostname }}.   <- publish LAST, after testing"
       - "TXT    {{ mail_domain }}.  v=spf1 a:{{ mail_hostname }} ~all"
       - "TXT    {{ mail_dkim_selector }}._domainkey.{{ mail_domain }}.  v=DKIM1; k=rsa; p={{ mail_dkim_pub.stdout }}"
-      - "TXT    _dmarc.{{ mail_domain }}.  v=DMARC1; p=none; rua=mailto:postmaster@{{ mail_domain }}; fo=1"
+      # The rua follows mail_dmarc_report_account, because that variable names
+      # the mailbox dmarc-summary reads and the two have to agree. Pointing it
+      # at an address that is forwarded onward costs more than a wrong mailbox:
+      # the reports arrive daily for ever, so a destination that refuses them
+      # wedges one envelope a day in the queue and the gate in main.yml then
+      # blocks every converge. Give it a local-only address - one in
+      # mail_accounts and absent from mail_forwards.
+      - "TXT    _dmarc.{{ mail_domain }}.  v=DMARC1; p=none; rua=mailto:{{ mail_dmarc_report_account }}@{{ mail_domain }}; fo=1"
       - "Tighten SPF to -all and DMARC to quarantine then reject only after the rua reports look clean."

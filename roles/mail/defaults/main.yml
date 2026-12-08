@@ -136,3 +136,21 @@ mail_dmarc_summary: false
 # The account whose mailbox the reports land in - the local part of the rua
 # address. The wrapper defaults to scanning this mailbox.
 mail_dmarc_report_account: "postmaster"
+
+# Step past the queue gate below, for a queue known to be wedged rather than
+# busy. False everywhere by default: the gate exists because OpenSMTPD cannot
+# reload, so every change in this role ends in a restart and a restart with
+# envelopes in flight risks the delivery.
+#
+# WHY AN OVERRIDE AND NOT A LOOSER GATE. A 4xx reply is a temporary failure,
+# so OpenSMTPD keeps retrying until the envelope expires - days. One envelope
+# the far side will not take therefore blocks every converge of this host for
+# as long as it sits there, and on 2026-12-08 four of them did: Google's daily
+# DMARC aggregate for bobbalisa.org, forwarded on to a Gmail address that
+# answered "421-4.7.28 ... temporarily rate limited" to each one. A new report
+# arrived every morning, so the queue never emptied and never would have.
+#
+# Set it true, run the converge, set it back. Read the queue first - "smtpctl
+# show queue" - and know why each envelope is there, because this really does
+# restart OpenSMTPD underneath whatever is still in flight.
+mail_queue_gate_ignore: false

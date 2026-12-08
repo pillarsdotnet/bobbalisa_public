@@ -57,10 +57,17 @@
   # here ends in a restart, and a restart with envelopes in the queue risks
   # the delivery in flight. A check in the same task as the action is not a
   # gate.
+  #
+  # mail_queue_gate_ignore steps past it for a queue that is wedged rather
+  # than busy; see the note on that variable in defaults/main.yml. The command
+  # still runs, so the queue is reported either way and the override cannot
+  # hide what it is stepping over.
   ansible.builtin.command: "smtpctl show queue"
   register: "mail_queue"
   changed_when: false
-  failed_when: "mail_queue.stdout | trim | length > 0"
+  failed_when:
+    - "not mail_queue_gate_ignore | bool"
+    - "mail_queue.stdout | trim | length > 0"
 
 - name: "Configure Dovecot"
   # BEFORE OpenSMTPD, so the LMTP socket exists by the time OpenSMTPD is
