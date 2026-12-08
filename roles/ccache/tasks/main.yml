@@ -38,10 +38,18 @@
 
     # nobody rather than root: every client is squashed to the anonymous
     # identity, so that is who has to be able to create entries.
+    #
+    # World-writable, with the sticky bit, because NFS is not the only way in.
+    # A runner on this host bind-mounts the store into each job container at
+    # /ccache-remote, and there nothing is squashed: a build that drops to an
+    # unprivileged user, as every registry-upload here does, writes as that
+    # user's own id. With "o=rx" it could read the store and never fill it.
+    # The entries below the top level are already world-writable, from the
+    # clients' "umask=000"; this is the one directory they cannot create.
     - name: "Create the store"
       ansible.builtin.file:
         group: "{{ ccache_anon_gid }}"
-        mode: "u=rwx,g=rwx,o=rx"
+        mode: "u=rwx,g=rwx,o=rwxt"
         owner: "{{ ccache_anon_uid }}"
         path: "{{ ccache_root }}"
         state: "directory"
