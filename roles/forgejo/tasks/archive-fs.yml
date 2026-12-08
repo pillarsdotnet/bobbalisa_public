@@ -206,9 +206,16 @@
         - name: "Mount it at the archive path"
           # nofail so a host that loses the image still boots: an unmounted
           # archive path costs downloads, a failed mount unit costs the boot.
+          #
+          # X-fstrim.notrim because fstrim.timer undoes the preallocation
+          # above. It trims every filesystem in /etc/fstab once a week, and on
+          # a file-backed loop device a trim punches holes in the image. On
+          # 2026-12-07 it reported "6.1 GiB trimmed" here, leaving the image
+          # sparse until a converge re-claimed it the next day. fstrim skips a
+          # filesystem with this option; the kernel never sees it.
           ansible.posix.mount:
             fstype: "ext4"
-            opts: "loop,nofail"
+            opts: "loop,nofail,X-fstrim.notrim"
             path: "{{ forgejo_home }}/data/repo-archive"
             src: "{{ forgejo_archive_fs_image }}"
             state: "mounted"
