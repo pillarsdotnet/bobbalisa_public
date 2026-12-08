@@ -46,7 +46,24 @@ listen on {{ mail_listen_address }} port 25 tls pki {{ mail_hostname }} hostname
 # "senders <allowedsenders>" stops an authenticated account sending as another.
 listen on {{ mail_listen_address }} port 587 tls-require pki {{ mail_hostname }} auth <credentials> senders <allowedsenders> hostname "{{ mail_hostname }}" filter "rspamd"
 
-listen on socket
+# The local socket, which carries more than it looks like it does: smtpd
+# injects every DSN it generates through here, as well as anything submitted
+# with sendmail(1) by cron or a script. Measured over 14 days on racknerd: 45
+# sessions, 23 of them bounces and the rest administrative mail.
+#
+# FILTERED, so that mail is DKIM-signed like the rest. Without the filter it
+# left unsigned, and a DSN has no envelope sender for SPF to fall back on
+# either, so bounces failed DMARC on both counts - which is how a DMARC
+# aggregate report ended up reporting this host to itself.
+#
+# THE FILTER CAN DEFER MAIL, WHICH IS WHY local.d/settings.conf EXISTS.
+# filter-rspamd reports a unix-socket session to rspamd as 127.0.0.1 (see its
+# own source, the "unix:" branch), greylisting keys on message content, and a
+# DSN's content changes every attempt - so a greylisted bounce is deferred for
+# ever and fills the queue that the gate in tasks/main.yml then refuses to
+# converge past. The settings rule puts reject and greylist out of reach for
+# 127.0.0.1 and must stay in step with this line.
+listen on socket filter "rspamd"
 
 # "rcpt-to" IS LOAD-BEARING: without it the LMTP session's RCPT TO is the
 # expansion target - "{{ mail_vmail_user }}" - and Dovecot looks up the wrong

@@ -10,7 +10,33 @@ path = "{{ mail_dkim_key_path }}/{{ mail_domain }}.{{ mail_dkim_selector }}.key"
 # is required because OpenSMTPD hands rspamd an authenticated username that is
 # the bare local part, which does not equal the From address.
 allow_username_mismatch = true;
+
+# Sign by the From header's domain. "header" and "envelope" are the only
+# values rspamd accepts here; eSLD folding is use_esld below and NOT a value
+# of this setting. Measured 2026-12-08: use_domain = "esld" is taken as a
+# literal domain name, so every message went out with "d=esld" and a receiver
+# answered R_DKIM_PERMFAIL - a broken signature, which is worse than none.
 use_domain = "header";
+
+# Fold a subdomain to the registered domain before looking up a key, so a
+# bounce - whose From is MAILER-DAEMON@{{ mail_hostname }} - signs under
+# {{ mail_domain }}'s key rather than matching no entry below. DMARC accepts
+# that because adkim is relaxed: d={{ mail_domain }} aligns with a From at any
+# subdomain of it.
+#
+# True is also rspamd's own default. It is set here anyway, because the whole
+# reason bounces reach this module at all is the socket filter added to
+# smtpd.conf alongside this, and a behaviour that load-bearing should not be
+# inherited silently from a package default that a future release may change.
+#
+# Mail whose From is some other registered domain is still not signed, which
+# is right: forwarded mail keeps its author's From, and signing google.com's
+# mail as {{ mail_domain }} would be the lie DKIM exists to prevent.
+use_esld = true;
+
+# "local" covers 127.0.0.0/8, which is what filter-rspamd reports a
+# unix-socket session as - so locally submitted mail is signed too, now that
+# the socket listener is filtered.
 sign_networks = "local";
 
 domain {

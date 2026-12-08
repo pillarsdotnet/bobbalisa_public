@@ -1,0 +1,42 @@
+# {{ ansible_managed }}
+#
+# Merged into rspamd's "settings" section. local.d files are merged over the
+# shipped defaults, so this file holds the rule and not a "settings { }"
+# wrapper around it.
+#
+# WHY THIS EXISTS AT ALL. The local socket in smtpd.conf is filtered, so that
+# bounces and sendmail(1) submissions get DKIM-signed like everything else.
+# That puts a spam filter in front of mail which must not be stopped by one:
+#
+#   - A DSN cannot be bounced. If rspamd rejects one, the notification is
+#     discarded and nobody learns the delivery failed.
+#   - Greylisting keys on message content and defers with "soft reject". A
+#     DSN's content differs on every attempt, so a greylisted bounce is
+#     deferred for ever rather than for the greylist timeout. It then sits in
+#     the queue, and the gate in tasks/main.yml reads a non-empty queue as
+#     delivery in flight and refuses to converge the host - which is exactly
+#     the failure that four undeliverable reports caused on 2026-12-08.
+#
+# 127.0.0.1 IS THE WHOLE MATCH, and it is not a guess: filter-rspamd sends
+# "Ip: 127.0.0.1" for any session whose source starts with "unix:", which is
+# every socket submission. Nothing else reaches rspamd from that address -
+# ports 25 and 587 are bound to {{ mail_listen_address }} - so this rule
+# cannot loosen the filtering that inbound mail gets.
+#
+# THE THRESHOLDS ARE RAISED, NOT THE MODULES DISABLED. A score of 9999 is
+# unreachable, so reject and greylist can never be the outcome; the message is
+# still scored and still signed. The greylist module only acts when the
+# resulting action would be "greylist", so putting that out of reach is what
+# stops it. add_header is deliberately left alone: annotating a local message
+# costs nothing and loses nothing.
+local_submission {
+  priority = high;
+  ip = "127.0.0.1";
+
+  apply {
+    actions {
+      reject = 9999;
+      greylist = 9999;
+    }
+  }
+}

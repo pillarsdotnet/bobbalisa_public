@@ -45,6 +45,10 @@
     - "redis"
     - "dkim_signing"
     - "milter_headers"
+    # Must be deployed wherever the socket listener is filtered, which is
+    # everywhere this role runs; see the header of the template for what it
+    # keeps from happening to a bounce.
+    - "settings"
   notify: "Restart rspamd"
 
 # WHY milter_headers NEEDS A FILTER FROM OUR OWN REGISTRY. Annotating inbound
