@@ -357,6 +357,40 @@
         value: "{{ forgejo_fetch_task_wait_timeout }}"
       notify: "Restart Forgejo"
 
+    # LET A LONG JOB OUTLIVE THE FORGE'S OWN CLEANUP. Forgejo cancels a task
+    # still running after ENDLESS_TASK_TIMEOUT, 3h unless set, whatever the
+    # runner allows; see forgejo_runner_timeout in defaults/main.yml.
+    - name: "Prove the forge waits longer than the runner"
+      ansible.builtin.assert:
+        fail_msg: >-
+          forgejo_endless_task_timeout ({{ forgejo_endless_task_timeout }})
+          must be longer than forgejo_runner_timeout
+          ({{ forgejo_runner_timeout }}), or the forge cancels a job the
+          runner would still let run. Both must be whole hours with an "h"
+          suffix so they can be compared here.
+        quiet: true
+        success_msg: >-
+          the forge allows {{ forgejo_endless_task_timeout }}, the runner
+          {{ forgejo_runner_timeout }}
+        that:
+          - "forgejo_endless_task_timeout is match('^[0-9]+h$')"
+          - "forgejo_runner_timeout is match('^[0-9]+h$')"
+          - >-
+            forgejo_endless_task_timeout | regex_replace('h$', '') | int
+            > forgejo_runner_timeout | regex_replace('h$', '') | int
+
+    - name: "Let a task run as long as the runner allows"
+      when: "forgejo_appini.stat.exists"
+      community.general.ini_file:
+        group: "{{ forgejo_group }}"
+        mode: "u=rw,g=r,o="
+        option: "ENDLESS_TASK_TIMEOUT"
+        owner: "root"
+        path: "{{ forgejo_config_dir }}/app.ini"
+        section: "actions"
+        value: "{{ forgejo_endless_task_timeout }}"
+      notify: "Restart Forgejo"
+
     # Surgical rather than templated: /etc/hosts carries the distribution's
     # own entries and possibly another role's, so this edits one line and
     # leaves the rest alone.

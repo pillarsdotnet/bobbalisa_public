@@ -493,7 +493,28 @@ forgejo_runner_instance_url: ""
 # token - and setting only one of them fails in a way that reads like the
 # other is wrong.
 forgejo_runner_token_host: ""
-forgejo_runner_timeout: "3h"
+
+# HOW LONG ONE JOB MAY RUN before the runner cancels it.
+#
+# 6h, raised from 3h on 2026-12-08. The nodejs backport builds with two jobs
+# on acermagic, which is all its 4 GB container holds, and with the box's
+# selector on "silent" its 26.10 build takes about 2 h 55 min. Nodejs run 55
+# was cancelled at 3 h 0 min, a few minutes into its test suite, while the
+# 26.04 build of the same commit finished at 2 h 56 min.
+#
+# HALF OF A PAIR with forgejo_endless_task_timeout below: the forge cancels
+# any task still running after that long, whatever the runner allows, so it
+# has to be the larger of the two. tasks/main.yml asserts it.
+forgejo_runner_timeout: "6h"
+
+# How long the forge lets a task run before cancelling it as endless. This is
+# ENDLESS_TASK_TIMEOUT in app.ini's [actions], whose default is 3h; it has
+# to exceed forgejo_runner_timeout, so the runner's limit is the one a job
+# meets and the log says why.
+#
+# Whole hours with an "h" suffix, both of them, so the assert can compare
+# them.
+forgejo_endless_task_timeout: "7h"
 
 # HOW LONG A RESTART MAY WAIT FOR A RUNNING JOB - one value behind both halves
 # of that promise: the runner's own shutdown_timeout and the unit's
