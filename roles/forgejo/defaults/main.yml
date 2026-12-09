@@ -79,8 +79,7 @@ forgejo_http_port: 3000
 # that creating each one through the web UI or the API first is the slower
 # half of starting one. The cost is real but small: a typo in a remote URL
 # silently creates a repository named after the typo rather than failing, so
-# an occasional empty stray turns up in the list. Private is Forgejo's
-# default for a push-created repository, so a typo does not publish anything.
+# an occasional empty stray turns up in the list.
 #
 # Needs a Forgejo restart, which this role notifies. A restart interrupts any
 # CI job in flight - check "no jobs running" before converging a busy forge.
@@ -89,6 +88,19 @@ forgejo_push_create_user: true
 # organisation namespace, and an unintended repository under a shared
 # namespace is harder to notice than one under your own.
 forgejo_push_create_org: false
+# WHAT A PUSH-CREATED REPOSITORY IS VISIBLE TO, and it has to be managed here
+# rather than assumed. The note above used to claim that private was Forgejo's
+# default for one, so a typo could not publish anything. Measured on racknerd
+# 2026-12-09, that was not true of this host: app.ini carried
+# DEFAULT_PUSH_CREATE_PRIVATE = false explicitly, while all 47 repositories on
+# it are private. So the safety the note promised was not in effect, and a
+# mistyped remote would have created a public repository rather than a private
+# stray.
+#
+# TRUE, to match what every repository here already is. The forge is intended
+# to go public once the tarpit has proved itself, but that is a deliberate
+# per-repository decision and not something a push should make by accident.
+forgejo_push_create_private: true
 
 forgejo_app_name: "Forgejo"
 forgejo_domain: ""

@@ -276,6 +276,8 @@
           value: "{{ forgejo_push_create_user }}"
         - option: "ENABLE_PUSH_CREATE_ORG"
           value: "{{ forgejo_push_create_org }}"
+        - option: "DEFAULT_PUSH_CREATE_PRIVATE"
+          value: "{{ forgejo_push_create_private }}"
       loop_control:
         label: "{{ item.option }}={{ item.value | bool | lower }}"
       notify: "Restart Forgejo"
