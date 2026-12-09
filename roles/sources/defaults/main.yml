@@ -586,6 +586,27 @@ sources_preferences:
 # signed it. Named rather than written inline so a host can narrow it, and so
 # dropping microsoft.asc once every repo above has rotated is a one-line
 # change here.
+  rust-toolchain: |
+    # Managed by ansible (roles/sources).
+    #
+    # A 26.04 suite that 26.10 hosts also follow (see the sources_repos entry),
+    # so the whole origin is refused and only the packages that exist nowhere
+    # else are allowed back. Without the first stanza, apt on a stonking host
+    # could quietly satisfy an unrelated dependency with a resolute build from
+    # here; with it, this origin can only ever provide the Rust toolchain that
+    # a sibling package build-depends on by name.
+    #
+    # libstd-rust-1.98 and its -dev are named because rustc-1.98 depends on
+    # them and they, too, live only in this PPA; a pin that allowed the
+    # compiler but not its standard library would install neither.
+    Package: *
+    Pin: release o=LP-PPA-rust-toolchain-staging
+    Pin-Priority: -1
+
+    Package: rustc-1.98 cargo-1.98 libstd-rust-1.98 libstd-rust-1.98-dev
+    Pin: release o=LP-PPA-rust-toolchain-staging
+    Pin-Priority: 500
+
 sources_microsoft_keys:
   - "/keys/microsoft.asc"
   - "/keys/microsoft-2025.asc"
@@ -713,6 +734,33 @@ sources_repos:
       signed_by: "/pubkey.gpg"
       suites: "noble"
       uris: ""
+    # Ubuntu's own Rust backport PPA, the one their rustc maintainer
+    # documentation names (ubuntu.com/project/docs/maintainers, "How to
+    # backport Rust"). The archive's newest rustc is 1.97 in resolute and in
+    # stonking alike, while the rumdl, ruff and uv packages all declare
+    # rust-version 1.98, which cargo enforces. "--ignore-rust-version" does
+    # not rescue them: measured 2026-12-09, rumdl then fails to compile on
+    # 1.97 with twelve E0658 errors, because it really does use library
+    # features stabilised in 1.98.
+    #
+    # THE SUITE IS "resolute" ON EVERY HOST, the stonking ones included,
+    # because this PPA has never published for stonking. Measured 2026-12-09
+    # in throwaway containers of both releases: the resolute rustc-1.98 and
+    # cargo-1.98 install, run, and build rumdl on 26.10 as readily as on
+    # 26.04, and apt takes nothing else from the older series to do it.
+    # Following a PPA's older suite is what the toolchain, pipewire and
+    # libreoffice-frexh entries here already do.
+    #
+    # Nothing is installed from it by default: sources_preferences refuses the
+    # whole origin and allows back only the four 1.98 packages, so a 26.04
+    # build cannot satisfy some unrelated dependency on a 26.10 host. The
+    # PACKAGE NAME IS THE VERSION PIN - when this PPA later carries 1.99, no
+    # build changes until a Build-Depends asks for it by name.
+    rust-toolchain:
+      comment: "Ubuntu's Rust backport staging PPA: a rustc newer than the archive's"
+      fingerprint: "af2410f8b34671dd8c331787a1fbdcecdc193ce1"
+      server: "https://ppa.launchpadcontent.net/rust-toolchain/staging"
+      suites: "resolute"
     toolchain:
       comment: "Tools to build Ubuntu packages from source"
       fingerprint: "c8ec952e2a0e1fbdc5090f6a2c277a0a352154e5"
