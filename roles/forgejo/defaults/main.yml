@@ -933,3 +933,27 @@ forgejo_nginx_logrotate_delaycompress: false
 # on an agent would let anyone go unlogged by claiming to be the runner.
 forgejo_nginx_unlogged_paths:
   - "/api/actions/runner.v1.RunnerService/FetchTask"
+
+# Watch for the two push patterns a CI supply-chain attack cannot avoid. See
+# the header of files/forgejo-ci-watch for what each check is and why a third
+# one - a missing commit signature - is deliberately absent.
+#
+# This is a DETECTION, not a control. It reports; it blocks nothing. That is
+# the honest description: the HashiCorp attacker of 5 December 2026 was slowed
+# by holds and not stopped by them, and an alert that reaches a person at the
+# weekend is worth more than one more rule they will route around.
+forgejo_ci_watch_enabled: true
+forgejo_ci_watch_state: "{{ forgejo_home }}/ci-watch.json"
+
+# Where findings go. EMPTY MEANS THE JOURNAL ONLY, which is the default on
+# purpose: an address belongs in host_vars, not in a repository that is about
+# to be public. Set it on the host that serves the forge.
+forgejo_ci_watch_mail_to: ""
+
+# Repositories excluded from the commit-identity check, because they track an
+# upstream whose contributors are strangers by design and a new address there
+# means nothing. Empty by default: run it once, read what it reports, and add
+# the repositories whose findings are all upstream authors. Guessing the list
+# in advance would hide a real finding in a repository that turned out not to
+# need excluding.
+forgejo_ci_watch_ignore_identity_repos: []

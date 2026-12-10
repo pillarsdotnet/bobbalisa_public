@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+"""Report the two push patterns a CI supply-chain attack cannot avoid.
+
+WHAT THIS IS FOR. The HashiCorp CI compromise of 5 December 2026 ran seven
+payload variants in eighty minutes using nothing but valid credentials: no
+vulnerability, no patch to apply. Every wave but one touched a workflow file,
+a composite action or a test file on a throwaway branch, and the credential it
+read was one any branch could reach. Two cheap checks would have fired on the
+first push, and both are implementable here from data this forge already
+keeps:
+
+  AUTHOR IDENTITY. Every attacker commit carried an author address that
+  appears on no default-branch commit anywhere, next to a legitimate address
+  with about 17,000. A rule that flags an author or committer address never
+  before seen in a push to this forge would have fired at 13:59, on wave one.
+
+  WORKFLOWS OFF THE DEFAULT BRANCH. Branch protection on the default branch is
+  no defence, because an attacker's workflow never needs to reach it: pushing
+  the branch is enough to make it run. So a workflow or composite action that
+  differs from the default branch's copy is worth a look on its own, and one
+  that also names a secret is the exact shape of waves 1, 5 and 6.
+
+WHAT IT DELIBERATELY DOES NOT CHECK. A missing commit signature: measured on
+this instance, 1094 of 1523 recorded pushes carry no signature, so the rule
+would be pure noise here. It is a good rule on a forge that signs everything
+and a useless one otherwise, which is why it is absent rather than optional.
+
+NOISE CONTROL IS THE WHOLE DESIGN. A detection nobody reads is worse than
+none, so: the first run SEEDS and reports nothing, every finding is reported
+once and remembered, and repositories that track an upstream can be excluded
+from the identity check, where a new contributor address is expected and means
+nothing. Everything it knows lives in one JSON state file that can be deleted
+to start again.
+
+Read-only with respect to the forge. It reads the database and the bare
+repositories and writes only its own state file.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+
+# Paths that can make a job run attacker code: the workflows themselves, and
+# the composite actions a workflow calls, which is where the HashiCorp wave 4
+# payload went precisely because nothing under .github/workflows/ changed.
+WATCHED_PREFIXES = [
+    ".forgejo/workflows", ".forgejo/actions",
+    ".github/workflows", ".github/actions",
+]
+
+SECRET_REFERENCE = re.compile(r"secrets\.[A-Za-z_][A-Za-z0-9_]*")
+
+
+def git(git_dir: pathlib.Path, *args: str) -> str:
+    """Run git against a bare repository, or return "" if it fails.
+
+    safe.directory is set because this runs as root over repositories owned by
+    the forge's own user, and git otherwise refuses them as dubious ownership.
+    A failure is never fatal: one unreadable repository must not stop the scan
+    of the other fifty.
+    """
+    try:
+        done = subprocess.run(
+            ["git", "-c", "safe.directory=*", f"--git-dir={git_dir}", *args],
+            capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout if done.returncode == 0 else ""
+
+
+def pushes_since(database: pathlib.Path, after_id: int):
+    """Every recorded push newer than a high-water mark.
+
+    op_type is not filtered on its number. Forgejo's action rows carry the
+    pushed commits as a JSON blob, and selecting on the blob's shape rather
+    than on an enum value means a future release that adds a push-like type
+    does not silently stop being watched.
+    """
+    uri = f"file:{database}?mode=ro&immutable=0"
+    with sqlite3.connect(uri, uri=True, timeout=30) as connection:
+        connection.row_factory = sqlite3.Row
+        return connection.execute(
+            "SELECT a.id, a.ref_name, a.content, a.created_unix,"
+            "       r.name AS repo, r.lower_name AS repo_lower"
+            "  FROM action a JOIN repository r ON r.id = a.repo_id"
+            " WHERE a.id > ? AND a.content LIKE '%\"Commits\"%'"
+            " ORDER BY a.id", (after_id,)).fetchall()
+
+
+def identities(content: str) -> set[str]:
+    """Author and committer addresses named in a push's commit list."""
+    try:
+        payload = json.loads(content)
+    except (TypeError, ValueError):
+        return set()
+    found = set()
+    for commit in payload.get("Commits") or []:
+        for field in ("AuthorEmail", "CommitterEmail"):
+            value = (commit.get(field) or "").strip().lower()
+            if value:
+                found.add(value)
+    return found
+
+
+def check_identities(state, rows, ignore: set[str]):
+    """New author or committer addresses, per repository."""
+    known = state.setdefault("known_emails", {})
+    findings = []
+    for row in rows:
+        repo = row["repo"]
+        if row["repo_lower"] in ignore:
+            continue
+        seen = set(known.get(repo, []))
+        fresh = sorted(address for address in identities(row["content"])
+                       if address not in seen)
+        if fresh and state.get("seeded"):
+            findings.append(
+                f"NEW COMMIT IDENTITY in {repo} on {row['ref_name']}: "
+                + ", ".join(fresh)
+                + " -- never seen in an earlier push to this repository.")
+        known[repo] = sorted(seen | identities(row["content"]))
+    return findings
+
+
+def check_off_branch_workflows(state, repo_root: pathlib.Path):
+    """Workflow and action files that differ from the default branch."""
+    reported = state.setdefault("reported_branch_workflows", {})
+    findings = []
+    for git_dir in sorted(repo_root.glob("*/*.git")):
+        repo = f"{git_dir.parent.name}/{git_dir.stem}"
+        default = git(git_dir, "symbolic-ref", "--short", "HEAD").strip()
+        if not default:
+            continue
+        branches = [line.strip() for line
+                    in git(git_dir, "for-each-ref", "--format=%(refname:short)",
+                           "refs/heads").splitlines() if line.strip()]
+        for branch in branches:
+            if branch == default:
+                continue
+            changed = [path for path in git(
+                git_dir, "diff", "--name-only", f"{default}...{branch}", "--",
+                *WATCHED_PREFIXES).splitlines() if path.strip()]
+            if not changed:
+                continue
+            # Remembered by content, not by branch name, so that one report
+            # per distinct change is the rule and a branch being rebased or
+            # pushed again does not re-report the same files.
+            fingerprint = git(git_dir, "rev-parse", f"{branch}^{{tree}}").strip()
+            key = f"{repo}@{branch}"
+            if reported.get(key) == fingerprint:
+                continue
+            reported[key] = fingerprint
+            if not state.get("seeded"):
+                continue
+            with_secrets = []
+            for path in changed:
+                body = git(git_dir, "show", f"{branch}:{path}")
+                names = sorted(set(SECRET_REFERENCE.findall(body)))
+                if names:
+                    with_secrets.append(f"{path} ({', '.join(names)})")
+            if with_secrets:
+                findings.append(
+                    f"WORKFLOW NAMING A SECRET ON A NON-DEFAULT BRANCH: "
+                    f"{repo} branch {branch} differs from {default} in "
+                    + "; ".join(with_secrets)
+                    + " -- this is the shape the HashiCorp payloads used.")
+            else:
+                findings.append(
+                    f"workflow or action changed off the default branch: "
+                    f"{repo} branch {branch} vs {default}: "
+                    + ", ".join(changed))
+    return findings
+
+
+def send_mail(recipient: str, subject: str, body: str) -> bool:
+    sendmail = shutil.which("sendmail") or "/usr/sbin/sendmail"
+    if not pathlib.Path(sendmail).exists():
+        return False
+    message = (f"To: {recipient}\nSubject: {subject}\n"
+               f"Auto-Submitted: auto-generated\n\n{body}\n")
+    try:
+        subprocess.run([sendmail, "-t"], input=message, text=True,
+                       timeout=60, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--database", type=pathlib.Path,
+                        default=pathlib.Path("/var/lib/forgejo/data/forgejo.db"))
+    parser.add_argument(
+        "--repo-root", type=pathlib.Path,
+        default=pathlib.Path("/var/lib/forgejo/data/forgejo-repositories"))
+    parser.add_argument("--state", type=pathlib.Path,
+                        default=pathlib.Path("/var/lib/forgejo/ci-watch.json"))
+    parser.add_argument(
+        "--ignore-identity-repo", action="append", default=[], metavar="REPO",
+        help="repository whose new author addresses are expected, because it "
+             "tracks an upstream with contributors of its own")
+    parser.add_argument("--mail-to", default="",
+                        help="where to send findings; empty means journal only")
+    args = parser.parse_args()
+
+    if not args.database.exists():
+        print(f"no database at {args.database}", file=sys.stderr)
+        return 1
+
+    state = {}
+    if args.state.exists():
+        try:
+            state = json.loads(args.state.read_text())
+        except ValueError:
+            print(f"{args.state} is not readable as JSON; reseeding",
+                  file=sys.stderr)
+    first_run = not state.get("seeded")
+
+    rows = pushes_since(args.database, int(state.get("last_action_id", 0)))
+    ignore = {name.lower() for name in args.ignore_identity_repo}
+    findings = check_identities(state, rows, ignore)
+    findings += check_off_branch_workflows(state, args.repo_root)
+
+    if rows:
+        state["last_action_id"] = max(int(row["id"]) for row in rows)
+    state["seeded"] = True
+    args.state.parent.mkdir(parents=True, exist_ok=True)
+    args.state.write_text(json.dumps(state, indent=1, sort_keys=True))
+
+    if first_run:
+        print(f"seeded from {len(rows)} recorded pushes and "
+              f"{len(state.get('reported_branch_workflows', {}))} off-branch "
+              f"workflow changes; reporting starts with the next run")
+        return 0
+
+    if not findings:
+        print(f"nothing to report ({len(rows)} new push(es) examined)")
+        return 0
+
+    report = "\n".join(f"  * {line}" for line in findings)
+    print(f"{len(findings)} finding(s):\n{report}")
+    if args.mail_to:
+        subject = f"[forgejo] {len(findings)} CI watch finding(s)"
+        if not send_mail(args.mail_to, subject, report):
+            print("could not hand the report to sendmail", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

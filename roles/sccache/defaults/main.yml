@@ -10,9 +10,10 @@
 # writable endpoint and a cache poisoned on purpose is a supply-chain problem,
 # which is why the address and allow lists below default to loopback.
 #
-# Moved from homelab to racknerd on 2026-11-25: the endpoint was hard-coded as
-# http://10.0.0.2:8088 in the timesheet workflow, and a LAN address is not
-# reachable from a runner on a VPS.
+# Which host serves this, and from which address, is in host_vars. The
+# constraint that drove the last move is the part worth keeping here: a
+# workflow that hard-codes a LAN address cannot be served by a runner outside
+# that LAN, so the endpoint belongs to a NAME and the name follows the host.
 sccache_enabled: false
 
 sccache_root: "/srv/sccache"
@@ -69,12 +70,13 @@ sccache_ufw_from: []
 sccache_trim_enabled: true
 
 # Enough for a few generations of what is actually stored, and small against
-# the filesystem it sits on. Measured 2026-12-10: a release-mode Rust object
-# here averages 440 KB on acermagic and 130 KB on racknerd, and one full round
-# of this estate's seven Rust packages across both series is roughly 7500
-# objects, so about 3.3 GB per generation. Ten holds three generations of the
-# single-package load racknerd serves; a host that builds the whole set wants
-# more and should say so in its own host_vars.
+# the filesystem it sits on. The sizing rule, rather than this estate's
+# numbers: a release-mode Rust object measures a few hundred KB, one full
+# compile of a package graph is one object per crate, and a useful store holds
+# several generations of that so a version bump in one package does not evict
+# the crates every other package shares. Multiply, then double. A host that
+# builds far more than it serves says so in its own host_vars, where the
+# measurements that justify its figure also live.
 sccache_max_size: "10G"
 sccache_trim_calendar: "daily"
 

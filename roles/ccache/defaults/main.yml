@@ -25,10 +25,11 @@ ccache_root: "/srv/ccache"
 ccache_clients: []
 
 # ALL_SQUASH IS DELIBERATE AND NOT A SECURITY GESTURE - it is what makes the
-# store work at all. The user ids do not line up across this estate:
-# pillarsdotnet is 1000:1000 on bobse16 and 1001:1004 on acermagic, so without
-# squashing, files written by one host would be owned by an unrelated
-# identity on the other and the cache would collect entries nobody can read.
+# store work at all. The same login does not have the same uid and gid on
+# every host here - they were installed years apart - so without squashing,
+# files written by one host would be owned by an unrelated identity on the
+# other and the cache would collect entries nobody can read. The specific
+# pairs are in host_vars, where facts about particular hosts belong.
 # Squashing every client to one anonymous identity makes ownership uniform, and
 # the client's "@umask=000" then keeps the modes permissive enough to share.
 #
@@ -46,8 +47,8 @@ ccache_anon_gid: 65534
 ccache_export_options: "rw,sync,no_subtree_check"
 
 # Trim the store on a schedule. Unbounded growth matters here: ccache_root
-# lives on acermagic's ROOT filesystem, so a cache nobody evicts eventually
-# takes the host down rather than merely wasting space.
+# lives on the serving host's ROOT filesystem, so a cache nobody evicts
+# eventually takes that host down rather than merely wasting space.
 ccache_trim_enabled: true
 ccache_max_size: "50G"
 ccache_trim_calendar: "daily"

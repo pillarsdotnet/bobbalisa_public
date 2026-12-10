@@ -438,6 +438,53 @@
             name: "forgejo-robot-watch.timer"
             state: "started"
 
+    - name: "Watch for suspicious pushes and off-branch workflow changes"
+      when: "forgejo_ci_watch_enabled | bool"
+      block:
+        - name: "Install the ci-watch script"
+          ansible.builtin.copy:
+            dest: "/usr/local/sbin/forgejo-ci-watch"
+            group: "root"
+            mode: "u=rwx,g=rx,o=rx"
+            owner: "root"
+            src: "forgejo-ci-watch"
+
+        - name: "Install the ci-watch unit and timer"
+          ansible.builtin.template:
+            dest: "/etc/systemd/system/{{ item }}"
+            group: "root"
+            mode: "u=rw,g=r,o=r"
+            owner: "root"
+            src: "{{ item }}.j2"
+          loop:
+            - "forgejo-ci-watch.service"
+            - "forgejo-ci-watch.timer"
+
+        - name: "Enable the ci-watch timer"
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+            enabled: true
+            name: "forgejo-ci-watch.timer"
+            state: "started"
+
+        # Run it once here so that a converge leaves it SEEDED rather than
+        # armed-but-ignorant: the first run records what is already there and
+        # reports nothing, and every run after it reports only what changed.
+        # Without this the first scheduled run would be the seeding one, and
+        # anything pushed in between would be invisible forever.
+        - name: "Seed the watcher, so the next run is the first that reports"
+          ansible.builtin.command:
+            argv: ["/usr/local/sbin/forgejo-ci-watch",
+                   "--database", "{{ forgejo_home }}/data/forgejo.db",
+                   "--repo-root", "{{ forgejo_repo_root }}",
+                   "--state", "{{ forgejo_ci_watch_state }}"]
+          changed_when: false
+          register: "forgejo_ci_watch_seed"
+
+        - name: "Report what the watcher found"
+          ansible.builtin.debug:
+            msg: "{{ forgejo_ci_watch_seed.stdout_lines | default([]) }}"
+
     - name: "Bound the archive cache on a filesystem of its own"
       when: "forgejo_archive_fs_enabled | bool"
       ansible.builtin.import_tasks: "archive-fs.yml"

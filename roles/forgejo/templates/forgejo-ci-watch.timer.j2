@@ -1,0 +1,15 @@
+# Managed by ansible (roles/forgejo). Do not edit by hand.
+[Unit]
+Description=Scan for suspicious pushes and off-branch workflow changes
+
+[Timer]
+# Every 15 minutes. The HashiCorp attacker changed technique six times in
+# eighty minutes, so a daily scan would have reported the whole incident after
+# it was over; a quarter-hour is the coarsest interval that still lands inside
+# that window more than once.
+OnCalendar=*:0/15
+RandomizedDelaySec=60
+Persistent=true
+
+[Install]
+WantedBy=timers.target

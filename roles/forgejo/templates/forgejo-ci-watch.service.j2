@@ -1,0 +1,34 @@
+# Managed by ansible (roles/forgejo). Do not edit by hand.
+[Unit]
+Description=Watch for the push patterns a CI supply-chain attack cannot avoid
+Documentation=file:///usr/local/sbin/forgejo-ci-watch
+After=forgejo.service
+
+[Service]
+# Needs root: it reads the forge's database and its bare repositories, both
+# owned by the forge's own user.
+#
+# Explanatory prose stays HERE and never inside the ExecStart continuation
+# below - a Jinja comment there renders as a blank line, which silently ends
+# the continuation and truncates the command. Same rule as the robot watcher.
+#
+# THE RECIPIENT IS NOT DEFAULTED IN THIS REPOSITORY. An address here would be
+# personal information in a repository that is about to be public, so it comes
+# from host_vars and an empty value means the journal is the only output.
+Type=oneshot
+ExecStart=/usr/local/sbin/forgejo-ci-watch \
+    --database {{ forgejo_home }}/data/forgejo.db \
+    --repo-root {{ forgejo_repo_root }} \
+    --state {{ forgejo_ci_watch_state }} \
+{% for repo in forgejo_ci_watch_ignore_identity_repos %}
+    --ignore-identity-repo {{ repo }} \
+{% endfor %}
+    --mail-to {{ forgejo_ci_watch_mail_to | quote }}
+Nice=10
+IOSchedulingClass=idle
+ProtectSystem=strict
+ReadWritePaths={{ forgejo_ci_watch_state | dirname }}
+ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+NoNewPrivileges=true
