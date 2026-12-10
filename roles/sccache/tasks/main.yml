@@ -124,6 +124,13 @@
 
     # Everything above can succeed while the endpoint refuses the very method
     # sccache depends on, so write an object, read it back, and delete it.
+    #
+    # THE PROBE ASSERTS WHAT THE CONFIGURATION CLAIMS, which is two different
+    # things. Unauthenticated, the claim is "this store takes writes" and the
+    # probe writes one. With sccache_require_token, the claim is "this store
+    # refuses a writer it cannot identify", and the probe carries no token -
+    # so the PASS is a 401. Asserting 201 in that mode failed the converge on
+    # 2026-12-10 against a store that was working exactly as asked.
     - name: "Prove the endpoint stores and returns an object"
       ansible.builtin.shell:
         cmd: |
@@ -151,6 +158,52 @@
         that:
           - "'put=201' in sccache_probe.stdout or 'put=204' in sccache_probe.stdout"
           - "'get=probe' in sccache_probe.stdout"
+      when: "not sccache_require_token | bool"
+
+    - name: "Confirm an unidentified writer is refused"
+      ansible.builtin.assert:
+        fail_msg: >-
+          sccache_require_token is set, but a PUT carrying no credential was
+          answered {{ sccache_probe.stdout | default('nothing') }} instead of
+          401. A 201 means auth_request is not in effect for that location and
+          the store is still open to every container on this host.
+        quiet: true
+        success_msg: "The cache refused a writer it could not identify"
+        that:
+          - "'put=401' in sccache_probe.stdout"
+      when: "sccache_require_token | bool"
+
+    # The refusal above proves the gate is shut. It does not prove the gate
+    # can be opened, and a store nothing can write to is a cache that never
+    # hits while reporting success - so ask the forge the same question nginx
+    # asks, with a credential that is deliberately wrong.
+    - name: "Prove the forge answers the question nginx asks of it"
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          printf 'header = "Authorization: Bearer %s"\n' "not-a-real-token" \
+            | curl -sS -K - -o /dev/null -w '%{http_code}' \
+                --max-time 10 '{{ sccache_auth_url }}'
+        executable: "/bin/bash"
+      changed_when: false
+      check_mode: false
+      register: "sccache_auth_probe"
+      when: "sccache_require_token | bool"
+
+    - name: "Confirm the forge rejects a bad token rather than failing to answer"
+      ansible.builtin.assert:
+        fail_msg: >-
+          {{ sccache_auth_url }} answered
+          {{ sccache_auth_probe.stdout | default('nothing') }} to a made-up
+          token. 401 or 403 is the expected answer and means the check works.
+          000 means the forge was not reachable from here, which would make
+          every cache write fail closed; a 2xx would mean the endpoint does not
+          check credentials at all and the gate is decorative.
+        quiet: true
+        success_msg: "The forge rejects a token it does not recognise"
+        that:
+          - "sccache_auth_probe.stdout | trim in ['401', '403']"
+      when: "sccache_require_token | bool"
 
     - name: "Keep the store from filling the root filesystem"
       when: "sccache_trim_enabled | bool"

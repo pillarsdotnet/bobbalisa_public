@@ -46,6 +46,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -60,7 +61,69 @@ HTTP_OK = 200
 HTTP_CREATED = 201
 HTTP_NO_CONTENT = 204
 WROTE = (HTTP_CREATED, HTTP_NO_CONTENT)
+GIT = "/usr/bin/git"
+WATCHED_PREFIXES = (".forgejo/workflows/", ".forgejo/actions/",
+                    ".github/workflows/", ".github/actions/")
 DELETED = (HTTP_OK, HTTP_NO_CONTENT)
+
+
+def remote_name(checkout: pathlib.Path) -> str:
+    """Return the repository's name on the forge, not the directory's.
+
+    Measured the hard way on 2026-12-10: the checkout called
+    "oauth2-proxy-debian" is "pillarsdotnet/oauth2-proxy" on the forge, so a
+    run that took the directory name got one HTTP 404 among 38 writes and
+    would have left that repository without its own copy of the secret. A
+    local directory is named by whoever cloned it; only the remote knows what
+    the forge calls it.
+    """
+    try:
+        # S603/S607: a fixed absolute path and a fixed argument list. The only
+        # value from outside is a directory this script globbed itself, passed
+        # as an argument to -C rather than interpolated into a shell command.
+        url = subprocess.run(  # noqa: S603
+            [GIT, "-C", str(checkout), "remote", "get-url", "origin"],
+            capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+    except (subprocess.SubprocessError, OSError):
+        return checkout.name
+    return url.rstrip("/").removesuffix(".git").rpartition("/")[2] or checkout.name
+
+
+def find_users_on_forge(forge: Forge, names: list[str], workers: int) -> dict[str, set[str]]:
+    """Which repositories reference each secret, ACCORDING TO THE FORGE.
+
+    This replaced a scan of the local checkouts on 2026-12-10, after that scan
+    was measured wrong in three separate ways against the same estate:
+
+      * a checkout's directory name is not the repository's name - the
+        directory "oauth2-proxy-debian" is "oauth2-proxy" on the forge, which
+        cost one HTTP 404 in 38 writes;
+      * one checkout's origin named a repository that no longer exists, so the
+        list carried an entry for nothing;
+      * two repositories that use these secrets are not checked out here at
+        all, and a list that omits them would have had the owner-wide copy
+        deleted out from under their workflows.
+
+    The local checkouts remain useful as a cross-check, which is what
+    find_users is for now, but the forge is what actually runs the workflows
+    and so it is what decides.
+    """
+    repos = forge.list_repos()
+    patterns = {n: re.compile(r"secrets\." + re.escape(n) + r"\b") for n in names}
+    found: dict[str, set[str]] = {n: set() for n in names}
+
+    def scan(repo: str) -> tuple[str, set[str]]:
+        hits = set()
+        for path in forge.workflow_files(repo):
+            body = forge.raw(repo, path)
+            hits |= {n for n, pat in patterns.items() if pat.search(body)}
+        return repo, hits
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        for repo, hits in pool.map(scan, repos):
+            for n in hits:
+                found[n].add(repo)
+    return found
 
 
 def find_users(src: pathlib.Path, name: str) -> set[str]:
@@ -74,12 +137,10 @@ def find_users(src: pathlib.Path, name: str) -> set[str]:
     """
     pattern = re.compile(r"secrets\." + re.escape(name) + r"\b")
     users = set()
-    for workflow in src.glob("*/.forgejo/workflows/*.yml"):
-        if pattern.search(workflow.read_text(errors="replace")):
-            users.add(workflow.parts[-4])
-    for workflow in src.glob("*/.github/workflows/*.yml"):
-        if pattern.search(workflow.read_text(errors="replace")):
-            users.add(workflow.parts[-4])
+    for pattern_glob in ("*/.forgejo/workflows/*.yml", "*/.github/workflows/*.yml"):
+        for workflow in src.glob(pattern_glob):
+            if pattern.search(workflow.read_text(errors="replace")):
+                users.add(remote_name(src / workflow.parts[-4]))
     return users
 
 
@@ -112,7 +173,17 @@ class Forge:
             # one host.
             with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
                 raw = response.read()
-                return response.status, (json.loads(raw) if raw else None)
+                if not raw:
+                    return response.status, None
+                # NOT EVERY ENDPOINT RETURNS JSON. /raw/<path> serves the
+                # file's own bytes, which for a workflow is YAML, and
+                # json.loads on it raised before this was handled. Decode what
+                # parses and hand back text for what does not, rather than
+                # deciding by endpoint and getting it wrong on the next one.
+                try:
+                    return response.status, json.loads(raw)
+                except json.JSONDecodeError:
+                    return response.status, raw.decode("utf-8", "replace")
         except urllib.error.HTTPError as error:
             # Deliberately NOT returning the body: a 4xx from a secrets
             # endpoint has been known to echo the request, and this script
@@ -134,11 +205,51 @@ class Forge:
             return []
         return [entry.get("name", "") for entry in body]
 
-    def list_owner_secrets(self) -> list[str]:
-        """Names of the owner-level secrets, which are the ones being retired."""
+    def list_repos(self) -> list[str]:
+        """Every repository the owner has on the forge, paged."""
+        repos: list[str] = []
+        page = 1
+        while True:
+            status, body = self._call(
+                "GET", f"/user/repos?limit=50&page={page}")
+            if status != HTTP_OK or not isinstance(body, list) or not body:
+                return repos
+            repos += [r["name"] for r in body if isinstance(r, dict) and "name" in r]
+            page += 1
+
+    def workflow_files(self, repo: str) -> list[str]:
+        """Workflow and composite-action paths on the repository's default branch.
+
+        One tree call per repository rather than a directory listing per
+        candidate path: a repository may have any of four directories, and
+        most have one.
+        """
+        status, body = self._call(
+            "GET", f"/repos/{self.owner}/{repo}/git/trees/HEAD?recursive=true")
+        if status != HTTP_OK or not isinstance(body, dict):
+            return []
+        return [e["path"] for e in body.get("tree", [])
+                if isinstance(e, dict) and e.get("type") == "blob"
+                and e.get("path", "").startswith(WATCHED_PREFIXES)
+                and e.get("path", "").endswith((".yml", ".yaml"))]
+
+    def raw(self, repo: str, path: str) -> str:
+        """One file's contents from the default branch."""
+        status, body = self._call("GET", f"/repos/{self.owner}/{repo}/raw/{path}")
+        return body if status == HTTP_OK and isinstance(body, str) else ""
+
+    def list_owner_secrets(self) -> list[str] | None:
+        """Names of the owner-level secrets, or None if they could not be read.
+
+        None and "none" are different answers and were being conflated: a
+        token scoped to write:repository gets 403 here, which this reported as
+        an empty list, which printed as "none" - exactly the reassuring
+        sentence somebody would read as "already retired" while both were
+        still in the database.
+        """
         status, body = self._call("GET", "/user/actions/secrets")
         if status != HTTP_OK or not isinstance(body, list):
-            return []
+            return None
         return [entry.get("name", "") for entry in body]
 
     def delete_owner_secret(self, name: str) -> int:
@@ -167,6 +278,15 @@ def parse_args() -> argparse.Namespace:
     # this estate is that network fan-out over a list is a thread pool rather
     # than a for loop. 52 repositories at ~0.4 s each is 20 s serial.
     parser.add_argument("--workers", type=int, default=12)
+    # ONE SECRET AT A TIME, because the two have different custodians. The
+    # Forgejo token can be minted on the forge itself with no password and no
+    # browser; the GitHub mirror token is a PAT that only github.com can
+    # issue. Without this flag a run that has one value and not the other
+    # fails before it writes anything, which made the half that was possible
+    # wait on the half that was not.
+    parser.add_argument(
+        "--secret", action="append", choices=sorted(SECRETS), metavar="NAME",
+        help="limit the run to this secret; repeatable, default all")
     return parser.parse_args()
 
 
@@ -221,18 +341,52 @@ def verify_secrets(
     return verified
 
 
-def retire_owner_copies(forge: Forge, *, verified: bool) -> bool:
+def retire_owner_copies(
+    forge: Forge, names: list[str], *, verified: bool,
+) -> bool:
     """Delete the owner-level copies, but only once every repository has its own."""
     if not verified:
         print("\nRefusing to delete the owner-wide copies while a "  # noqa: T201
               "repository is missing its own: that would break the next "
               "run of its workflow.", file=sys.stderr)
         return False
-    for name in SECRETS:
+    for name in names:
         status = forge.delete_owner_secret(name)
         state = "deleted" if status in DELETED else f"HTTP {status}"
         print(f"owner-wide {name}: {state}")  # noqa: T201
     return True
+
+
+def build_plans(
+    forge: Forge, args: argparse.Namespace, wanted: list[str], *, acting: bool,
+) -> dict[str, list[str]]:
+    """Decide which repositories get which secret, and say where that came from."""
+    if not acting:
+        # Plan mode takes no credential, so it can only read what is on disk.
+        # Saying so matters: the two lists were measured to differ.
+        print("Plan read from the LOCAL CHECKOUTS, which is not what the "  # noqa: T201
+              "forge runs. An --apply run reads the forge instead.\n")
+        return {name: sorted(find_users(args.src, name)) for name in wanted}
+
+    found = find_users_on_forge(forge, wanted, args.workers)
+    for name in wanted:
+        only_local = sorted(find_users(args.src, name) - found[name])
+        if only_local:
+            print(f"{name}: the local checkouts also name "  # noqa: T201
+                  f"{' '.join(only_local)}, which the forge does not - a "
+                  f"renamed or deleted repository. Not written.",
+                  file=sys.stderr)
+    return {name: sorted(found[name]) for name in wanted}
+
+
+def report_owner_secrets(forge: Forge) -> None:
+    """Say what is still stored at the owner level, or that it cannot be read."""
+    owner_secrets = forge.list_owner_secrets()
+    if owner_secrets is None:
+        state = "NOT READABLE with this token, which needs read:user"
+    else:
+        state = ", ".join(owner_secrets) or "none"
+    print(f"owner-level secrets on the forge: {state}\n")  # noqa: T201
 
 
 def main() -> int:
@@ -251,11 +405,12 @@ def main() -> int:
         return 2
 
     forge = Forge(args.forge, args.owner, token)
-    plans = {name: sorted(find_users(args.src, name)) for name in SECRETS}
+    wanted = args.secret or sorted(SECRETS)
+
+    plans = build_plans(forge, args, wanted, acting=acting)
 
     if acting:
-        print(f"owner-level secrets on the forge now: "  # noqa: T201
-              f"{', '.join(forge.list_owner_secrets()) or 'none'}\n")
+        report_owner_secrets(forge)
     for name, repos in plans.items():
         print(f"{name}: referenced by {len(repos)} repositories")  # noqa: T201
         print("   " + " ".join(repos) + "\n")  # noqa: T201
@@ -276,7 +431,7 @@ def main() -> int:
         verified = verify_secrets(forge, plans, args.workers)
 
     if args.delete_owner_wide and not retire_owner_copies(
-            forge, verified=verified):
+            forge, list(plans), verified=verified):
         return 1
 
     return 0 if verified else 1
