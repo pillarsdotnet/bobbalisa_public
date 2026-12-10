@@ -69,7 +69,7 @@
     #
     # This comment said the opposite until 2026-12-02 - that calibre would
     # create and serve an empty library - and the task here only printed a
-    # warning saying so. Measured on acermagic that day with calibre 9.14:
+    # warning saying so. Measured on the workstation that day with calibre 9.14:
     # the role created /srv/calibre/library, the service failed four times in
     # a row, and the bind assertion below reported "nothing". The two hosts
     # already running this role never caught it because both received a
@@ -143,7 +143,7 @@
     # and binds the host's primary address instead - so a port conflict turns
     # a loopback-only configuration into a publicly listening one, quietly.
     #
-    # Measured on racknerd 2026-11-25: sitewatch.service already held
+    # Measured on the VPS 2026-11-25: sitewatch.service already held
     # 127.0.0.1:8080, and calibre came up on 96.44.137.73:8080 serving the
     # whole library. Only the firewall's default-deny kept it unreachable.
     - name: "Confirm it bound the address it was told to"
@@ -230,7 +230,7 @@
         # ONLY the key line. ssh-keyscan also prints a "# host:22 SSH-2.0-..."
         # banner comment, and handing that to known_hosts along with the key
         # appends a fresh copy on EVERY run - the module never matches what it
-        # wrote. Measured on acermagic 2026-12-02: three duplicate entries
+        # wrote. Measured on the workstation 2026-12-02: three duplicate entries
         # before this filter, and a play that reported changed forever.
         - name: "Record the renewing host's key for root"
           ansible.builtin.known_hosts:
@@ -314,7 +314,7 @@
         # tests a temporary copy in isolation, and the obvious incantation -
         # `nginx -t -g 'include %s;'` - injects the file into nginx's MAIN
         # context, where a `server` block is not allowed at all. It therefore
-        # failed for every possible vhost, valid or not; measured on racknerd
+        # failed for every possible vhost, valid or not; measured on the VPS
         # 2026-11-25.
         - name: "Check the whole configuration with the vhost linked in"
           block:

@@ -3,7 +3,7 @@
 # A STANZA OF ITS OWN, because the stock nginx stanza globs
 # /var/log/nginx/*.log and this file ends in .log.gz. nginx compresses the
 # stream itself - gzip=1 on the access_log directive - so the name carries
-# that extension and the glob misses it. Measured on racknerd 2026-12-05:
+# that extension and the glob misses it. Measured on the VPS 2026-12-05:
 # 15 MB and 177926 lines in the 10.6 hours since the split went in, with
 # nothing to truncate it ever, and "logrotate -d" naming the file zero times.
 #

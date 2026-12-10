@@ -30,7 +30,7 @@
 
       # Never time a job out. The CUPS default is 10800 seconds, after which
       # cupsd destroys a job that has not finished - which is precisely what a
-      # job waiting on an empty paper tray looks like. Measured on homelab
+      # job waiting on an empty paper tray looks like. Measured on the home server
       # 2026-07-29: paper ran out overnight, the job stalled, and three hours
       # later cupsd SIGTERMed the filter chain. The error it surfaced was
       # "cfFilter Ghostscript: Can't feed job data into Ghostscript", three
@@ -56,7 +56,7 @@
       # Shared is not the same as discoverable: with Browsing No a queue
       # marked "Shared Yes" is still reachable, but only by its full URL
       # (ipp://<host>:631/printers/<queue>), and no client will ever find it
-      # by itself. That cost an afternoon on bobse16 before the cause turned
+      # by itself. That cost an afternoon on the other desktop before the cause turned
       # out to be at the far end.
       #
       # BrowseLocalProtocols is emitted only when browsing is on, because it
@@ -76,7 +76,7 @@
       # cupsd exit that many seconds after the last request and leaves
       # NOTHING listening on 631 - remote printing then fails with
       # connection-refused until some local activity happens to wake cupsd
-      # through the Unix socket. Measured on acermagic 2026-11-28: port 631
+      # through the Unix socket. Measured on the workstation 2026-11-28: port 631
       # answered HTTP 200, then refused connections a minute later, with the
       # CUPS default of 60 in place.
       #
@@ -159,7 +159,7 @@
     fail_msg: >-
       ipp-usb requires http-min-port to be strictly less than http-max-port
       and exits at startup otherwise, with "http-min-port must be less that
-      http-max-port". Measured on homelab 2026-11-24: setting both to 65431
+      http-max-port". Measured on the home server 2026-11-24: setting both to 65431
       stopped the daemon and took eSCL off the network until it was reverted.
       A one-port range is not how the port is pinned - ipp-usb already takes
       the lowest free port in the range, and then PERSISTS that choice per
@@ -369,7 +369,7 @@
       #
       # Two problems, both fixed by the same file. First, sane-airscan's own
       # DNS-SD browse is a race: it found the ipp-usb endpoint on one start of
-      # airsaned and missed it on the next, measured on acermagic 2026-11-29,
+      # airsaned and missed it on the next, measured on the workstation 2026-11-29,
       # so the published scanner list depended on timing. Second, discovery
       # finds AIRSANE ITSELF - airsaned announces _uscan._tcp, sane-airscan
       # sees it, and AirSane re-exports its own endpoint. That is the loop
@@ -470,7 +470,7 @@
       # clients display it. Upstream reads either "note" or "location" for it
       # (optionsfile.cpp), and when it is unset airsaned falls back to the
       # ANNOUNCED HOST - so pinning the announcement to an address makes the
-      # scanner describe itself as "10.0.0.9" in every client's device list.
+      # scanner describe itself by IP address in every client's device list.
       # Setting it here gives the host's NAME back as the label without
       # putting a name anywhere a client has to resolve.
       #

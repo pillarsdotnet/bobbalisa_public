@@ -3,7 +3,7 @@
 # and a WebSocket.
 #
 # Off everywhere until a host asks for it. Written for the same window as
-# roles/forgejo and roles/calibre - see roles/forgejo/README.md.
+# roles/forgejo and roles/calibre - see bobbalisa_private/docs/forgejo-migration.md.
 #
 # TWO THINGS THAT WILL BITE, both stated here because neither is recoverable
 # by re-running the role:
@@ -29,7 +29,7 @@ foundry_app_dir: "{{ foundry_home }}/foundryvtt"
 # re-downloadable and this is not.
 foundry_data_dir: "{{ foundry_home }}/foundrydata"
 
-# An absolute path on purpose. On homelab, ~/bin/node in PATH is a symlink to
+# An absolute path on purpose. On the home server, ~/bin/node in PATH is a symlink to
 # bun, which does not run this - so naming the interpreter by path is what
 # keeps the unit working regardless of whose PATH systemd happens to inherit.
 foundry_node_binary: "/usr/bin/node"
@@ -47,7 +47,7 @@ foundry_proxy_port: 443
 foundry_version: ""
 
 # systemd MemoryMax. Empty leaves it unbounded. Measured at 309 MiB on
-# homelab with one world loaded.
+# the home server with one world loaded.
 foundry_memory_max: ""
 
 # nginx in front. TLS is not optional in practice: browsers refuse a

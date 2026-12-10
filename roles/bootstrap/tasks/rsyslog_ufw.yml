@@ -9,7 +9,7 @@
 # the packaged /etc/rsyslog.d/20-ufw.conf is shipped COMMENTED OUT. So a
 # single dropped packet can cost four records of itself.
 #
-# Measured on racknerd 2026-11-26, a host that keeps rsyslog because a
+# Measured on the VPS 2026-11-26, a host that keeps rsyslog because a
 # fail2ban jail there tails /var/log/mail.log: ufw logging at "low" produced
 # 1,078 kernel lines in six hours, about 4,300 a day, and /var/log/ufw.log had
 # reached 5.5 MB with a 7.9 MB rotation behind it and three compressed older
@@ -32,7 +32,7 @@
     # behind either.
     #
     # THE BINARY, NOT THE DIRECTORY. /etc/rsyslog.d outlives the package:
-    # measured on racknerd 2026-12-01, after "apt-get purge rsyslog" the
+    # measured on the VPS 2026-12-01, after "apt-get purge rsyslog" the
     # directory remained holding 20-ufw.conf, owned by ufw, and
     # 21-cloudinit.conf, owned by cloud-init-base. Purging rsyslog cannot
     # remove another package's conffiles, so a directory test reports rsyslog

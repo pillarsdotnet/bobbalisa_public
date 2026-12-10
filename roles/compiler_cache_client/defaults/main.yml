@@ -63,7 +63,7 @@ compiler_cache_client_sccache_endpoint: ""
 # cmake does not accept that. debhelper forwards CC verbatim as
 # -DCMAKE_C_COMPILER, and cmake fails at the project() call - so EVERY cmake
 # package build on the host breaks, with an error that names CMakeLists.txt
-# and never mentions the compiler cache. Measured on bobse16 2026-11-29 while
+# and never mentions the compiler cache. Measured on the other desktop 2026-11-29 while
 # packaging AirSane; its debian/rules now clears CC and CXX and reinstates the
 # cache as -DCMAKE_*_COMPILER_LAUNCHER, which is how cmake supports it.
 #

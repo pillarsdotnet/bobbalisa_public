@@ -10,9 +10,9 @@
 # Why it matters here: the house has a Comcast-dynamic address, and the router
 # forwards 80, 443 and 65432 to one LAN address. The record is what lets
 # anything outside find the house at all - including the hourly home-library
-# disaster copy, which racknerd pushes to a name that resolves this way.
+# disaster copy, which the VPS pushes to a name that resolves this way.
 #
-# This moved from homelab to acermagic on 2026-11-25, because homelab's
+# This moved from the home server to the workstation on 2026-11-25, because the home server's
 # processor is going away for warranty replacement and a dynamic record that
 # nothing is refreshing goes stale the next time the ISP rotates the address.
 ddns_enabled: false
@@ -24,7 +24,7 @@ ddns_domain: ""
 # per-record update key from HE's dynamic DNS tab - NOT an account password -
 # and it belongs in host_vars encrypted with "ansible-vault encrypt_string".
 #
-# Note the names are site names rather than host names. "homelab" here means
+# Note the names are site names rather than host names. "the home server" here means
 # "the house", and it keeps that spelling after the service moves hosts
 # because other things already resolve it - the home-library peer setting
 # among them. Renaming it would be a bigger change than it looks.
@@ -44,7 +44,7 @@ ddns_interval: "10min"
 # normal day looks at it, the record resolves correctly the whole time, and
 # the damage is only visible during the one event it governs.
 #
-# Measured on 2026-12-01: homelab.bobbalisa.org, the record everything outside
+# Measured on 2026-12-01: the home server.bobbalisa.org, the record everything outside
 # the house resolves to find the house - including the hourly Home Library
 # disaster copy - was publishing a TTL of 86400. A full day. Nobody had looked
 # since it was created, and nothing would have.

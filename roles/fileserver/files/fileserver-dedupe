@@ -103,7 +103,7 @@ echo "hashfile: $hashfile  blocksize: $blocksize"
 # -h  print sizes in human-readable units
 # -q  quiet. NOT cosmetic: without it duperemove narrates every extent it
 #     considers, systemd captures all of it, and journald writes roughly 45 KB
-#     per entry into its preallocated files. Measured on acermagic 2026-11-26:
+#     per entry into its preallocated files. Measured on the workstation 2026-11-26:
 #     one nightly run against a 37 GiB share logged 23,252 lines in about five
 #     minutes - some 1 GB of journal writes, and 85% of everything that host
 #     logged in a day. Errors still reach stderr, and the summary below is
@@ -124,7 +124,7 @@ finished="$(date +%s)"
 
 # btrfs hands back the extents duperemove unshared on the next transaction
 # commit, not at the moment duperemove returns, so a reading taken straight
-# away shows no change whatsoever. Measured on acermagic 2026-11-25: a run
+# away shows no change whatsoever. Measured on the workstation 2026-11-25: a run
 # that really did reclaim 400 MiB of 800 reported "+0 MiB" without this, which
 # is worse than reporting nothing - it says the run found nothing.
 sync

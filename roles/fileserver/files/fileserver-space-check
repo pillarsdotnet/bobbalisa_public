@@ -5,7 +5,7 @@
 #
 # This exists in place of a quota. Bounding a share's size properly needs
 # either a filesystem with the quota feature enabled or a volume of its own,
-# and on homelab neither is available: the volume group has no free extents
+# and on the home server neither is available: the volume group has no free extents
 # and the root filesystem was not made with quota support. So the shares sit
 # on the same filesystem as everything else, and the only protection is
 # noticing in time.

@@ -4,7 +4,7 @@
 """Block clients that behave like robots AND ignore robots.txt.
 
 Identification is BEHAVIOURAL, deliberately, because user-agent strings are
-worthless here: the crawlers that filled racknerd's disk on 2026-12-01 - 2997
+worthless here: the crawlers that filled the VPS's disk on 2026-12-01 - 2997
 generated bundles, 64 GB, in a single day - arrived under many agents and from
 scattered addresses. What they had in common was a machine's cadence.
 

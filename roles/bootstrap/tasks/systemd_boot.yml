@@ -105,7 +105,7 @@
       set -o pipefail
       # Matched on the loader's filename alone, case-insensitively, because
       # the ESP is FAT and nothing normalises the spelling the firmware
-      # stores: acermagic's reports \EFI\SYSTEMD\SYSTEMD-BOOTX64.EFI where
+      # stores: the workstation's reports \EFI\SYSTEMD\SYSTEMD-BOOTX64.EFI where
       # bootctl wrote \EFI\systemd\systemd-bootx64.efi. Matching the path as
       # written found no entry and failed the run.
       # efibootmgr is read once into a variable rather than piped: head and

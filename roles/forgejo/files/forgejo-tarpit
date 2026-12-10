@@ -6,7 +6,7 @@
 The maze exists so the forge can be PUBLIC again. While every repository is
 private, an anonymous request to a repository page can only ever be a 404, so
 nginx can refuse it on the credential test alone and never wake the forge -
-measured on racknerd 2026-12-04, that test covered 219203 of 221698 requests
+measured on the VPS 2026-12-04, that test covered 219203 of 221698 requests
 over fifteen hours with one false positive. Make the repositories public and
 that signal is gone: the same requests become real page renders, archive
 generation and git operations, which is the expensive direction.
@@ -124,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
         """Say nothing.
 
         The spool is the record, and the whole point of this machinery is to
-        stop paying for a log line per crawler request. On racknerd the
+        stop paying for a log line per crawler request. On the VPS the
         forge's own router log was 531060 entries and 106 MB of message text
         in a day, 58.4% of a 1 GB journal, which had pushed the journal's
         reach back to three days.

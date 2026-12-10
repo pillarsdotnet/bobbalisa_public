@@ -9,13 +9,13 @@
 # channel says so. Three such failures have been measured on these hosts, and
 # not one of them put anything in "systemctl --failed":
 #
-#   The driver stops and upsd keeps serving. Measured on acermagic
+#   The driver stops and upsd keeps serving. Measured on the workstation
 #   2026-11-29: with nut-driver@apc stopped, nut-server and nut-monitor both
 #   stayed "active", "systemctl --failed" listed only an unrelated unit, and
 #   the sole sign was upsc exiting 1 with "Error: Driver not connected" -
 #   which nobody is sitting there running.
 #
-#   The whole stack never starts at boot. Measured on acermagic 2026-11-29:
+#   The whole stack never starts at boot. Measured on the workstation 2026-11-29:
 #   nut.target was disabled, and because nut-server and nut-monitor install
 #   themselves into nut.target rather than into multi-user.target, "systemctl
 #   is-enabled nut-server" answered "enabled" while nothing pulled it in. The
@@ -67,7 +67,7 @@ problem() {
 
 # upsc writes the value to stdout and its "Init SSL without certificate
 # database" notice to stderr, so reading stdout alone needs no filtering.
-# Measured on acermagic 2026-11-29.
+# Measured on the workstation 2026-11-29.
 ups_read() { upsc "$target" "$1" 2>/dev/null; }
 
 # Only called when a read has already failed, to put the reason in the
@@ -85,7 +85,7 @@ for unit in \
 done
 
 # Will it still be running after the next reboot? A separate question, and
-# the one that caught acermagic out: nut.target carries the whole stack's
+# the one that caught the workstation out: nut.target carries the whole stack's
 # enablement, and the leaf units report "enabled" whether or not it does.
 for unit in \
   "nut.target" \

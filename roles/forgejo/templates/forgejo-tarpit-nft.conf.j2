@@ -24,7 +24,7 @@
 # the counters, which is why this file is loaded at boot and not on a timer.
 add table inet {{ forgejo_tarpit_nft_table }}
 
-# NO "flags timeout", AND THAT IS THE EXPENSIVE DETAIL. Measured on racknerd
+# NO "flags timeout", AND THAT IS THE EXPENSIVE DETAIL. Measured on the VPS
 # 2026-12-04 by tracing workqueue:workqueue_execute_start: with timeouts on a
 # set of 1795311 elements, nft_rhash_gc ran every ~590ms at 109ms a pass -
 # 18.5% of one core, about 80% of all CPU the host burned, and twelve times

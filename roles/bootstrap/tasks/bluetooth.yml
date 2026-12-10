@@ -33,7 +33,7 @@
 # Bluetooth audio transport" every few seconds, A2DP streams terminate
 # unexpectedly, and the HFP microphone delivers silence. The AX211 this card
 # replaced tolerated autosuspend; the BE201 does not (diagnosed 2026-10-29 on
-# bobse16). Three layers because each covers a different moment: the modprobe
+# the other desktop). Three layers because each covers a different moment: the modprobe
 # option applies when btusb next loads, the udev rule when the device is next
 # enumerated, and the sysfs task fixes the controller that is live right now.
 - name: "Keep btusb loaded with autosuspend off"

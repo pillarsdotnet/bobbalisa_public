@@ -98,7 +98,7 @@ sources_vdi_skip_packages:
 # gap as sources_preferences below, and a worse consequence: the files hold
 # CREDENTIALS, so a repository dropped from the estate leaves its password
 # sitting on every host that ever had it. Found on 2026-12-03 - griffo.conf
-# was still on racknerd, bobse16 and acermagic after the repository itself was
+# was still on the VPS, the other desktop and the workstation after the repository itself was
 # gone from sources.list.d and preferences.d alike.
 sources_obsolete_apt_auth:
   # deb.griffo.io's subscription login and password. The repository was
@@ -174,7 +174,7 @@ sources_obsolete:
 sources_gpu: true
 
 # Purged where sources_gpu is false, and added to sources_skip_packages there
-# so the install step does not put them back. Measured on racknerd
+# so the install step does not put them back. Measured on the VPS
 # 2026-12-05: purging these four takes only libdisplay-info3 with them,
 # which nothing else wants once mesa-vulkan-drivers is gone.
 #
@@ -209,14 +209,14 @@ sources_gpu: true
 # Purged on every host, unconditionally. The policy, and why the pin is the
 # load-bearing half of it, is in the no-snap entry of sources_preferences.
 #
-# MEASURED BEFORE IT WAS RUN, on bobse16 2026-12-06: "apt-get -s purge
+# MEASURED BEFORE IT WAS RUN, on the other desktop 2026-12-06: "apt-get -s purge
 # --auto-remove" over this list removes exactly four packages - these three
 # and libsnapd-qt-2-1 - and not one desktop component. That check was not
 # optional. Both desktop metapackages only RECOMMEND firefox and snapd, so
 # neither is dragged out with them, and that mattered because the install
 # task below runs a global autoremove: orphaning "kubuntu-desktop" here would
 # have stripped KDE on the next converge rather than at the moment of the
-# mistake. acermagic is the proof the removal is safe - same release, same
+# mistake. The workstation is the proof the removal is safe - same release, same
 # kubuntu-desktop, no snapd, working desktop.
 #
 # plasma-discover-backend-snap is listed because this role used to install it.
@@ -259,7 +259,7 @@ sources_gpu_packages:
 #
 # gpu-manager and ubuntu-drivers are the pair that cannot be purged, because
 # ubuntu-server-minimal depends on ubuntu-drivers-common. Both were enabled
-# and inactive on racknerd; gpu-manager writes an xorg.conf for hybrid
+# and inactive on the VPS; gpu-manager writes an xorg.conf for hybrid
 # graphics and ubuntu-drivers looks for proprietary drivers to install.
 #
 # Both were measured inactive, so masking them changes nothing that is
@@ -395,7 +395,7 @@ sources_auth_required_repos: []
 # repository on its way out: while deb.griffo.io was still in the sources, uv,
 # viu, yq-go, atuin, jujutsu and yt-dlp each had a second candidate there,
 # which made the registry look optional for them. Against stonking's archive
-# alone - checked on racknerd and bobse16 on 2026-12-03, which between them
+# alone - checked on the VPS and the other desktop on 2026-12-03, which between them
 # carry the common, headless and desktop groups - these eight have no
 # candidate but the registry. emacs-nox is the whole of the headless group and
 # comes from the archive; desktop-extra is a direct .deb URL rather than an
@@ -414,19 +414,41 @@ sources_auth_required_packages:
 # suffix: apt silently ignores most other extensions). Empty by default, so a
 # host assigning it in host_vars supplies the whole content and needs no
 # merging.
-# homelab uses this for a DPkg::Post-Invoke hook that restores the ownership
+# The home server uses this for a DPkg::Post-Invoke hook that restores the ownership
 # of the live Forgejo instance's directories. The postinst that reset them to
 # git:git on every configure belonged to deb.griffo.io's forgejo package,
-# which is gone from this estate as of 2026-12-03 - purged from bobse16 and
-# acermagic, and never installed on homelab - so the hook now guards against a
-# package no host carries. homelab was unreachable when that was established
+# which is gone from this estate as of 2026-12-03 - purged from the other desktop and
+# the workstation, and never installed on the home server - so the hook now guards against a
+# package no host carries. The home server was unreachable when that was established
 # and the hook is harmless, so it stays until it can be checked there.
 # The registry's packages are invisible to unattended-upgrades until its
-# origin is allowed: the default list holds Ubuntu's own origins only. "Forgejo
-# on homelab" is the Origin, and the Label, that the registry's Release file
-# declares for noble, resolute and stonking alike, checked against all three on
-# 2026-11-04; unattended-upgrades expands ${distro_codename} to the suite name,
-# which the registry sets to match on each.
+# origin is allowed: the default list holds Ubuntu's own origins only.
+#
+# THE STRING BELOW MUST MATCH THE RELEASE FILE EXACTLY, so it is quoted from
+# the file rather than described. The registry derives both Origin and Label
+# from the forge's APP_NAME, and declares them for noble, resolute and
+# stonking alike; unattended-upgrades expands ${distro_codename} to the suite
+# name, which the registry sets to match on each.
+#
+# IT DID NOT MATCH FROM 2026-11-25 TO 2026-12-10 and nothing said so. This
+# entry read "Forgejo on homelab", correct when it was checked against all
+# three suites on 2026-11-04. APP_NAME then changed twice - once when the
+# forge moved, and again when the estate settled on a name that follows the
+# SERVICE rather than whichever host is serving it, for the apt reasons set
+# out beside forgejo_app_name in the private repository's group_vars. Both
+# changes were noticed, because apt refuses a repository whose Origin moves
+# until a human acknowledges it. THIS entry was not, because a non-matching
+# Allowed-Origins line is not an error: it simply matches nothing, and the
+# registry's packages were quietly excluded from every unattended upgrade for
+# a fortnight. Verified on 2026-12-10 against the InRelease file in
+# /var/lib/apt/lists, which is what a host actually reads:
+#
+#     Origin: Forgejo on bobbalisa.org
+#     Label: Forgejo on bobbalisa.org
+#     Suite: stonking
+#
+# Check this entry against that file whenever APP_NAME changes. A mismatch is
+# silent in both directions.
 #
 # This allows every package in that registry, not just the one that prompted
 # it: anything published there can arrive through an unattended upgrade.
@@ -435,12 +457,13 @@ sources_auth_required_packages:
 # and this entry matches nothing there.
 #
 # Note the override rule above: a host that sets sources_apt_conf in host_vars
-# replaces this default rather than adding to it. homelab does, for its Forgejo
-# ownership hook, so homelab does not pick this entry up from here.
+# replaces this default rather than adding to it. One host does, for a Forgejo
+# ownership hook, so it does not pick this entry up from here - and it needs
+# the corrected origin string copied across by hand.
 sources_apt_conf:
   51unattended-upgrades-forgejo: |
     Unattended-Upgrade::Allowed-Origins {
-            "Forgejo on homelab:${distro_codename}";
+            "Forgejo on bobbalisa.org:${distro_codename}";
     };
 # Files written to /etc/apt/preferences.d/, keyed by filename.
 sources_preferences:
@@ -513,7 +536,7 @@ sources_preferences:
     # Managed by ansible (roles/sources).
     #
     # NO SNAPS ON THIS FLEET, REFUSED AT APT RATHER THAN CHASED AROUND.
-    # Measured 2026-12-06: bobse16 carried twelve snaps and acermagic none, on
+    # Measured 2026-12-06: the other desktop carried twelve snaps and the workstation none, on
     # the same release with the same "kubuntu-desktop" metapackage. Nothing in
     # this repository has ever asked for one. The entire chain is a Recommends
     # - "ubuntu-desktop-minimal Recommends snapd" - and the "firefox" deb is a
@@ -568,7 +591,7 @@ sources_preferences:
 # verifier in stonking's apt rejects since 2026-02-01, so every apt update
 # failed on them - and the Ubuntu keyserver has no re-signed copies. Stonking's
 # archive carries ansible, font-manager, mkusb and obs-studio itself, and the
-# Canon cnijfilter and scangearmp2 drivers were purged from homelab, the only
+# Canon cnijfilter and scangearmp2 drivers were purged from the home server, the only
 # host that had them. Do not loosen apt's SHA-1 policy to bring any of these
 # back: it is global.
 # Every packages.microsoft.com repo below is signed by one of these two keys,
@@ -641,14 +664,14 @@ sources_repos:
       signed_by: "/gpg"
       suites: "resolute"
       uris: ""
-    # The self-hosted Forgejo registry on homelab: our own packages and forks
+    # The self-hosted Forgejo registry on the home server: our own packages and forks
     # with local fixes. It replaced the pillarsdotnet Launchpad PPA (2026-10),
     # which carried the same content; the registry is now where new packages
     # are uploaded. Like the PPA it publishes a distribution per release, so
     # follow the host. The signing key is fetched from the registry itself
     # when the template renders, so the CONTROLLER must be able to reach
     # forgejo.bobbalisa.org: from the home LAN that needs the local-DNS
-    # override pointing it at homelab, because the router does not hairpin
+    # override pointing it at the home server, because the router does not hairpin
     # its own public address.
     forgejo:
       comment: "Bob's Forgejo registry: own packages and forks with local fixes"
@@ -861,7 +884,7 @@ sources_repos:
 # every other, so this must be exactly one package, and it is appended to the
 # install list rather than listed in sources_packages.
 #   - A host with a public IPv4 address can be an MX, so it gets opensmtpd,
-#     which receives mail on port 25 as well as sending it (racknerd forwards
+#     which receives mail on port 25 as well as sending it (the VPS forwards
 #     bobvincent.com this way).
 #   - A host behind NAT only ever sends - cron output to root - so it gets
 #     dma, which relays through a smarthost and never listens.
@@ -903,7 +926,7 @@ sources_packages:
     - "azure-cli"
     - "bash-completion"
     # Not "bind9": that is the server, and it starts named on port 53 on every
-    # address. On racknerd it took the port from Knot, which then failed to
+    # address. On the VPS it took the port from Knot, which then failed to
     # restart, and the zone it serves went unanswered for weeks. The client
     # tools are in bind9-utils and bind9-dnsutils.
     - "bind9-utils"
@@ -913,7 +936,7 @@ sources_packages:
     - "bpftool"
     - "bpftrace"
     - "bup"
-    # Compiler caches, both wired to a shared store on homelab so this host and
+    # Compiler caches, both wired to a shared store on the home server so this host and
     # the CI runner stop recompiling the same objects. ccache fronts gcc/clang
     # for the KOReader Android build via CCACHE_REMOTE_STORAGE over NFS;
     # sccache fronts rustc and host C/C++ via SCCACHE_WEBDAV_ENDPOINT, because
@@ -961,11 +984,11 @@ sources_packages:
     # it, gated on forgejo_enabled and forgejo_runner_enabled, so naming them
     # here put a forge and a runner on EVERY host in the estate: binaries
     # nothing ran, whose units the "Stop and disable services this host does
-    # not use" task then had to switch off on each converge. bobse16 carried a
+    # not use" task then had to switch off on each converge. The other desktop carried a
     # forge binary that way from 2026-10-13, and a third party's unpatched
     # build of it from 2026-10-19 - which the forge role would have refused to
     # run, had anything ever asked it to. Both packages were purged from
-    # bobse16 and acermagic on 2026-12-03, and re-adding either line here
+    # the other desktop and the workstation on 2026-12-03, and re-adding either line here
     # would reinstall it on the next run.
     - "friendly-recovery"
     - "fwupd"

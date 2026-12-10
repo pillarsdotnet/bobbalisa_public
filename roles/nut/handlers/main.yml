@@ -19,7 +19,7 @@
 # pollonly, allow_killpower - is read only when the driver starts, and nothing
 # else here restarts the instance. The enumerator rebuilds the unit's drop-ins
 # when the section changes but leaves a running driver alone. Measured twice on
-# homelab 2026-11-24: pollonly, and then allow_killpower, were both written to
+# the home server 2026-11-24: pollonly, and then allow_killpower, were both written to
 # ups.conf, reported as changed, and both silently ignored until the instance
 # was restarted by hand.
 #

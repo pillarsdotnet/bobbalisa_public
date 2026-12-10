@@ -55,13 +55,13 @@ resolver_routing_domains: []
 # whenever it decides the configured servers are unavailable, including while
 # a wireless link is re-associating.
 #
-# Measured on bobse16 2026-11-30. The role had been applied, resolver_servers
-# was 10.0.0.1 alone, and `resolvectl status` still reported
+# Measured on the other desktop 2026-11-30. The role had been applied, resolver_servers
+# was the router alone, and `resolvectl status` still reported
 # "Current DNS Server: 1.0.0.1" globally with Cloudflare as the fallback. A
-# query for acermagic.bobbalisa.org had been answered from the public view -
-# the CNAME to homelab.bobbalisa.org rather than the LAN override - and
-# cached, so the name resolved to an address nothing has held since homelab
-# was powered off, and https://acermagic.bobbalisa.org/ failed from inside the
+# query for the workstation.bobbalisa.org had been answered from the public view -
+# the CNAME to the home server.bobbalisa.org rather than the LAN override - and
+# cached, so the name resolved to an address nothing has held since the home server
+# was powered off, and https://the workstation.bobbalisa.org/ failed from inside the
 # house while working from outside it. The router had been right throughout.
 #
 # A drop-in rather than resolved.conf, because FallbackDNS is global-only and

@@ -38,7 +38,10 @@ removed, so they can also schedule regular workloads.
 
 ### Examples
 
-**Current setup — dedicated control plane and worker:**
+Host names below are placeholders. The inventory that names real hosts lives
+in the private repository.
+
+**Dedicated control plane and worker:**
 
 ```yaml
 all:
@@ -47,10 +50,10 @@ all:
       children:
         cp:
           hosts:
-            bobse16:
+            cp-1:
         worker:
           hosts:
-            homelab:
+            worker-1:
 ```
 
 **Single node — control plane that also runs workloads:**
@@ -62,13 +65,13 @@ all:
       children:
         cp:
           hosts:
-            bobse16:
+            cp-1:
         worker:
           hosts:
-            bobse16:
+            cp-1:
 ```
 
-**HA control plane — three control planes, two dedicated workers:**
+**`HA` control plane — three control planes, two dedicated workers:**
 
 ```yaml
 all:
@@ -82,7 +85,7 @@ all:
             cp-3:
         worker:
           hosts:
-            homelab:
+            worker-1:
             worker-2:
 ```
 
@@ -330,7 +333,7 @@ physically attached to another machine. Name those hosts in
 `host_vars/<hostname>.yml`, which `git` excludes:
 
 ```yaml
-printing_sane_net_hosts: ["10.0.0.2"]
+printing_sane_net_hosts: ["192.0.2.2"]
 ```
 
 The role writes `/etc/sane.d/net.conf` and makes sure `net` is enabled in
@@ -345,7 +348,7 @@ a second time, per user, in `~/.local/state/skanpagestaterc` and
 
 ```ini
 [general]
-deviceName=net:10.0.0.2:airscan:e0:EPSON ET-2980 Series (USB)
+deviceName=net:192.0.2.2:airscan:e0:EPSON ET-2980 Series (USB)
 ```
 
 Those files are outside this repository's remit. A client that still hangs
@@ -456,7 +459,7 @@ permissions fault that reads like a missing device. The role re-triggers an
 `add` event on that one device.
 
 Expect the first connection to take a minute. A `UPS` can refuse to serve its
-`HID` report descriptor for several attempts running: on `homelab` the `Tripp
+`HID` report descriptor for several attempts running: on the home server the `Tripp
 Lite` answered 2 of 6 consecutive tries, and the kernel's own `HID` driver
 failed the same read with `can't add hid device: -110`. The driver unit is
 built for that, with `Restart=always` and no start limit, so the role waits
@@ -488,12 +491,12 @@ Two things are worth knowing before picking numbers.
 **A frequency ceiling has to be below the base clock to do anything** on a host
 that already runs with turbo off. `intel_pstate` clamps the policy maximum to
 base when `no_turbo` is set, so a higher figure is accepted and silently
-ignored — `scaling_min_freq` is the real floor. On `homelab`, where
+ignored — `scaling_min_freq` is the real floor. On the home server, where
 `roles/diagnostics` disables turbo for the `Vmin Shift` mitigation, base is
 3200 MHz and the floor is 800 MHz.
 
 **Stopping discretionary work is usually the largest lever by far.** Measured
-idle draw on `homelab` is 72 W; a queue of `CI` builds takes it to several
+idle draw on the home server is 72 W; a queue of `CI` builds takes it to several
 times that. Capping power and frequency bounds the worst case, but not starting
 the work at all is what actually buys runtime.
 
@@ -558,7 +561,7 @@ for a reading rather than trusting that the daemons came up.
 ### A dead driver is silent unless you ask for a warning
 
 `usbhid-ups` treats a single failed report read during initialisation as
-fatal. Measured on `homelab` on 2026-11-25:
+fatal. Measured on the home server on 2026-11-25:
 
 ```text
 Using subdriver: TrippLite HID 0.85
@@ -634,7 +637,7 @@ fileserver_shares:
     comment: "Windows File History"
     users: ["backup"]
     ro_users: ["laptop"]
-fileserver_hosts_allow: ["127.0.0.1", "10.0.0.0/24", "::1", "fe80::/10"]
+fileserver_hosts_allow: ["127.0.0.1", "192.0.2.0/24", "::1", "fe80::/10"]
 fileserver_interfaces: ["lo", "wlo1"]
 ```
 
@@ -670,7 +673,7 @@ puts that share back in its list.
 
 `hosts allow` and `hosts deny` written as `IPv4` expressions leave an `IPv6`
 hole, because `Samba` allows a client that matches **neither** list. Measured
-on a host with `10.0.0.0/24` and `0.0.0.0/0` in force: a connection to its
+on a host with the local subnet and `0.0.0.0/0` in force: a connection to its
 globally routable `IPv6` address listed the shares. `fileserver_hosts_deny`
 therefore names `::/0` as well, and a host wanting `IPv6` clients on the `LAN`
 lists those prefixes in `fileserver_hosts_allow`.
@@ -778,7 +781,7 @@ two files are identical in full, and compression cannot either, because the
 duplication is between files rather than inside one. Sharing extents is the
 only mechanism that reaches it.
 
-Measured on `acermagic`, 2026-11-25: two independently written 400 MiB files
+Measured on the workstation, 2026-11-25: two independently written 400 MiB files
 occupied 800 MiB before a run and 400 MiB after it, byte-identical either side.
 
 Two things the script is careful about, each with a failure mode behind it:
@@ -817,7 +820,7 @@ host answer at another's address, so everything that hard-codes that address
 keeps working. It refuses to add an address something else already answers on,
 which means it can only be enabled once the other host is genuinely off.
 
-The runbook is `roles/forgejo/README.md`. Read it before moving anything — it
+The runbook is `bobbalisa_private/docs/forgejo-migration.md`. Read it before moving anything — it
 carries the parts that are not obvious and were expensive to find, including
 where the name records actually live, how to hold a certificate before the name
 moves, and three ways a restore can succeed and still leave the service broken.

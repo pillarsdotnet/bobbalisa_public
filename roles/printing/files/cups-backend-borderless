@@ -8,7 +8,7 @@
 # "-o media-col-default={...}" with rc=0 and stores nothing, the generated PPD
 # maps "Letter" and "Letter.Borderless" to the identical setpagedevice call so
 # only ImageableArea differs, and for a JPEG the PPD's filter chain is a
-# pass-through, so no filter ever reads ImageableArea. Proven on acermagic
+# pass-through, so no filter ever reads ImageableArea. Proven on the workstation
 # 2026-11-30 by pointing a probe queue with the same PPD at a local
 # ippeveprinter: the Create-Job request carried no media or media-col at all,
 # so the printer applied its own bordered default. Printing the same JPEG
@@ -31,7 +31,7 @@
 # (300 seconds by default) while leaving the queue free. Any job arriving
 # inside that hold therefore printed FIRST.
 #
-# Measured on acermagic 2026-12-01, four jobs from lisa-worktop:
+# Measured on the workstation 2026-12-01, four jobs from the Windows laptop:
 #
 #   created   document                 printer
 #   11:21:28  Journal14.jpg            accepted 11:22:45

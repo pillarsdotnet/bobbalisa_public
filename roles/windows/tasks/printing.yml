@@ -9,7 +9,7 @@
 # printer per queue, not one per device.
 #
 # ADDING AN http:// PRINTER CANNOT BE AUTOMATED ON THIS HOST, and the attempts
-# are recorded here so nobody repeats them. On lisa-worktop (Windows 10 Home),
+# are recorded here so nobody repeats them. On the Windows laptop (Windows 10 Home),
 # with the Internet Printing client Enabled and "Internet Print Provider"
 # registered under Print\Providers:
 #
@@ -26,7 +26,7 @@
 #
 # What DOES work here is Windows' own discovery, which is how the existing
 # ET-2980 queue was made: a WSD-monitor port carrying an IPP PortId,
-# machine-wide, built from the DNS-SD advertisement. Now that acermagic sets
+# machine-wide, built from the DNS-SD advertisement. Now that the workstation sets
 # Browsing Yes, both of its queues are advertised, so adding another is one
 # pass through Settings > Add device. Entries below are therefore ADOPTED far
 # more often than created, and a create that fails this way is a signal to go
@@ -34,7 +34,7 @@
 
 - name: "Install the Internet Printing client"
   # Off by default. Needed in principle for an http:// port, and NOT needed by
-  # a queue added through Windows' wizard: lisa-worktop's ET-2980 prints with
+  # a queue added through Windows' wizard: the Windows laptop's ET-2980 prints with
   # this Disabled, because it uses the IPP class driver on a WSD-monitor port.
   when: "windows_printer_enable_ipp_feature | bool"
   ansible.windows.win_optional_feature:

@@ -28,7 +28,7 @@
 
 - name: "Check which NAPS2 is installed"
   # REPORTS, AND DOES NOT INSTALL BY DEFAULT. Three separate things were
-  # wrong with installing it from here, all measured on lisa-worktop
+  # wrong with installing it from here, all measured on the Windows laptop
   # 2026-11-30:
   #
   # 1. winget is not on PATH for the ansible account and cannot be put there

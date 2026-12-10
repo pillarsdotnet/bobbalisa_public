@@ -6,7 +6,7 @@
 #
 # Off everywhere until a host asks for it. The role exists for the same
 # reason roles/forgejo does: so the library can be served from a second host
-# while its usual one is away. See roles/forgejo/README.md for the window
+# while its usual one is away. See bobbalisa_private/docs/forgejo-migration.md for the window
 # this was written for.
 calibre_enabled: false
 
@@ -47,7 +47,7 @@ calibre_trusted_ips: ["127.0.0.1"]
 # rather than the forwarded one, and behind nginx every request connects from
 # 127.0.0.1. Five bad passwords from one phone therefore returned 403 to
 # every client of the library for ten minutes - a self-inflicted outage, not
-# a defence. Seen on acermagic on 2026-12-02, where a mistyped --userdb path
+# a defence. Seen on the workstation on 2026-12-02, where a mistyped --userdb path
 # supplied the five failures. Worth turning on only where clients reach the
 # port directly and calibre_trusted_ips is empty.
 calibre_ban_after: 0
@@ -62,7 +62,7 @@ calibre_ban_for: 10
 # receives the accounts with it and nothing needs re-entering.
 
 # systemd MemoryMax. Empty leaves it unbounded. Measured at 177 MiB on
-# homelab serving 313 books, so this is cheap insurance on a shared host
+# the home server serving 313 books, so this is cheap insurance on a shared host
 # rather than a real constraint.
 calibre_memory_max: ""
 
@@ -78,12 +78,12 @@ calibre_tls_key: ""
 # aborts and takes every other site on the machine with it.
 calibre_nginx_listen_addresses: []
 # Bounds an upload through the web interface, if one is ever enabled. The
-# largest book in homelab's library is a few tens of MB.
+# largest book in the home server's library is a few tens of MB.
 calibre_client_max_body_size: "256m"
 
 # Pulling the certificate from the host that renews it.
 #
-# Off by default, because most hosts renew their own. acermagic does not: the
+# Off by default, because most hosts renew their own. The workstation does not: the
 # router owns books.bobbalisa.org's renewal, so nginx here presents a
 # certificate it never requested. See the template for why this pulls instead
 # of the router pushing, and what it validates before overwriting a working

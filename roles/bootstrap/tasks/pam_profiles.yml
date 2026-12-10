@@ -9,7 +9,7 @@
 # "optional", so it breaks nothing. It just logs three lines each time,
 # including the admirably honest "not a graphical session, skipping".
 #
-# Measured on acermagic 2026-11-26: 198 lines in five quiet hours from cron
+# Measured on the workstation 2026-11-26: 198 lines in five quiet hours from cron
 # alone, plus a few hundred per Ansible run, because every task's sudo fires
 # it. journald writes roughly 45 KB per entry into its preallocated files, so
 # that is not free - see tasks/drkonqi_uphold.yml for the same class of bug

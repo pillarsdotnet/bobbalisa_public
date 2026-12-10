@@ -17,7 +17,7 @@ credential test.
 
 ## What the traffic actually looks like
 
-Measured on `racknerd` on 2026-12-04:
+Measured on the VPS on 2026-12-04:
 
 |                              |                                                        |
 | ---------------------------- | ------------------------------------------------------ |
@@ -92,7 +92,7 @@ forgejo_tarpit_allow_hosts:
 ```
 
 **The ledger was seeded once from the logs, and the command that did it has
-been removed.** On 2026-12-04 the union of fifteen access logs on `racknerd`
+been removed.** On 2026-12-04 the union of fifteen access logs on the VPS
 yielded 1,795,311 addresses from 5,275,202 lines — every address that had
 asked for something a credential-free client could not have been shown. That
 started the table at its plateau instead of climbing to it over a fortnight.

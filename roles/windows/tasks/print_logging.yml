@@ -17,7 +17,7 @@
 #
 # Nothing since. The cost was real: on 2026-12-01 four jobs sat in this
 # host's own spooler for about three hours and Windows recorded not one of
-# them, so acermagic's CUPS access_log - which shows the three-hour gap as an
+# them, so the workstation's CUPS access_log - which shows the three-hour gap as an
 # ABSENCE - was the only evidence that they ever existed. The one event that
 # did survive is why errors are worth keeping: id 824, "A fatal error
 # occurred while printing job ChristmasPages-LINED-2025-154-MPP.pdf".
@@ -60,7 +60,7 @@
 - name: "Restart the spooler now, not at the end of the play"
   # NOT OPTIONAL, and this cost a failed run to learn. Writing
   # WindowsProtectedPrintMode leaves the spooler SERVICE reporting Running
-  # while its RPC endpoint stops answering: measured on lisa-worktop
+  # while its RPC endpoint stops answering: measured on the Windows laptop
   # 2026-12-01, where Get-Printer returned "The spooler service is not
   # reachable" (HRESULT 0x800706ba) with "Get-Service Spooler" saying
   # Running in the same breath. Restarting the service cleared it; no reboot

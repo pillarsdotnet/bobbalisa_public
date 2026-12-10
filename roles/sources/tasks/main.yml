@@ -254,7 +254,7 @@
   loop: "{{ sources_obsolete }}"
 # Before the upgrade below, not only before "Install new packages": the
 # question comes from the package's postinst, so upgrading an already
-# installed code asks it too. That is what broke this role on homelab - a
+# installed code asks it too. That is what broke this role on the home server - a
 # hand-run "apt upgrade" sat on the whiptail prompt for six days holding
 # /var/cache/apt/archives/lock, and the upgrade task below reported only
 # "apt-get clean failed" (rc 100), which is what that lock looks like from
@@ -428,17 +428,17 @@
 # "snap install lxd" the first time somebody types lxc or lxd, so it is a snap
 # vector that outlives the purge above. It cannot simply be removed, because
 # ubuntu-server depends on it - "apt-get -s purge --auto-remove lxd-installer"
-# on racknerd takes ubuntu-server with it, and the install task above runs a
+# on the VPS takes ubuntu-server with it, and the install task above runs a
 # global autoremove, which is how orphaning a metapackage strips a host days
 # later on an unrelated run rather than at the moment of the mistake.
 #
 # NO "when" ON THE UNIT ITSELF, because masking a unit the host does not have
-# is a no-op: acermagic and bobse16 both report this socket not-found and mask
+# is a no-op: the workstation and the other desktop both report this socket not-found and mask
 # cleanly. Masking is also sufficient going forward - systemd refuses to start
 # a masked unit whatever still wants it.
 #
 # WHAT MASKING DOES NOT DO is stop a unit that is already running, and unlike
-# the GPU units above this one was ACTIVE when measured: racknerd on
+# the GPU units above this one was ACTIVE when measured: the VPS on
 # 2026-12-06, enabled and listening on /run/lxd-installer.socket with
 # Accept=true. That one instance was stopped by hand the same day. Every host
 # from here on is masked before the socket can ever start.

@@ -15,7 +15,7 @@
 # "prevent trigger-limit-hit failure state by restarting the unit", which is
 # sensible for a real user and a loop for a system one.
 #
-# Measured on acermagic 2026-11-26: sddm runs at uid 105, so its session
+# Measured on the workstation 2026-11-26: sddm runs at uid 105, so its session
 # manager logged 986 lines per ten minutes - about 1.5 a second, indefinitely.
 # With journald writing roughly 45 KB per entry into preallocated journal
 # files, that alone was a material share of 21 GB/day of writes to the root

@@ -11,7 +11,7 @@
 #
 # no-wait.d does not work. NetworkManager-dispatcher 1.58.1 never runs scripts
 # there, whatever its man page says about "dispatcher.d directory or
-# subdirectories". Measured on acermagic overnight 2026-11-25: two identical
+# subdirectories". Measured on the workstation overnight 2026-11-25: two identical
 # probes, one in each directory, root-owned and 0755, across four DHCPv6
 # renewals - the dispatcher.d one fired every time (06:33:56, 06:56:22,
 # 07:18:40, 07:39:15) and the no-wait.d one never fired at all. The first

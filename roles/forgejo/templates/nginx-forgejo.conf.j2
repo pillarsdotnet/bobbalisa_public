@@ -99,7 +99,7 @@ server {
     # while every repository is private, which is why it has its own
     # variable and defaults off - see forgejo_nginx_require_cred.
     #
-    # Measured on racknerd 2026-12-04: the forge was spending 22.6% of one
+    # Measured on the VPS 2026-12-04: the forge was spending 22.6% of one
     # core and 531060 journal entries a day answering these, and nginx
     # answers them for about 2% with no journal at all. Replayed against
     # fifteen hours of real traffic it covered 219203 of 221698 requests

@@ -6,7 +6,7 @@
 # last time:
 #
 #   E: Repository 'https://.../debian stonking InRelease' changed its 'Origin'
-#      value from 'Forgejo on homelab' to 'Forgejo on racknerd'
+#      value from 'Forgejo on the home server' to 'Forgejo on the VPS'
 #
 # That guard is worth having. It catches a mirror that has been replaced, a
 # suite quietly renamed under a stable-sounding name, and a repository that
@@ -14,8 +14,8 @@
 # cover it, because a repository whose identity changed is still signed by the
 # key it was always signed by.
 #
-# IT COST THIS ESTATE A SILENT OUTAGE. Moving the forge from homelab to
-# racknerd on 2026-11-25 changed the forge's APP_NAME, which Forgejo copies
+# IT COST THIS ESTATE A SILENT OUTAGE. Moving the forge from the home server to
+# the VPS on 2026-11-25 changed the forge's APP_NAME, which Forgejo copies
 # verbatim into the Origin and Label of its Debian registry - so every host
 # carrying forgejo.sources stopped receiving anything from that registry, with
 # no warning, and nobody noticed until 2026-11-26. group_vars now names the

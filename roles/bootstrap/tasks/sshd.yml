@@ -16,7 +16,7 @@
   # THE "10-" PREFIX IS THE WHOLE POINT OF THIS TASK, not decoration.
   #
   # sshd reads /etc/ssh/sshd_config.d/*.conf in lexical order and keeps
-  # the FIRST value it sees for a keyword. racknerd is a cloud image and
+  # the FIRST value it sees for a keyword. The VPS is a cloud image and
   # carries 50-cloud-init.conf, which sets "PasswordAuthentication yes".
   # A digit sorts before a letter, so that file beat the unprefixed name
   # this task used to write, and the host accepted passwords on a public
@@ -25,7 +25,7 @@
   # there in the directory, unread.
   #
   # Only this keyword is prefixed, because only this keyword is contested
-  # - racknerd's cloud-init drop-in sets nothing else, and renaming the
+  # - the VPS's cloud-init drop-in sets nothing else, and renaming the
   # Port drop-in to chase a hypothetical conflict is how a fleet locks
   # itself out. Prefix another one when something actually fights it.
   ansible.builtin.copy:

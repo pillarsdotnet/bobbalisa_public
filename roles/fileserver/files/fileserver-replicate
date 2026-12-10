@@ -62,7 +62,7 @@ free_gb() {
 #
 # ctime, not mtime, and the difference is not academic. File History preserves
 # the timestamps of the files it copies, so a file written to the share this
-# second carries whatever mtime it had on the client. Measured on acermagic
+# second carries whatever mtime it had on the client. Measured on the workstation
 # 2026-11-25, mid-backup: 129 files had been written in the previous three
 # minutes and their mtimes read 2025-03-24. The run at 23:01 concluded the
 # source had been quiet for 11 minutes while Windows was actively streaming

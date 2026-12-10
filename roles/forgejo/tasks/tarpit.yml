@@ -83,7 +83,7 @@
 
 # BEFORE THE TEMPLATE, because the template cannot do this itself. "flags
 # timeout" is chosen when a set is created and re-issuing "add set" with
-# different flags fails with EEXIST - measured on racknerd 2026-12-04 with
+# different flags fails with EEXIST - measured on the VPS 2026-12-04 with
 # nft 1.1.6, where gc-interval by contrast DOES update in place. So a set
 # created with timeouts has to be destroyed to lose them, and the only way
 # to destroy it is to take the table with it: the drop rules reference the

@@ -14,7 +14,7 @@
 #
 #   - The three printers themselves, and their WSD ports. A WSD port cannot
 #     be recreated by any cmdlet on this host - see the header of printing.yml
-#     and the note in host_vars/lisa-worktop.yml - and removing a printer
+#     and the note in host_vars/the Windows laptop.yml - and removing a printer
 #     garbage-collects its port with it. So this file never deletes a
 #     printer; it reports anything unexpected and leaves the decision to a
 #     person.

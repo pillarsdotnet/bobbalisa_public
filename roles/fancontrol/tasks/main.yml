@@ -3,7 +3,7 @@
 #
 # The board's Super I/O chip is claimed by the in-tree nct6683 driver, which
 # exposes its PWM registers READ-ONLY: a write is refused even as root, so no
-# fan curve can be applied from Linux at all. Measured on homelab 2026-11-24:
+# fan curve can be applied from Linux at all. Measured on the home server 2026-11-24:
 # /sys/class/hwmon/hwmon5/pwm1 is mode 0444, there is no pwm1_enable, and
 # `echo 80 | sudo tee pwm1` returns "Permission denied".
 #

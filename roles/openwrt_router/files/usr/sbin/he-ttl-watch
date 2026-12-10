@@ -3,7 +3,7 @@
 # Co-author: Claude Code.
 #
 # Watch the PUBLISHED TTL of the dynamic DNS records this router updates, and
-# say so when one drifts. Ported from he-ddns-update on acermagic, which did
+# say so when one drifts. Ported from he-ddns-update on the workstation, which did
 # this alongside the updating; here ddns-scripts owns the updating and this
 # owns only the watching, so nothing writes to HE twice.
 #
@@ -24,8 +24,9 @@
 # second is specific to running this on the router:
 #   * a cached answer would make a stale record look current for the length of
 #     its own TTL, which is precisely the quantity being measured;
-#   * THIS ROUTER SERVES SPLIT DNS. Its dnsmasq answers homelab.bobbalisa.org
-#     with 10.0.0.2 by design, and reports no useful TTL for it. Asked locally,
+#   * THIS ROUTER SERVES SPLIT DNS. Its dnsmasq answers the home server.bobbalisa.org
+#     with a LAN address by design, and reports no useful TTL for it. Asked
+#     locally,
 #     this script would measure the wrong record entirely.
 #
 # The hostnames are NOT configured here. They are read from the ddns UCI

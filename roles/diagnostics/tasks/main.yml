@@ -115,8 +115,8 @@
         - "sysstat"
         - "sysstat-collect.timer"
 
-    # Loopback only, and no scrape target configured here: homelab is on a
-    # private 10.0.0.0/24 behind NAT and racknerd cannot reach it, so the
+    # Loopback only, and no scrape target configured here: the home server is on a
+    # private LAN behind NAT and the VPS cannot reach it, so the
     # transport is a separate decision. The exporter is still worth running
     # locally - it is what any transport will carry, and `curl` against it
     # answers questions by hand in the meantime.

@@ -52,11 +52,11 @@ esac
 # mawk, which is what "awk" is on Ubuntu, does not handle RS="\0".
 #
 # THE DEPTH IS NOT FIXED, and an earlier version of this that pinned it to
-# four levels below the root would have silently ignored most of racknerd's
+# four levels below the root would have silently ignored most of the VPS's
 # store. A client points SCCACHE_WEBDAV_ENDPOINT at a URL, and nothing stops
 # that URL having a path: the timesheet workflow uses one per series, so those
 # objects live at .../timesheet/resolute/a/b/c/<hash>. Measured 2026-12-10:
-# 11347 of racknerd's 12358 files sat four levels down and 1008 sat six, so a
+# 11347 of the VPS's 12358 files sat four levels down and 1008 sat six, so a
 # fixed depth would have left the sub-stores to grow with the trim reporting
 # success every night. The regex anchors the last four components instead,
 # which is the part sccache actually chooses.

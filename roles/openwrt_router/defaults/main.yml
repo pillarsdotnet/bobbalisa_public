@@ -144,10 +144,10 @@ openwrt_router_ddns_cacert: "/etc/ssl/certs/ca-certificates.crt"
 # ---------------------------------------------------------------------------
 # Certificate renewal
 # ---------------------------------------------------------------------------
-# The router renews the certificate acermagic presents for
-# books.bobbalisa.org, by ACME DNS-01 against the knot primary. acermagic pulls
+# The router renews the certificate the workstation presents for
+# books.bobbalisa.org, by ACME DNS-01 against the knot primary. The workstation pulls
 # the result over ssh through a forced command; the router holds no credential
-# for acermagic, so the pull is one-directional by design.
+# for the workstation, so the pull is one-directional by design.
 #
 # THESE FIVE PACKAGES ARE THE WHOLE RENEWAL. /lib/upgrade/keep.d lists
 # /etc/acme and /etc/ssl/acme, so a sysupgrade preserves the account, the TSIG

@@ -9,7 +9,7 @@
 #
 # This replaces the rsync consolidation on a btrfs host, and it is worth being
 # precise about why, because "it is faster" is the least of it. Measured on
-# acermagic 2026-11-25:
+# the workstation 2026-11-25:
 #
 #   - The copy created duplication that the nightly duperemove pass then had
 #     to find and undo. A snapshot shares every extent at creation - two
@@ -97,7 +97,7 @@ free_gb() {
 #
 # ctime, not mtime. File History preserves the timestamps of the files it
 # copies, so a file written this second carries whatever mtime it had on the
-# client: measured on acermagic 2026-11-25, 129 files written in the previous
+# client: measured on the workstation 2026-11-25, 129 files written in the previous
 # three minutes all read 2025-03-24, and the quiet check believed the share
 # had been idle for 11 minutes while Windows was streaming into it. ctime is
 # set by the kernel on write and an SMB client cannot set it, so it cannot be

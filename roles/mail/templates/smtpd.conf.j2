@@ -48,7 +48,7 @@ listen on {{ mail_listen_address }} port 587 tls-require pki {{ mail_hostname }}
 
 # The local socket, which carries more than it looks like it does: smtpd
 # injects every DSN it generates through here, as well as anything submitted
-# with sendmail(1) by cron or a script. Measured over 14 days on racknerd: 45
+# with sendmail(1) by cron or a script. Measured over 14 days on the VPS: 45
 # sessions, 23 of them bounces and the rest administrative mail.
 #
 # FILTERED, so that mail is DKIM-signed like the rest. Without the filter it

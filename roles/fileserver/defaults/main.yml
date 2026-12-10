@@ -16,7 +16,7 @@ fileserver_root: "/srv/backup"
 
 # The block device that holds the shares, mounted at fileserver_root before a
 # single share directory is created. Empty means the shares live on whatever
-# filesystem fileserver_root already sits on, which is homelab's case and the
+# filesystem fileserver_root already sits on, which is the home server's case and the
 # reason the free-space alarm below exists at all.
 #
 # Name it the way fstab does - UUID=, LABEL=, or a /dev/disk/by-id path - and
@@ -77,7 +77,7 @@ fileserver_hosts_allow: []
 # What the allow list falls back to. Both families are named on purpose:
 # 0.0.0.0/0 does not match an IPv6 client, which would then match neither list
 # and be allowed, because Samba's default when neither matches is to allow.
-# Measured on homelab 2026-11-24 with an IPv4-only pair in place, a connection
+# Measured on the home server 2026-11-24 with an IPv4-only pair in place, a connection
 # to the host's global IPv6 address listed the shares.
 fileserver_hosts_deny:
   - "0.0.0.0/0"
@@ -121,7 +121,7 @@ fileserver_encrypt: "desired"
 # Restart smbd when an interface named in fileserver_interfaces gains an
 # address smbd is not listening on, through a NetworkManager dispatcher hook.
 #
-# This exists because of a measured, repeatable boot race on acermagic,
+# This exists because of a measured, repeatable boot race on the workstation,
 # 2026-11-25: the DHCPv6 lease landed one second before smbd started, with the
 # addresses still tentative under duplicate address detection - which bind()
 # refuses - and the host served SMB over IPv4 only for the six hours until
@@ -163,7 +163,7 @@ fileserver_rebind_when_busy: "defer"
 # ...except within this long of smbd starting, when it restarts regardless.
 #
 # Deferring turned out to be permanent in practice without this. Measured on
-# acermagic 2026-11-25: smbd came up IPv4-only, the Windows client reconnected
+# the workstation 2026-11-25: smbd came up IPv4-only, the Windows client reconnected
 # within seconds, and every later run found that session open and deferred, so
 # the host simply stayed IPv4-only. File History holds sessions for long
 # stretches, so "later, when nobody is connected" can mean never.
@@ -201,7 +201,7 @@ fileserver_replicate_interval: "hourly"
 # How long the source must have been untouched before it is copied, measured
 # by CTIME. Not mtime: File History preserves the timestamps of the files it
 # copies, so a file written to the share this second can carry a mtime from
-# last year. Measured on acermagic 2026-11-25 mid-backup, 129 files written
+# last year. Measured on the workstation 2026-11-25 mid-backup, 129 files written
 # in the previous three minutes all read 2025-03-24, and the run at 23:01
 # believed the share had been idle for 11 minutes while Windows was streaming
 # into it. ctime is set by the kernel on write and no SMB client can set it.
@@ -215,7 +215,7 @@ fileserver_replicate_min_free_gb: 500
 # SNAPSHOT_DIR/<share>/<timestamp>. Empty installs nothing.
 #
 # This is the replacement for fileserver_replicate on a btrfs host, and it is
-# better on every axis that matters here. Measured on acermagic 2026-11-25:
+# better on every axis that matters here. Measured on the workstation 2026-11-25:
 #
 #   - A snapshot shares every extent at creation, so the duplication a copy
 #     would write is never written and there is nothing for the nightly dedup
@@ -288,7 +288,7 @@ fileserver_dedupe_randomized_delay: "30min"
 # fileserver_root.
 #
 # That distinction is the whole point, and it was learned the hard way on
-# acermagic 2026-11-26. fileserver_snapshot_dir lives under fileserver_root,
+# the workstation 2026-11-26. fileserver_snapshot_dir lives under fileserver_root,
 # so pointing duperemove at the root made it walk the live shares AND every
 # retained snapshot. Measured with three snapshots present: 146,668 entries
 # instead of 36,691, no result after ten minutes, and a **23.2 GB memory

@@ -22,7 +22,7 @@ knot_enabled: false
 # by an NS record at the challenge name. One entry per certificate.
 #
 #   knot_acme_zones:
-#     - host: "acermagic"          # the service name under the domain
+#     - host: "the workstation"          # the service name under the domain
 #       tsig_id: "certbot_acme_x"  # TSIG key id; see tsig_secret
 #       tsig_secret: "..."         # vaulted; generate with
 #                                  #   keymgr -t <id> hmac-sha256

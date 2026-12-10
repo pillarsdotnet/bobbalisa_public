@@ -17,7 +17,7 @@
 # Meanwhile dma.timer does the real flush on OnUnitActiveSec=5min, which is
 # three more journal lines each time.
 #
-# Measured on acermagic 2026-11-26, five quiet hours: 60 cron invocations and
+# Measured on the workstation 2026-11-26, five quiet hours: 60 cron invocations and
 # 58 timer runs, against a queue holding nothing - /var/spool/dma contained a
 # single zero-byte file. Roughly 2,000 journal lines a day between them, for
 # no work. See tasks/drkonqi_uphold.yml for why journal lines cost more than

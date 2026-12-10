@@ -180,9 +180,9 @@
     # APP_NAME sits above every section header, and "section: DEFAULT" does
     # NOT address that: community.general.ini_file takes the name literally
     # and appends a real [DEFAULT] block at the end of the file. Measured on
-    # racknerd 2026-11-25 - the result was an app.ini carrying APP_NAME twice,
-    # once saying "Forgejo on homelab" at the top and once saying "Forgejo on
-    # racknerd" in a section go-ini folds into the same namespace. Leaving
+    # the VPS 2026-11-25 - the result was an app.ini carrying APP_NAME twice,
+    # once saying "Forgejo on the home server" at the top and once saying "Forgejo on
+    # the VPS" in a section go-ini folds into the same namespace. Leaving
     # "section" null edits the key where it actually lives.
     - name: "Name the restored instance for the host serving it"
       community.general.ini_file:

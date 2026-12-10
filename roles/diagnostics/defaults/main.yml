@@ -1,7 +1,7 @@
 ---
 # Instrumentation for a host that resets without leaving a trace.
 #
-# homelab hard-reset at 2026-11-21 15:34:01 and the cause could not be
+# The home server hard-reset at 2026-11-21 15:34:01 and the cause could not be
 # established, because nothing on the machine was in a position to record it:
 #
 #   - The kernel never panicked. efi_pstore is registered and working, yet
@@ -73,8 +73,8 @@ diagnostics_journald_sync: "1s"
 # case in or out, not because it is expected to fire.
 diagnostics_kdump_crashkernel: "512M"
 
-# Where node-exporter listens. Loopback by default: homelab sits on a
-# private 10.0.0.0/24 behind NAT, so nothing off-site can reach it anyway
+# Where node-exporter listens. Loopback by default: the home server sits on a
+# private LAN behind NAT, so nothing off-site can reach it anyway
 # (see the scraper note in README), and binding publicly would only widen
 # the surface. Change this once a transport to the scraper exists.
 diagnostics_node_exporter_listen: "127.0.0.1:9100"
@@ -114,7 +114,7 @@ diagnostics_dirty_writeback_centisecs: 100
 # a sysfs write does not survive one. 0 leaves the firmware's value alone.
 #
 # This is a mitigation rather than instrumentation, and it is here because it
-# belongs to the same investigation: measured on homelab at 2026-11-21 16:00,
+# belongs to the same investigation: measured on the home server at 2026-11-21 16:00,
 # eight concurrent Forgejo Actions package builds drove the package to 95 C -
 # five degrees off the critical point - with the CPU fan already at full duty
 # and only 2101 RPM to give. Nothing in software could cool it further, so
@@ -125,7 +125,7 @@ diagnostics_rapl_pl1_watts: 0
 # The burst ceiling, in watts. 0 leaves the firmware's value alone.
 #
 # This is the one that actually bounds the peaks: PL1 governs a rolling
-# average over constraint_0_time_window_us, measured at ~56 s on homelab, so
+# average over constraint_0_time_window_us, measured at ~56 s on the home server, so
 # capping PL1 alone still permits half a minute at well over it. Measured
 # 2026-11-21 16:01, with PL1 already down to 150 W, the package kept drawing
 # 209-245 W in 2-second samples until the build queue drained, and the 96 C
@@ -137,7 +137,7 @@ diagnostics_rapl_pl2_watts: 0
 # values alone.
 #
 # This is a different lever from the RAPL caps above, and for the fault this
-# role exists for it is the one that matters. Measured on homelab 2026-11-22
+# role exists for it is the one that matters. Measured on the home server 2026-11-22
 # under real build load: busy cores held 5561-5614 MHz while the package drew
 # 112 W mean against a 150 W PL1. The power ceiling therefore never engaged,
 # and the cores sat near the top of the voltage/frequency curve the whole
@@ -176,9 +176,10 @@ diagnostics_no_turbo: false
 # Reverse-tunnel this host's node-exporter to the named inventory host, which
 # then scrapes it on its own loopback. "" disables the tunnel.
 #
-# A plain scrape cannot work here: homelab is 10.0.0.2 behind NAT with no
-# WireGuard or Tailscale, and racknerd is a public VPS that cannot reach it.
-# The tunnel inverts the direction - homelab dials out, as it already does
+# A plain scrape cannot work here: the home server is on a private LAN
+# behind NAT with no
+# WireGuard or Tailscale, and the VPS is a public VPS that cannot reach it.
+# The tunnel inverts the direction - the home server dials out, as it already does
 # for everything else - so nothing has to be exposed and no new credential
 # is published. The key below is restricted to port forwarding on the far
 # side, so it cannot be used to run a command.

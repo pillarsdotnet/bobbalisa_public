@@ -256,7 +256,7 @@
     # works but never appears under "Network" and has to be typed in by
     # address. nmbd is kept anyway: it costs nothing and older clients use it.
     # The package ships /usr/bin/wsdd and no unit whatsoever - verified on
-    # homelab 2026-11-24, where "systemctl list-unit-files '*wsd*'" returned
+    # the home server 2026-11-24, where "systemctl list-unit-files '*wsd*'" returned
     # nothing and dpkg -L listed no .service file - so the unit comes from
     # here rather than from the package.
     - name: "Install the WS-Discovery unit the package does not ship"
@@ -287,7 +287,7 @@
     # smbd binds the addresses that exist at the moment it starts, and naming
     # interfaces above also set "bind interfaces only", so there is no
     # wildcard socket to catch one that arrives later. On a host addressed by
-    # DHCP or an RA that is a race, and acermagic lost it on 2026-11-25 by one
+    # DHCP or an RA that is a race, and the workstation lost it on 2026-11-25 by one
     # second. Nothing is installed where there is nothing to race: with no
     # interfaces listed, smbd already holds a wildcard socket.
     - name: "Rebind smbd when an interface gains an address"

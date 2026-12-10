@@ -3,7 +3,7 @@
 #
 # ubuntu-insights collects hardware, software and platform information and
 # uploads it to Canonical. Whatever one thinks of that, on this estate it was
-# also logging: 218 lines in six hours on bobse16, because the timers fire and
+# also logging: 218 lines in six hours on the other desktop, because the timers fire and
 # then fail to find a consent file -
 #
 #   ERROR Failed to get consent state for source source=linux

@@ -27,9 +27,9 @@
 # A crash compounds it: killed jobs leave their networks behind, and 27
 # orphans were enough on their own to block the queue.
 #
-# homelab therefore sets a /14 carved into /24s - 1024 networks - in
-# host_vars/homelab.yml. Anything chosen here has to miss the LAN
-# (10.0.0.0/24), the headscale address (10.254.0.1) and docker0's own
+# The home server therefore sets a /14 carved into /24s - 1024 networks - in
+# host_vars/the home server.yml. Anything chosen here has to miss the LAN
+# (the LAN), the headscale address and docker0's own
 # 172.17.0.0/16; 172.20.0.0/14 was picked for that and verified against all
 # three. Confirm a new pool the same way, with "docker network create probe"
 # and "docker network inspect probe", rather than trusting the arithmetic.

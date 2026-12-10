@@ -37,7 +37,7 @@
 #
 # STDERR, NOT STDOUT. logrotate --debug writes every one of its debug lines
 # to stderr and leaves stdout empty, so a check against stdout fails for a
-# working stanza; measured on racknerd 2026-12-05, where it did.
+# working stanza; measured on the VPS 2026-12-05, where it did.
 - name: "Prove logrotate now sees the refusal log"
   ansible.builtin.command:
     argv: ["logrotate", "--debug", "/etc/logrotate.d/forgejo-nginx"]
@@ -109,7 +109,7 @@
 # tests a temporary copy in isolation, and the obvious incantation -
 # `nginx -t -g 'include %s;'` - injects the file into nginx's MAIN
 # context, where a `server` block is not allowed at all. It therefore
-# failed for every possible vhost, valid or not; measured on racknerd
+# failed for every possible vhost, valid or not; measured on the VPS
 # 2026-11-25.
 - name: "Check the whole configuration with the vhost linked in"
   block:

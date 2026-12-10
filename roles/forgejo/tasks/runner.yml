@@ -52,7 +52,7 @@
   #
   # "present" is satisfied by ANY installed version, so on a host already
   # carrying another build of forgejo-runner it installs nothing and leaves
-  # that build in place. That is not hypothetical: on racknerd 2026-12-03 a
+  # that build in place. That is not hypothetical: on the VPS 2026-12-03 a
   # third party's 13.2.2 stayed put under "present" and the assert below
   # caught it. The forge gets away with "present" because an epoch makes the
   # registry's version win the sources role's upgrade pass; the runner has no
@@ -118,7 +118,7 @@
 # In the docker group because that is how it reaches /var/run/docker.sock.
 # Worth saying plainly: this is root on the host by another name - anyone who
 # can talk to that socket can start a privileged container. It is the same
-# bargain homelab already made, and the reason the account has no shell.
+# bargain the home server already made, and the reason the account has no shell.
 - name: "Create the runner's account"
   ansible.builtin.user:
     comment: "Forgejo Actions runner"
@@ -151,7 +151,7 @@
 # Empty rather than absent: the runner reads env_file on every job and logs a
 # warning for a file that is not there. Managed here so job environment is
 # visible in the repository rather than inherited from whatever was once
-# typed into it - homelab injected two example variables into every job until
+# typed into it - the home server injected two example variables into every job until
 # 2026-11-22 for exactly that reason.
 - name: "Create the job environment file"
   ansible.builtin.copy:

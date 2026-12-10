@@ -34,7 +34,7 @@
     state: "present"
 
 - name: "Refuse to remove a queue that is also being managed"
-  # CUPS PRINTER NAMES ARE CASE-INSENSITIVE. Verified on bobse16 2026-11-30:
+  # CUPS PRINTER NAMES ARE CASE-INSENSITIVE. Verified on the other desktop 2026-11-30:
   # with only EPSON_ET_2980_borderless present, "lpstat -p" matches
   # Epson_ET_2980_borderless, epson_et_2980_borderless and
   # EpSoN_eT_2980_BORDERLESS alike. So a "rename" only changes the spelling
@@ -98,7 +98,7 @@
   # TWO lpadmin CALLS, AND THAT IS NOT REDUNDANCY. Passing PPD options in the
   # same call as "-m everywhere" silently discards them: the PPD is generated
   # during that call, so there is nothing yet for PageSize or MediaType to be
-  # a default of. Measured on acermagic 2026-11-30 - the single-call form
+  # a default of. Measured on the workstation 2026-11-30 - the single-call form
   # returned rc=0 and left *DefaultMediaType at Stationery. Create first, set
   # defaults second.
   #
@@ -158,7 +158,7 @@
            considers remote - one created from DNS-SD discovery rather than by
            hand - with "lpadmin: Cannot change printer-is-shared for remote
            queues", and because lpadmin takes all its options in one call that
-           failure takes the whole convergence with it. Hit on bobse16
+           failure takes the whole convergence with it. Hit on the other desktop
            2026-11-30, where the queue was already unshared anyway. Omit the
            key unless sharing genuinely has to be managed. #}
         -o {{ ('printer-is-shared=' ~ (cups_queue.value.shared | bool | lower)) | quote }} \
@@ -189,7 +189,7 @@
   # and cannot be talked out of it. Its own "Borderless printing" feature
   # lives in the per-job DEVMODE: it reverts to Off between jobs, and a
   # per-user DEVMODE outranks the machine-wide Printing Defaults that an
-  # administrator sets. Measured on lisa-worktop 2026-11-30 - jobs 37, 38 and
+  # administrator sets. Measured on the Windows laptop 2026-11-30 - jobs 37, 38 and
   # 39 in this host's CUPS log every one carried PageSize=Letter, whatever the
   # laptop had been told, and the setting reverted as soon as the image viewer
   # reopened.

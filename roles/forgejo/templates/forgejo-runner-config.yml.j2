@@ -20,7 +20,7 @@ runner:
   file: ".runner"
   capacity: {{ forgejo_runner_capacity }}
   # Empty on purpose. Job environment comes from .env, which this role owns:
-  # until 2026-11-22 homelab injected the two A_TEST_ENV_NAME_* examples that
+  # until 2026-11-22 the home server injected the two A_TEST_ENV_NAME_* examples that
   # generate-config ships here into every job it ran.
   envs: {}
   env_file: ".env"

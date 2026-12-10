@@ -288,7 +288,7 @@
     # Forgejo generates a repository archive on demand and caches it under
     # data/repo-archive, deleting anything older than OLDER_THAN - whose
     # default is 24h. On 2026-12-01 that was enough for crawlers to leave 2997
-    # bundles totalling 64 GB and fill racknerd's root filesystem, at which
+    # bundles totalling 64 GB and fill the VPS's root filesystem, at which
     # point Forgejo logged "database or disk is full" and git pushes were
     # rejected with "unpacker error". The nginx rate limit is the primary
     # control; this is the backstop that bounds the cache whoever asks.

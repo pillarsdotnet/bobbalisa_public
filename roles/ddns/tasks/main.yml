@@ -26,7 +26,7 @@
     # nothing while reporting changed on every single run. That was two faults
     # at once: a permanent false "changed", which makes the signal worthless,
     # and a dependency this task exists to guarantee that it was not actually
-    # guaranteeing. dig worked on acermagic only because bind9-dnsutils
+    # guaranteeing. dig worked on the workstation only because bind9-dnsutils
     # happened to be installed for other reasons; on a host without it the
     # role would have installed nothing, said it changed something, and left
     # the script to fail on its first dig.
@@ -174,7 +174,7 @@
 # updating records every ten minutes, and the only sign in the play was the
 # absence of any ddns task at all.
 #
-# That mattered on acermagic, which published two names that had become CNAMEs.
+# That mattered on the workstation, which published two names that had become CNAMEs.
 # The updater cannot update a CNAME - Hurricane Electric issues a dynamic key
 # per record - so it would have begun failing every ten minutes at the first
 # ISP address change, on a host whose configuration said dynamic DNS was off.

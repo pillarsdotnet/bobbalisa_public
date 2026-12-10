@@ -11,7 +11,7 @@
 #                 every core to its base frequency.
 #
 # This exists because the RAPL power caps do not reach the fault it was built
-# for. Measured on homelab 2026-11-22 under real build load: the busy cores
+# for. Measured on the home server 2026-11-22 under real build load: the busy cores
 # held 5561-5614 MHz while the package drew 112 W mean against a 150 W
 # sustained ceiling, so the power ceiling never engaged. The host then reset
 # three times in twenty-seven minutes - at 224 W and 96 C, at 88.8 W and 92 C,

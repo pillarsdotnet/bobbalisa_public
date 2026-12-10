@@ -7,7 +7,7 @@
 # there is no wildcard socket behind that. An address configured a moment
 # later is therefore never served, and nothing anywhere says so.
 #
-# Measured on acermagic 2026-11-25. The DHCPv6 lease landed at 16:36:49.80 and
+# Measured on the workstation 2026-11-25. The DHCPv6 lease landed at 16:36:49.80 and
 # smbd started at 16:36:50.85 - one second later, with the new addresses still
 # tentative under duplicate address detection, which bind() refuses. The host
 # then served SMB over IPv4 only for the next six hours. It went unnoticed
@@ -130,7 +130,8 @@ listening_addresses() {
 # which it also puts on a second IPv4 address in the same subnet. On this host
 # that second address is the takeover address the file server is reached by,
 # so a single "-temporary" across both families would hide the very address
-# this script exists to notice. Measured 2026-11-25: it dropped 10.0.0.9.
+# this script exists to notice. Measured 2026-11-25: it dropped the host's
+# own LAN address.
 configured_addresses() {
   local iface
   for iface in "${interfaces[@]}"; do
@@ -213,7 +214,7 @@ if [ "$dry_run" = true ]; then
 fi
 
 # Deferring while somebody is connected is right in steady state and WRONG
-# for the case this exists for. Measured the hard way on acermagic
+# for the case this exists for. Measured the hard way on the workstation
 # 2026-11-25: smbd came up IPv4-only after a restart, the Windows client
 # reconnected within seconds, and from then on every run of this script found
 # a session open and deferred - so the deferral was permanent and the host

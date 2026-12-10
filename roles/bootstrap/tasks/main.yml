@@ -53,7 +53,7 @@
   when:
     - ansible_facts.services["NetworkManager.service"] is defined
     - bootstrap_wsl_version | int == 0
-# Ask which loader booted the host this time, not which is installed: bobse16
+# Ask which loader booted the host this time, not which is installed: the other desktop
 # has systemd-boot on its ESP but boots GRUB, and GRUB 2.14 sets the same
 # LoaderInfo EFI variable systemd-boot does, so neither of those can tell.
 - name: "Check which boot loader started the host"

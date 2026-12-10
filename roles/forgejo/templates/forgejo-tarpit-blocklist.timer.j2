@@ -9,7 +9,7 @@ Description=Drain the Forgejo tarpit spool every {{ forgejo_tarpit_drain_interva
 # which is a hot loop, not immediacy.
 #
 # What a 60s interval actually costs is one extra request from the address
-# being blocked: measured on racknerd 2026-12-04, the crawl made 1.22
+# being blocked: measured on the VPS 2026-12-04, the crawl made 1.22
 # requests per address across 249044 requests from 203540 addresses, so by
 # the time any mechanism could react the address has usually finished anyway.
 # Paying a loop to recover a fraction of one request is not a trade worth

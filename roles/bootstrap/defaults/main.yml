@@ -19,7 +19,7 @@ bootstrap_locale: "en_US.UTF-8"
 # cable. The last one listed becomes /dev/console, where an "(initramfs)"
 # prompt appears. Empty leaves the host alone. Set it in
 # host_vars/<hostname>.yml only for a host with a serial port wired up:
-# homelab has ["ttyS4", "ttyS5"] on a CH384 PCI card; racknerd, a VPS, has none.
+# the home server has ["ttyS4", "ttyS5"] on a CH384 PCI card; the VPS, a VPS, has none.
 bootstrap_serial_consoles: []
 bootstrap_serial_speed: 115200
 bootstrap_ssh_agent_forwarding: "yes"
@@ -148,7 +148,7 @@ bootstrap_drkonqi_uphold_fix: true
 # The package ships a systemd timer AND a cron job for this, both every five
 # minutes, and on a systemd host the cron one is a guarded no-op that still
 # costs a PAM session and about four journal lines each time. Measured on
-# acermagic 2026-11-26: roughly 2,000 journal lines a day between the two, for
+# the workstation 2026-11-26: roughly 2,000 journal lines a day between the two, for
 # a queue that was empty. See tasks/mail_queue.yml.
 #
 # This governs RETRIES of mail that already failed to send - anything urgent

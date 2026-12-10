@@ -8,7 +8,7 @@
 # is written, and the configuration cannot be written before the package. The
 # nut-server postinst starts upsd, and upsd exits fatally when ups.conf
 # defines no UPS - exactly the state a fresh install is in. Measured on
-# homelab 2026-11-24: "Fatal error: at least one UPS must be defined in
+# the home server 2026-11-24: "Fatal error: at least one UPS must be defined in
 # ups.conf", five restarts, then "start request repeated too quickly", leaving
 # the package half-configured. Writing the files first is no answer either:
 # they are dpkg conffiles, and the "nut" group that owns them does not exist
@@ -105,7 +105,7 @@
     # already plugged in when the package was installed keeps root:root and
     # the driver fails with "insufficient permissions on everything" - which
     # is a live permissions bug reported as a missing device. Measured on
-    # homelab 2026-11-24: /dev/bus/usb/001/003 was root:root 0664 and
+    # the home server 2026-11-24: /dev/bus/usb/001/003 was root:root 0664 and
     # usbhid-ups said "No matching HID UPS found" with the UPS plainly in
     # lsusb. Re-triggering an add event on that one device applies the rule.
     - name: "Apply the udev rule to a UPS that was plugged in before NUT"
@@ -232,7 +232,7 @@
     # disabled and nothing ever pulls it in. nut-driver.target, and with it
     # every nut-driver@ instance, hangs off the same target.
     #
-    # Measured on acermagic 2026-11-29: this role reported converged on
+    # Measured on the workstation 2026-11-29: this role reported converged on
     # 2026-11-28 and the host was protected for the 8h54m it stayed up,
     # because the play had started the daemons by hand. It then rebooted and
     # came back with the entire stack inactive, every unit "enabled", and
@@ -289,7 +289,7 @@
 
     # Patience here is not politeness, it is the measured behaviour of the
     # hardware. A UPS can refuse to serve its HID report descriptor for
-    # several attempts running: on homelab 2026-11-24 the Tripp Lite answered
+    # several attempts running: on the home server 2026-11-24 the Tripp Lite answered
     # 2 of 6 consecutive tries, and the kernel's own HID driver failed the
     # same read with "can't add hid device: -110". nut-driver@.service is
     # built to keep trying: Restart=always, StartLimitInterval=0, and a
@@ -339,7 +339,7 @@
     # walking past and holding the front-panel MUTE button. So read what the
     # UPS reports and send a command only when the two disagree.
     #
-    # Measured on homelab 2026-11-24, which is why the read-back retries
+    # Measured on the home server 2026-11-24, which is why the read-back retries
     # rather than trusting the command: a front-panel press appears in
     # ups.beeper.status immediately, but beeper.disable took one 3-second
     # retry to read back.
@@ -491,7 +491,7 @@
 # configure a UPS here", which left a host that had once had one still
 # running the whole stack: units enabled, the driver restarting on a timer,
 # and upsmon logging "Data stale" twice a minute forever. Measured on
-# acermagic 2026-11-26, where that accounted for the largest single share of
+# the workstation 2026-11-26, where that accounted for the largest single share of
 # a 21 GB/day journal write rate while the UPS sat unplugged on purpose.
 #
 # Stopped and disabled, NOT masked. The enable path above unmasks the server

@@ -60,10 +60,10 @@
   # broken host.
   #
   # SCOPED TO THE CONTROL NODE, and the name is the one the rule already has
-  # on lisa-worktop rather than a name of this role's choosing. Both matter.
+  # on the Windows laptop rather than a name of this role's choosing. Both matter.
   # An earlier draft used its own name with remoteip left at the default, and
   # the dry run on 2026-11-30 showed what that does: a SECOND rule beside the
-  # hand-made "Ansible SSH 65432 (bobse16 only)", this one with
+  # hand-made "Ansible SSH 65432 (the other desktop only)", this one with
   # RemoteAddresses='*'. The host would have kept its narrow rule and gained
   # a wide one, which is the failure mode where nothing looks wrong.
   #

@@ -42,7 +42,7 @@
   #
   # apt needs no pin: the registry build is a higher version served at
   # priority 990 against the archive's 500, so it wins on merit. Verified on
-  # racknerd 2026-12-02 with "apt-cache policy opensmtpd-filter-rspamd".
+  # the VPS 2026-12-02 with "apt-cache policy opensmtpd-filter-rspamd".
   #
   # THE RESTART MATTERS. smtpd starts its proc-exec filters once, at startup,
   # so an upgraded binary changes nothing until the daemon restarts - and the

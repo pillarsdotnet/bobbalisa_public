@@ -8,11 +8,11 @@
 #
 # Off everywhere until a host asks for it.
 #
-# Why it exists: until 2026-11-25 the copy went to homelab, whose processor is
+# Why it exists: until 2026-11-25 the copy went to the home server, whose processor is
 # going away for warranty replacement. The sending side addresses its peer by
 # name, and the router forwards port 65432 to whichever LAN address answers,
-# so the copy follows the 10.0.0.2 takeover with no change on the sender at
-# all - see roles/forgejo/README.md. This role is the receiving half.
+# so the copy follows the address takeover with no change on the sender at
+# all - see bobbalisa_private/docs/forgejo-migration.md. This role is the receiving half.
 library_peer_enabled: false
 
 # Must match the account the sender's rsync preserves ownership for. rsync

@@ -1,7 +1,7 @@
 # Managed by ansible (roles/forgejo). Do not edit by hand.
 #
 # Matching is on the agent string because the source addresses are not stable
-# - homelab saw meta-externalagent spread across 57.141.22.0/24. Add further
+# - the home server saw meta-externalagent spread across 57.141.22.0/24. Add further
 # agents through forgejo_nginx_blocked_agents, not by editing this file.
 map $http_user_agent $forgejo_blocked_ua {
     default 0;
@@ -63,7 +63,7 @@ limit_req_status 429;
 # whatever [session] COOKIE_NAME is set to; and it means an anonymous person
 # is safe too, because a browser picks up a cookie on the home page before it
 # ever reaches a repository link. The crawl keeps no cookie jar - 203540
-# addresses made 249044 requests in a day on racknerd, 83.8% of them a single
+# addresses made 249044 requests in a day on the VPS, 83.8% of them a single
 # request - so it cannot acquire one by accident.
 #
 # This drives three separate things: whether a page is shown maze links at

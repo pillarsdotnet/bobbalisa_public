@@ -1,8 +1,8 @@
 ---
-# Certificate renewal. The router renews what acermagic presents for
-# books.bobbalisa.org, by ACME DNS-01 against the knot primary, and acermagic
+# Certificate renewal. The router renews what the workstation presents for
+# books.bobbalisa.org, by ACME DNS-01 against the knot primary, and the workstation
 # pulls the result over ssh through a forced command. The router holds no
-# credential for acermagic, so the pull is one-directional by design.
+# credential for the workstation, so the pull is one-directional by design.
 #
 # The uci tasks have already written /etc/config/acme. What is left is the
 # packages, the TSIG key, and the two files that are not uci.
@@ -28,7 +28,7 @@
 
 # Under /etc/acme and not /usr/local, because keep.d preserves the former and
 # not the latter: a sysupgrade would take the export script with it and
-# acermagic's pull would start failing with no local change to explain it.
+# the workstation's pull would start failing with no local change to explain it.
 - name: "Install the TSIG key the challenge is answered with"
   community.openwrt.copy:
     content: "{{ openwrt_router_acme_tsig_key }}"

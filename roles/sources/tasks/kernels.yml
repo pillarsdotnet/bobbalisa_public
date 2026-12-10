@@ -3,7 +3,7 @@
 # upgraded but not yet rebooted still needs the kernel it is running - and
 # purge every other. A kernel's version is the "X.Y.Z-N" in its package names,
 # taken from every versioned linux-* package rather than only linux-image, so
-# leftovers whose image is long gone (homelab had linux-tools-6.14.0-24) are
+# leftovers whose image is long gone (the home server had linux-tools-6.14.0-24) are
 # purged too. A package belongs to version X when its name has "-X" followed
 # by "-" or its end, so 7.0.0-14 never matches 7.0.0-140.
 - name: "Find the packages of kernels to purge"
@@ -39,7 +39,7 @@
 # kernel-install writes a loader entry plus a copy of the kernel and initrd
 # to the ESP for every kernel, about 100 MB each, but nothing removes them
 # when apt purges the kernel. Stale entries pile up in the boot menu and fail
-# to boot if chosen; homelab had five, from 6.14 to 6.19. An entry is stale
+# to boot if chosen; the home server had five, from 6.14 to 6.19. An entry is stale
 # when the kernel it names has no /boot/vmlinuz, which the kernel package
 # owns. Entries without a "version" line, such as memtest, are kept. Hosts
 # without systemd-boot have no entries, and the loop finds nothing.

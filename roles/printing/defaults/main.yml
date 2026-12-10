@@ -10,8 +10,8 @@
 # and the borrowed NAME returns 400, so a queue pointed at
 # ipp://<other-host>:631 reports "Unable to get printer status" and holds the
 # job. The address is right, the printer is healthy, and nothing in the error
-# mentions hostnames. Measured on acermagic 2026-11-25, with the printer
-# already moved and the queue on bobse16 still addressing it as "homelab".
+# mentions hostnames. Measured on the workstation 2026-11-25, with the printer
+# already moved and the queue on the other desktop still addressing it as "the home server".
 #
 # Set this wherever bootstrap_extra_addresses is set, to the NAMES that
 # resolve to those addresses.
@@ -21,8 +21,8 @@ printing_cups_server_aliases: []
 # cannot reach it. Before debugging CUPS, confirm the client can resolve the
 # server's address at all.
 #
-# On 2026-12-01 a job from lisa-worktop failed with the printer, both queues
-# and acermagic all healthy and idle. The router's Wi-Fi driver had wedged
+# On 2026-12-01 a job from the Windows laptop failed with the printer, both queues
+# and the workstation all healthy and idle. The router's Wi-Fi driver had wedged
 # its hardware station table, after which it forwarded unicast between
 # wireless stations and silently dropped everything group-addressed to them.
 # ARP and mDNS are both group-addressed, so a client that still held an ARP
@@ -30,7 +30,7 @@ printing_cups_server_aliases: []
 # could not reach it at all - and the client that had most recently rebooted,
 # starting with an empty ARP cache, looked like the one at fault.
 #
-# WHAT TELLS THE TWO APART, and it is decisive either way: acermagic's CUPS
+# WHAT TELLS THE TWO APART, and it is decisive either way: the workstation's CUPS
 # access_log held ZERO requests from the client for the whole outage. No
 # access_log entry means the job never arrived and the fault is below CUPS;
 # anything in the error_log instead is a real queue fault. Job state is no
@@ -55,11 +55,12 @@ printing_cups_server_aliases: []
 # address this is the difference between serving the printer as itself and
 # serving it as the host whose address it is standing in for:
 #
-#   printing_cups_listen: ["10.0.0.9:631", "[::]:631"]
+#   printing_cups_listen: ["192.0.2.9:631", "[::]:631"]
 #
 # "[::]:631" does NOT leak IPv4 back in. net.ipv6.bindv6only is 0 on these
 # hosts, but CUPS sets IPV6_V6ONLY on its own IPv6 listener - verified on
-# acermagic 2026-11-28, where 10.0.0.2:631 stayed refused with both lines in
+# the workstation 2026-11-28, where the borrowed address on port 631 stayed
+# refused with both lines in
 # place.
 #
 # BINDING A SINGLE ADDRESS HAS A COST worth knowing: cupsd silently DROPS a
@@ -92,10 +93,10 @@ printing_sane_net_hosts: []
 # local_only, so it will NOT export an eSCL or airscan device at all. A client
 # connects, the handshake succeeds, and "scanimage -L" shows nothing - so no
 # GUI application can discover the scanner through saned. Measured from
-# bobse16 2026-11-29, including with the device declared statically in
+# the other desktop 2026-11-29, including with the device declared statically in
 # airscan.conf, which does not help. Clients must name the device explicitly:
 #
-#   scanimage -d 'net:10.0.0.9:escl:http://127.0.0.1:65431'
+#   scanimage -d 'net:192.0.2.9:escl:http://127.0.0.1:65431'
 #
 # That is why AirSane exists on the host with the scanner. saned is kept as
 # the path for clients that already have it configured.
@@ -154,7 +155,7 @@ printing_ipp_usb_max_port: 65432
 # "the printer is 502 again" rather than as anything about ports.
 #
 # The range is reserved whole, which also covers the port sshd listens on when
-# that sits inside it - the case on acermagic, where 65432 is the port the
+# that sits inside it - the case on the workstation, where 65432 is the port the
 # router forwards for the Home Library disaster copy.
 printing_ipp_usb_reserve_ports: true
 
@@ -194,8 +195,8 @@ printing_airsane_port: 8090
 # THERE IS NO LISTEN-ADDRESS OPTION. Checked against the source: the server
 # registers "listen-port", "interface" and "unix-socket" and nothing else, and
 # debian/rules fails the build if "--listen-address" ever appears. So on a host
-# whose interface carries two addresses - acermagic, holding its own 10.0.0.9
-# and homelab's borrowed 10.0.0.2 - the service answers on BOTH and cannot be
+# whose interface carries two addresses - the workstation, holding its own
+# and the home server's borrowed one - the service answers on BOTH and cannot be
 # narrowed to one. printing_airsane_access below is the only control.
 #
 # The flip side is that there is no bind race to lose: binding every address
@@ -212,7 +213,7 @@ printing_airsane_interface: "*"
 # this is non-empty for that reason, and the default is upstream's own rule.
 #
 # "local" means an address local to the named interface - that is, a client on
-# a directly connected subnet, which on these hosts is 10.0.0.0/24. Entries
+# a directly connected subnet, which on these hosts is the LAN. Entries
 # are matched top to bottom, first match wins, and no match means deny.
 printing_airsane_access:
   - "allow local on *"
@@ -225,7 +226,7 @@ printing_airsane_access:
 # eSCL DEVICE, and this is the single most confusing thing about AirSane.
 # Upstream ignores "escl:.*" and "airscan:.*" to stop AirSane re-exporting
 # scanners it discovered over the network - including itself, which is a real
-# loop. But a USB scanner presented by ipp-usb IS an eSCL device: on acermagic
+# loop. But a USB scanner presented by ipp-usb IS an eSCL device: on the workstation
 # "scanimage -L" shows only
 #
 #   escl:http://localhost:65431
@@ -237,7 +238,7 @@ printing_airsane_access:
 #
 # The default is kept as upstream's anyway, because it is the safe one for a
 # host with a real network scanner on the LAN. A host that needs the ipp-usb
-# device published must narrow it; see host_vars/acermagic.yml for the pattern
+# device published must narrow it; see host_vars/the workstation.yml for the pattern
 # that excludes AirSane's own endpoint by port instead of excluding all eSCL.
 printing_airsane_ignore:
   - "escl:.*"
@@ -293,7 +294,7 @@ printing_airscan_discovery: "enable"
 #
 # Removing the backend removes the confusion everywhere at once - skanlite,
 # skanpage, GIMP, xsane - and is why the launcher overrides that used to force
-# "-d net:10.0.0.9:..." on this estate are gone. With one device, auto-select
+# "-d net:<address>:..." on this estate are gone. With one device, auto-select
 # is right instead of wrong.
 #
 # THE CAMERA IS NOT DISABLED. Only SANE's wrapper for it: /dev/video0 and
@@ -311,10 +312,10 @@ printing_sane_disabled_backends: []
 #
 # WHAT IT FIXES. Left empty, airsaned builds the announced URLs from the bare
 # system hostname, so the mDNS TXT record carries
-#   representation=http://acermagic:8090/eSCL/ScannerIcon
-#   adminurl=http://acermagic:8090/eSCL
-# An mDNS client can resolve "acermagic.local" and generally cannot resolve
-# bare "acermagic", so those two URLs fail on exactly the clients the
+#   representation=http://the workstation:8090/eSCL/ScannerIcon
+#   adminurl=http://the workstation:8090/eSCL
+# An mDNS client can resolve "the workstation.local" and generally cannot resolve
+# bare "the workstation", so those two URLs fail on exactly the clients the
 # announcement exists for - the scanner appears with no icon.
 #
 # "http://%H:%p" is the fix and is upstream's own mechanism, not a trick:
@@ -364,7 +365,7 @@ printing_airsane_location: ""
 #     EPSON_ET_2980_borderless:
 #       device_uri: "ipp://localhost:65431/ipp/print"
 #       description: "Epson ET-2980, borderless"
-#       location: "acermagic"
+#       location: "the workstation"
 #       model: "everywhere"        # driverless; the default
 #       shared: true
 #       enabled: true
@@ -387,7 +388,7 @@ printing_airsane_location: ""
 # zero-margin backend faithfully prints to the sheet edge. Listing "Letter"
 # here makes CUPS resolve that request to the full-bleed size instead, so the
 # queue is borderless no matter what the client asks for or forgets to ask
-# for. Measured on acermagic and lisa-worktop, 2026-11-30.
+# for. Measured on the workstation and the Windows laptop, 2026-11-30.
 #
 # Set it ONLY on a queue that exists to print borderless. On an ordinary queue
 # a request for Letter means Letter with its margins, and this would be a lie.

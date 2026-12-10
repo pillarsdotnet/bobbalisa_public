@@ -16,7 +16,7 @@
 # lever below therefore caps BELOW the base clock, which is the only headroom
 # left: scaling_min_freq is 800 MHz.
 #
-# The NVIDIA card is not touched either. Measured on homelab 2026-11-24:
+# The NVIDIA card is not touched either. Measured on the home server 2026-11-24:
 # removing the RTX 4070 Ti SUPER from the PCI bus entirely moved the wall
 # reading not at all, 72.0 W across fifteen samples before and fifteen after.
 # Its PM capability reports D3cold-, so the slot cannot be depowered from

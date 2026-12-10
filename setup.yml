@@ -66,7 +66,7 @@
       when: "mail_enabled | default(false) | bool"
     # Both off everywhere but the host asked to serve them, and both exist for
     # the same reason as "forgejo" above: a service that normally lives on
-    # homelab needs somewhere else to be while that host is away. Tagged for
+    # the home server needs somewhere else to be while that host is away. Tagged for
     # the same reason too - a move is a sequence of deliberate steps.
     - role: "calibre"
       tags: ["calibre", "books"]

@@ -3,9 +3,10 @@
 # already gives it.
 #
 # This exists so one host can answer at another host's address while that host
-# is away. The case it was written for: homelab serves the USB-attached
-# printer at 10.0.0.2, several print configurations hard-code that address,
-# and homelab's processor is going away for warranty replacement. acermagic
+# is away. The case it was written for: the home server serves the
+# USB-attached printer at a fixed LAN address that several print
+# configurations hard-code,
+# and the home server's processor is going away for warranty replacement. The workstation
 # takes the printer and the address, and gives both back afterwards.
 #
 # NetworkManager supports manual addresses on a connection whose method is
@@ -27,7 +28,7 @@
 # comes back on anything that re-reads the applied config - until a reapply.
 # "device reapply" pushes the saved profile without reassociating, which
 # matters on wireless, where "connection up" would drop every SMB session.
-# Measured on acermagic 2026-11-29: after modify plus "ip addr del" the address
+# Measured on the workstation 2026-11-29: after modify plus "ip addr del" the address
 # returned within seconds; after reapply it stayed gone.
 #
 # smbd, nmbd and wsdd bind each address individually at startup and never

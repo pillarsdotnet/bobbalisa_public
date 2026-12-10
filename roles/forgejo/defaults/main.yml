@@ -1,7 +1,7 @@
 ---
 # Stand up a Forgejo instance, optionally restoring one taken from another
-# host. Written so that homelab's instance can be moved to racknerd while
-# homelab's processor is away for warranty replacement, and moved back after.
+# host. Written so that the home server's instance can be moved to the VPS while
+# the home server's processor is away for warranty replacement, and moved back after.
 #
 # Off everywhere until a host asks for it, because this role installs a git
 # forge and a package registry and no host should acquire those by accident.
@@ -37,7 +37,7 @@ forgejo_binary: "/usr/bin/forgejo"
 # the only symptom is that the post-quantum key stops working.
 forgejo_require_mldsa: true
 
-# Matches homelab's layout so a restored instance finds its own paths. The
+# Matches the home server's layout so a restored instance finds its own paths. The
 # account is a system account with a real shell, because git-over-ssh runs
 # commands as it.
 forgejo_user: "forgejo"
@@ -48,7 +48,7 @@ forgejo_config_dir: "/etc/forgejo"
 # Where repositories actually live, which is NOT forgejo_home/repositories
 # however much the layout looks like it should be. Forgejo's default
 # REPO_ROOT_PATH is APP_DATA_PATH/forgejo-repositories, and APP_DATA_PATH
-# defaults in turn to WORK_PATH/data - so on homelab, whose app.ini sets
+# defaults in turn to WORK_PATH/data - so on the home server, whose app.ini sets
 # neither, the repositories are at /var/lib/forgejo/data/forgejo-repositories.
 #
 # This is not a detail. `forgejo dump` writes them into "repos/" in the
@@ -90,7 +90,7 @@ forgejo_push_create_user: true
 forgejo_push_create_org: false
 # WHAT A PUSH-CREATED REPOSITORY IS VISIBLE TO, and it has to be managed here
 # rather than assumed. The note above used to claim that private was Forgejo's
-# default for one, so a typo could not publish anything. Measured on racknerd
+# default for one, so a typo could not publish anything. Measured on the VPS
 # 2026-12-09, that was not true of this host: app.ini carried
 # DEFAULT_PUSH_CREATE_PRIVATE = false explicitly, while all 47 repositories on
 # it are private. So the safety the note promised was not in effect, and a
@@ -129,8 +129,8 @@ forgejo_restore_dump: ""
 # than on the controller.
 #
 # ansible.builtin.copy streams a file through the controller, which for a dump
-# of any size is the slow way round: homelab's is 4.2 GiB, and sending it
-# home-to-controller-to-racknerd is two transfers over the same domestic
+# of any size is the slow way round: the home server's is 4.2 GiB, and sending it
+# home-to-controller-to-VPS is two transfers over the same domestic
 # uplink instead of one. With this set, the dump is expected to be on the
 # target already - put it there with scp or rsync, host to host - and the role
 # unpacks it where it lies.
@@ -142,8 +142,8 @@ forgejo_restore_dump_remote: false
 # This is not defensive padding. Forgejo migrates its schema forward on
 # startup and has no path backward, so a newer dump on an older binary either
 # refuses to start or is upgraded into an inconsistent state. The case that
-# prompted it: racknerd carried the distribution's forgejo 15.0.12 while
-# homelab ran 17.0.0, so the obvious move - install the package, restore the
+# prompted it: the VPS carried the distribution's forgejo 15.0.12 while
+# the home server ran 17.0.0, so the obvious move - install the package, restore the
 # dump - was the one that broke. The package this role installs now is 17.x
 # from the registry, which is why that trap is no longer live; the assertion
 # stays, because the next restore will come from wherever it comes from.
@@ -153,7 +153,7 @@ forgejo_restore_source_version: ""
 # unbounded.
 #
 # Set this on any host where Forgejo is a guest rather than the purpose of the
-# machine. racknerd is the case in point: 4.3 GiB of RAM shared with knot and
+# machine. The VPS is the case in point: 4.3 GiB of RAM shared with knot and
 # opensmtpd, which are this estate's authoritative DNS and its mail. Without a
 # ceiling, a memory spike in the forge is answered by the kernel picking a
 # victim, and the victim may be DNS. With one, the forge is reclaimed from
@@ -173,7 +173,7 @@ forgejo_nginx_enabled: true
 # merely drop this virtual host - the reload aborts and every other site on
 # the machine goes with it. nginx -t cannot catch it, because -t never binds.
 #
-# racknerd is that host: bobvincent.com, mr-status and the library vhost all
+# The VPS is that host: bobvincent.com, mr-status and the library vhost all
 # bind 443 by address. (The original reason was tailscaled holding the tailnet
 # address's port 443; Tailscale is no longer used here, and the explicit bind
 # stands on the shared listen group alone.)
@@ -187,12 +187,12 @@ forgejo_nginx_listen_addresses: []
 # User agents refused outright, as case-insensitive nginx regexes. Empty
 # installs no map and adds no guard.
 #
-# This is not speculative hardening. On homelab, measured 2026-11-22,
+# This is not speculative hardening. On the home server, measured 2026-11-22,
 # meta-externalagent made 29439 of 185609 requests - 15.9% of all traffic to
 # the host - fetched /robots.txt exactly zero times while doing it, and sent
 # 8950 of those requests to paths the existing robots.txt already disallowed.
-# Asking politely had been tried and measured. It matters more on racknerd
-# than it did at home: four cores against homelab's twenty-four.
+# Asking politely had been tried and measured. It matters more on the VPS
+# than it did at home: four cores against the home server's twenty-four.
 #
 # The map is written with a role-scoped variable name and a role-scoped file,
 # rather than reusing a bare $blocked_ua, so that two roles can each refuse
@@ -202,7 +202,7 @@ forgejo_nginx_blocked_agents: []
 # Rate limit for repository ARCHIVE downloads, and the window the generated
 # archives are kept for.
 #
-# WHY THIS EXISTS. On 2026-12-01 racknerd's root filesystem hit 100% full:
+# WHY THIS EXISTS. On 2026-12-01 the VPS's root filesystem hit 100% full:
 # /var/lib/forgejo/data/repo-archive held 2997 generated .bundle files, 64 GB,
 # every one of them created that same day between 03:00 and 13:00 at roughly
 # 250 an hour. Forgejo had stopped being able to write its own database -
@@ -269,7 +269,7 @@ forgejo_archive_cleanup_schedule: "@every 1h"
 # within jitter of each other is a loop, not a person. Blocking happens only
 # if such a client also fetched a path robots.txt forbids.
 #
-# MEASURED on racknerd over 24h of logs before enabling: 969,342 client pairs,
+# MEASURED on the VPS over 24h of logs before enabling: 969,342 client pairs,
 # 48 judged robotic, 20 of those violating robots.txt. Nineteen were plainly
 # malicious - /api/.env, /api/.git/config, /api/package.json, /api/datasources,
 # /api/mcp - and one was a FALSE POSITIVE that would have broken CI: a docker
@@ -357,7 +357,7 @@ forgejo_robot_watch_crawl_max_entries: 1000
 # forgejo_root_url, which is a public name, and a host serving that name still
 # asks public DNS where it lives - so during a migration it is sent to
 # whatever the old record says, connects to a forge that has just been
-# stopped, and hangs. Measured on racknerd 2026-11-25: registration sat there
+# stopped, and hangs. Measured on the VPS 2026-11-25: registration sat there
 # until it was killed at twenty minutes.
 #
 # It is also the right answer outside a migration. A machine serving a name
@@ -386,7 +386,7 @@ forgejo_client_max_body_size: "2048m"
 #
 # Separate from the forge above, because the two are genuinely separable: a
 # host can serve the forge without building anything on it, and until
-# 2026-11-25 that is exactly what this role assumed for racknerd. See the
+# 2026-11-25 that is exactly what this role assumed for the VPS. See the
 # README section "Why the builds stay behind" for the argument, and read the
 # note on forgejo_runner_container_memory below for the part of it that turned
 # out to be wrong.
@@ -423,7 +423,7 @@ forgejo_runner_home: "/var/lib/forgejo-runner"
 # How many jobs run at once.
 #
 # On a host where the forge is a guest, this is the setting that matters most,
-# and the honest answer for racknerd is 1. Raising it does not buy throughput
+# and the honest answer for the VPS is 1. Raising it does not buy throughput
 # there: the binding constraint is the memory a single compile takes - 1-2 GiB
 # for one rustc or g++ translation unit - against 3.6 GiB available. Two
 # concurrent jobs do not finish in half the time, they swap, and the host also
@@ -476,13 +476,46 @@ forgejo_runner_fetch_timeout: "30s"
 # while bisecting anything that looks like a stuck job.
 forgejo_fetch_task_wait_timeout: "25s"
 
-# The runs-on labels this runner offers. Copied from homelab's registration so
-# that a workflow which ran there needs no edit to run here.
+# The runs-on labels this runner offers, PINNED BY DIGEST rather than by tag.
+#
+# Every job in this estate runs inside one of these images, as root, with the
+# repository checked out and whatever secrets the workflow asks for in its
+# environment. A tag is a mutable pointer owned by somebody else: whoever
+# controls "catthehacker/ubuntu" can repoint act-latest between one job and the
+# next, and the next job runs the new contents with no change here and nothing
+# in the log to say the image moved. Pinning every pre-commit hook by commit
+# while leaving the image that RUNS the hooks on a moving tag would have been
+# the more careful half of the job done twice.
+#
+# A digest is the image. Docker refuses a mismatch rather than substituting,
+# so there is no quiet substitution to detect.
+#
+# UPDATING IS DELIBERATE AND MANUAL. Resolve the tag, read what changed since
+# the digest below, then edit the digest and the date in the same commit:
+#
+#   t=$(curl -sS "https://ghcr.io/token?scope=repository:catthehacker/ubuntu:pull&service=ghcr.io" \
+#         | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+#   curl -sSI -H "Authorization: Bearer $t" \
+#     -H 'Accept: application/vnd.oci.image.index.v1+json' \
+#     https://ghcr.io/v2/catthehacker/ubuntu/manifests/act-latest \
+#     | awk '/^docker-content-digest:/{print $2}'
+#
+# Changing a label makes the runner re-register, which needs a restart, which
+# destroys in-flight jobs - so this is a converge to do against an idle runner,
+# never one picked for convenience.
+#
+# Each digest below is what the named tag pointed at when it was resolved on
+# 2026-12-10. The tag is kept in the comment because the digest alone says
+# nothing about which Ubuntu a workflow is asking for.
 forgejo_runner_labels:
-  - "ubuntu-latest:docker://ghcr.io/catthehacker/ubuntu:act-latest"
-  - "ubuntu-22.04:docker://ghcr.io/catthehacker/ubuntu:act-22.04"
-  - "ubuntu-24.04:docker://ghcr.io/catthehacker/ubuntu:act-24.04"
-  - "docker:docker://node:24-bookworm"
+  # was ghcr.io/catthehacker/ubuntu:act-latest
+  - "ubuntu-latest:docker://ghcr.io/catthehacker/ubuntu@sha256:236e7ea23d16ad5a5cff06d8092a0586eba4e99c6dd75b4ca825ac843e9ad554"
+  # was ghcr.io/catthehacker/ubuntu:act-22.04
+  - "ubuntu-22.04:docker://ghcr.io/catthehacker/ubuntu@sha256:85b163b8f35693e81ebce7bdf92844e8eb7fafbfbffafa01201b4bcce11e754a"
+  # was ghcr.io/catthehacker/ubuntu:act-24.04
+  - "ubuntu-24.04:docker://ghcr.io/catthehacker/ubuntu@sha256:b61957198ea993423a935a2014dae245f26deaa90cc60834baab074910e8a006"
+  # was node:24-bookworm
+  - "docker:docker://node@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624"
 
 # The instance the runner registers against. Empty follows forgejo_root_url,
 # which is right whenever the runner and the forge are the same host.
@@ -509,7 +542,7 @@ forgejo_runner_token_host: ""
 # HOW LONG ONE JOB MAY RUN before the runner cancels it.
 #
 # 6h, raised from 3h on 2026-12-08. The nodejs backport builds with two jobs
-# on acermagic, which is all its 4 GB container holds, and with the box's
+# on the workstation, which is all its 4 GB container holds, and with the box's
 # selector on "silent" its 26.10 build takes about 2 h 55 min. Nodejs run 55
 # was cancelled at 3 h 0 min, a few minutes into its test suite, while the
 # 26.04 build of the same commit finished at 2 h 56 min.
@@ -535,7 +568,7 @@ forgejo_endless_task_timeout: "7h"
 # This was forgejo_runner_timeout, 3h, until 2026-12-05, which made the claim
 # in the config template false. The runner waited 3h; the unit set no
 # TimeoutStopSec, so systemd's default 90s decided, and systemd won. That
-# evening on racknerd a comment-only edit to the config template fired the
+# evening on the VPS a comment-only edit to the config template fired the
 # restart handler, systemd sent SIGKILL at 90s, koreader task 2099 was marked
 # cancelled and its build container was left running, orphaned, for 38
 # minutes. A promise one of the two sides does not know about is not a
@@ -576,7 +609,7 @@ forgejo_runner_memory_max: ""
 # Set on a host where the forge is a guest. A compile that exceeds it is
 # killed inside its own container and the job fails with an error the log
 # explains, which is the outcome worth having - the alternative is the kernel
-# choosing a victim across the whole machine, and on racknerd the victim may
+# choosing a victim across the whole machine, and on the VPS the victim may
 # be knot, which is the authoritative name service for this estate.
 #
 # Empty means no limit, which is right on a host built for building.
@@ -603,14 +636,14 @@ forgejo_runner_valid_volumes: []
 #   error getting credentials - err: exit status 1,
 #   out: `Cannot autolaunch D-Bus without X11 $DISPLAY`
 #
-# Measured on racknerd 2026-11-25: four CI jobs were accepted and then sat in
+# Measured on the VPS 2026-11-25: four CI jobs were accepted and then sat in
 # "running" forever with five lines of log, because the job image could not be
 # pulled. Nothing in the runner's own log said why. An empty config file does
 # NOT help - tested - because an unset store is exactly what triggers the
 # auto-detection. A store that names a helper which reports no credentials is
 # what works, and this role installs that helper.
 #
-# homelab never hit it: it is a desktop, so the keyring really does answer.
+# The home server never hit it: it is a desktop, so the keyring really does answer.
 forgejo_runner_docker_credstore: ""
 
 # ---------------------------------------------------------------------------
@@ -625,7 +658,7 @@ forgejo_runner_docker_credstore: ""
 # The maze is the replacement signal, and it is what the flip to public
 # depends on.
 #
-# WHAT THE MEASUREMENTS SAID, on racknerd 2026-12-04:
+# WHAT THE MEASUREMENTS SAID, on the VPS 2026-12-04:
 #   - forgejo.service was burning 22.6% of one core, essentially all of it on
 #     404s, and its router log was 531060 journal entries and 106 MB of
 #     message text in a day - 58.4% of a 1 GB journal, which had pushed the
@@ -765,7 +798,7 @@ forgejo_tarpit_nft_conf: "/etc/nftables.d/forgejo-tarpit.nft"
 # raw priority: before conntrack, so a dropped crawler costs no state entry.
 forgejo_tarpit_nft_priority: -300
 # HEADROOM, AND "size" IS A HARD CAP. The earlier note here claimed nftables
-# degrades past it; measured on racknerd 2026-12-04 with nft 1.1.6 it refuses,
+# degrades past it; measured on the VPS 2026-12-04 with nft 1.1.6 it refuses,
 # with ENFILE reported as "Too many open files in system", and since nft -f is
 # one transaction the whole batch fails - re-sightings of already-blocked
 # addresses included. At the cap the drain stops working rather than slowing
@@ -829,7 +862,7 @@ forgejo_nginx_require_cred: false
 # WHAT A REFUSED REQUEST IS SENT, and why it is HTML rather than nginx's bare
 # 403 page.
 #
-# Measured on racknerd 2026-12-04, right after the maze went live: of 20000
+# Measured on the VPS 2026-12-04, right after the maze went live: of 20000
 # consecutive requests, 17172 were 404s, and of 16992 distinct addresses only
 # 32 - 0.19% - ever received an HTML page at all. Forgejo answers a request for
 # a private repository with "Not found.": 11 bytes of text/plain, no </body>,

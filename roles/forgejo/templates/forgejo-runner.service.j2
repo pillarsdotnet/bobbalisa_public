@@ -24,7 +24,7 @@ RestartSec=5s
 # and sends SIGKILL at 90s however long the runner was told it could wait.
 # The runner's shutdown_timeout was 3h, so the configuration promised a job
 # could finish and systemd ended it ninety seconds into the stop. Measured on
-# racknerd 2026-12-05: "code=killed, status=9/KILL", result 'timeout', a build
+# the VPS 2026-12-05: "code=killed, status=9/KILL", result 'timeout', a build
 # seven minutes in marked cancelled, and its container left running orphaned
 # for a further 38 until it was removed by hand.
 #

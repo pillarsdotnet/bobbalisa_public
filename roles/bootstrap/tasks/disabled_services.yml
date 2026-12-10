@@ -7,8 +7,8 @@
 # with nobody connecting it to the upgrade that did it. Masking says no to all
 # three.
 #
-# The case it was written for: `dnsmasq` on homelab served local names on
-# 10.0.0.2 until split-horizon resolution moved to the router at 10.0.0.1.
+# The case it was written for: `dnsmasq` on the home server served local
+# names on the LAN until split-horizon resolution moved to the router.
 # Leaving a second resolver running on the network is not neutral - whichever
 # one a client happens to ask wins, so the two have to be kept in agreement
 # forever, and the day they drift the failure looks like an intermittent
@@ -57,7 +57,7 @@
     # same noise this file exists to stop - it is how a play stops being read
     # as carefully as "changed" deserves.
     #
-    # Measured on acermagic 2026-11-29, and only half explained: thermald and
+    # Measured on the workstation 2026-11-29, and only half explained: thermald and
     # rsyslog were both masked, both inactive, with [Install] sections
     # differing only in the name of an alias, and "enabled: false" reported
     # changed for thermald on every run and never for rsyslog. Why the two
@@ -91,7 +91,7 @@
       loop: "{{ bootstrap_disabled_present }}"
 
     # Neither stopping a unit nor masking it clears a failure it is already
-    # carrying. Measured on acermagic 2026-11-29: thermald was stopped,
+    # carrying. Measured on the workstation 2026-11-29: thermald was stopped,
     # disabled, masked and daemon-reloaded, and "systemctl --failed" went on
     # listing it as "masked failed failed" - only a reboot or an explicit
     # reset-failed clears that.

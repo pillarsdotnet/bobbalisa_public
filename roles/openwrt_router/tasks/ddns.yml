@@ -6,7 +6,7 @@
 # published. ip_source=network reads it straight off the wan interface, so no
 # third-party "what is my IP" service sits in the path - the Linux-side role
 # asks ipv4.icanhazip.com. And a router cannot leave for an RMA, which is what
-# moved this job off homelab and then off acermagic.
+# moved this job off the home server and then off the workstation.
 
 - name: "Install the Hurricane Electric update key"
   community.openwrt.uci:

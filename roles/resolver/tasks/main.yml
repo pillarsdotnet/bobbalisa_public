@@ -52,7 +52,7 @@
           # and on a split-horizon network it answers internal names with
           # external addresses and caches them. See
           # resolver_disable_public_fallback in the role defaults for what
-          # that looked like on bobse16.
+          # that looked like on the other desktop.
           [Resolve]
           FallbackDNS=
         dest: "/etc/systemd/resolved.conf.d/10-no-public-fallback.conf"

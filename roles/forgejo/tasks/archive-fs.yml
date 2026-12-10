@@ -4,7 +4,7 @@
 #
 # WHY A SEPARATE FILESYSTEM AND NOT A QUOTA. A quota scoped to one directory
 # means an ext4 PROJECT quota, which needs the "project" and "quota" features
-# on the filesystem; racknerd's root carries neither, and adding them with
+# on the filesystem; the VPS's root carries neither, and adding them with
 # tune2fs wants the filesystem unmounted - a reboot, on the host serving the
 # forge. That reboot is planned rather than ruled out: see docs/TODO.md, after
 # which this file gets a project-quota path and the image becomes the fallback

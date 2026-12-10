@@ -146,7 +146,7 @@ nut_notify_flags: {}
 # and WALL need no command, and deliberately without EXEC: the low-power
 # script is written for power events and has no case for these.
 #
-# Worth having because the alternative is silence. Measured on homelab
+# Worth having because the alternative is silence. Measured on the home server
 # 2026-11-25: usbhid-ups treats a single failed report read during
 # initialisation as fatal - "nut_libusb_get_report: Input/Output Error" and
 # then "Can't initialize data from HID UPS" - so a UPS on a marginal USB link

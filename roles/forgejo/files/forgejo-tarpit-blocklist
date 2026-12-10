@@ -9,7 +9,7 @@ there. This drains that spool, decides, and keeps an nftables set in step.
 Splitting it this way means a flaw in the HTML generator cannot reach
 CAP_NET_ADMIN, and the thing that can is a oneshot that reads two files.
 
-WHY A KERNEL SET AND NOT A USERSPACE LOOKUP. Measured on racknerd
+WHY A KERNEL SET AND NOT A USERSPACE LOOKUP. Measured on the VPS
 2026-12-04: 1.2M addresses in an nftables ipv4_addr set with per-element
 timeouts cost ~76 MB of kernel slab, about 65 bytes an element, and 1M of
 them load in 4.22s. Lookup is a hash, so it does not care how large the set
@@ -77,14 +77,14 @@ LOG_RE = re.compile(
 TS_FMT = "%d/%b/%Y:%H:%M:%S %z"
 
 # nginx's configuration buffer. A quoted parameter of 4090 bytes loads and
-# 4096 does not, measured on racknerd 2026-12-04 with nginx 1.30.4.
+# 4096 does not, measured on the VPS 2026-12-04 with nginx 1.30.4.
 NGINX_TOKEN_LIMIT = 4095
 
 # Elements per "add element" statement. 10k keeps each statement well inside
 # nft's parser limits and still loads 1M in a handful of seconds.
 BATCH = 10000
 
-# Measured on racknerd 2026-12-04: loading the ledger's 1795311 addresses into
+# Measured on the VPS 2026-12-04: loading the ledger's 1795311 addresses into
 # a set with no "flags timeout" moved Slab by 122496 kB, so 69.9 bytes each.
 # Used only to turn the ledger count into a memory figure in "report".
 BYTES_PER_ELEMENT = 70
@@ -181,7 +181,7 @@ def set_elements(table: str, setname: str, ips: list[str]) -> list[str]:
 
     NO PER-ELEMENT TIMEOUT, and the sets carry no "flags timeout" either,
     because kernel-side expiry was by far the most expensive thing on the
-    host. Measured on racknerd 2026-12-04 by tracing
+    host. Measured on the VPS 2026-12-04 by tracing
     workqueue:workqueue_execute_start: nft_rhash_gc walked the 1795311
     elements of blocked4 every ~590ms, 109ms a pass, for 18.5% of one core -
     about 80% of all CPU the machine burned, and twelve times forgejo
@@ -436,7 +436,7 @@ def cmd_clear(con: sqlite3.Connection, args: argparse.Namespace) -> int:
             continue
         statements.append(f"destroy element inet {args.table} {setname} {{ {ip} }}")
     con.commit()
-    # "destroy", not "delete". Measured on racknerd 2026-12-04 with nft
+    # "destroy", not "delete". Measured on the VPS 2026-12-04 with nft
     # 1.1.6: deleting an element that is not in the set fails the whole batch
     # with "Could not process rule: No such file or directory", and an
     # address whose element has already timed out while its ledger row lived
@@ -484,7 +484,7 @@ def print_headroom(args: argparse.Namespace) -> None:
     """How full each set is against its cap, and a warning before the cliff.
 
     "size" IS A HARD CAP AND NOT A HINT, which is the reason this exists.
-    Measured on racknerd 2026-12-04 with nft 1.1.6: an insert past size fails
+    Measured on the VPS 2026-12-04 with nft 1.1.6: an insert past size fails
     with ENFILE, reported as "Too many open files in system", and because
     nft -f is one transaction the WHOLE batch dies with it - including the
     re-sightings that would have refreshed addresses already blocked. So a
@@ -620,7 +620,7 @@ def cmd_rotate(con: sqlite3.Connection, args: argparse.Namespace) -> int:
     # somehow reaches this has been told twice.
     #
     # SPLIT ACROSS SEVERAL MAPS, because nginx cannot parse one long value.
-    # Measured on racknerd 2026-12-04: a quoted parameter of 4090 bytes is
+    # Measured on the VPS 2026-12-04: a quoted parameter of 4090 bytes is
     # accepted and 4096 is not - the configuration buffer is 4096 and the
     # token has to fit inside it - so 256 anchors at ~68 bytes, which is
     # 17541 bytes in one string, fails with "too long parameter, probably

@@ -144,7 +144,7 @@
         # tests a temporary copy in isolation, and the obvious incantation -
         # `nginx -t -g 'include %s;'` - injects the file into nginx's MAIN
         # context, where a `server` block is not allowed at all. It therefore
-        # failed for every possible vhost, valid or not; measured on racknerd
+        # failed for every possible vhost, valid or not; measured on the VPS
         # 2026-11-25.
         - name: "Check the whole configuration with the vhost linked in"
           block:

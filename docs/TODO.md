@@ -3,7 +3,7 @@
 Work that is planned, understood, and waiting on something this repository
 cannot do by itself - a reboot, a hardware change, an upstream release.
 
-## Add `project` and `quota` to the root filesystem on `racknerd` and `homelab`
+## Add `project` and `quota` to the root filesystem on the VPS and the home server
 
 Both hosts need `tune2fs -O project,quota` run against an **unmounted** root
 filesystem, which means booting each one from a rescue image and doing it from
@@ -12,7 +12,7 @@ filesystem cannot be unmounted on a running host, so there is no way to do this
 from `Ansible` during a normal converge.
 
 The payoff is a real directory quota, which replaces a workaround. The
-repository-archive cache on `racknerd` is currently bounded by an `ext4`
+repository-archive cache on the VPS is currently bounded by an `ext4`
 image that claims its full size up front, mounted at the archive path (`roles/forgejo/tasks/archive-fs.yml`),
 because that was the only mechanism available: a directory-scoped quota needs
 the `project` feature, and a user quota would cap `forgejo.db` along with the
@@ -21,7 +21,7 @@ place the image, the loop device and the `fstab` entry all go away, and the cap
 becomes a project id on one directory - adjustable with `setquota`, with no
 space claimed up front and no filesystem to resize when the limit changes.
 
-### What is already known about `racknerd`
+### What is already known about the VPS
 
 Measured 2026-12-03:
 
@@ -40,12 +40,12 @@ does not: a project id lives in the extra space of an `inode`, so `project`
 needs at least 256 bytes there, and a filesystem created with 128-byte
 `inodes` would have needed a reformat instead. These are 256.
 
-`racknerd` is a `KVM` guest at a hosting provider, so "boot from a rescue
+the VPS is a `KVM` guest at a hosting provider, so "boot from a rescue
 image" means attaching a rescue `ISO` in the provider's control panel and
 working through the `VNC` console - there is no physical drive to put a disc
 in, and no console access except that one.
 
-### What still needs checking on `homelab`
+### What still needs checking on the home server
 
 The `inode` size is settled at 256 without being measured, so `project` is
 available there and no reformat is needed. The host was down for a `CPU`
@@ -65,7 +65,7 @@ a small root partition - `small` and `floppy` - change `blocksize` and
 `inode_ratio` only, so no partition size would have produced 128-byte `inodes`
 either. No installer in the family passes `-I`: the workstation this was
 written on, installed from a `Kubuntu` image, has a 256-byte `inode` root
-filesystem, as does `racknerd`. Reaching 128 takes an explicit
+filesystem, as does the VPS. Reaching 128 takes an explicit
 `mkfs.ext4 -I 128` by hand.
 
 What does still need measuring there is the rest of the table above - device,
@@ -93,3 +93,79 @@ sets a project id on the archive directory with the inherit flag, plus a block
 limit from the same percentage-of-disk calculation and the same minimum-free
 floor that the image sizing uses today. Hosts migrate one at a time: unmount
 the image, set the project id, delete the image, flip the variable.
+
+## Enrol a `WebAuthn` second factor on the forge account
+
+Needs a person at a browser with the authenticator present, which is why it is
+here: a credential is created by the browser talking to the device, so there is
+no `API` call and nothing `Ansible` can converge. `TOTP` was enrolled on
+2026-12-10 and closes the gap that mattered; this is the increment on top.
+
+**No separate hardware key is required.** The enrolment page's wording implies
+a `USB` dongle, but a _platform_ authenticator counts: the `TPM` or fingerprint
+reader in this workstation through `Chrome`, or a phone registered as a
+passkey. A discrete key is worth having as the second credential, because a
+platform authenticator is lost with the machine that holds it.
+
+Register at least two credentials. One is a single point of failure, and the
+recovery path for a locked-out account on a self-hosted forge is a shell on the
+host that serves it.
+
+### Why it matters here even with `TOTP` enrolled
+
+The `HashiCorp` compromise of 2026-12-05 ran entirely on valid credentials,
+so the credential is the thing left to harden. A `TOTP` code can be asked for
+by a convincing page and relayed to the real one inside its thirty-second
+window; a `WebAuthn` credential is bound to the origin that created it, and
+signs nothing for a page that only looks right.
+
+## Finish least-privilege scoping on the forge's `API` tokens
+
+Needs a password and a live `TOTP` code typed by a person, so it cannot be
+converged. Token creation is the one `API` operation this forge refuses to a
+token: `POST /api/v1/users/{username}/tokens` accepts `BasicAuth` only, and
+with `TOTP` enrolled that now also wants an `X-Gitea-OTP` header. Giving
+`Ansible` the account password to automate this would cost more than it buys.
+
+What is already done, on 2026-12-10: the two `Actions` secrets came down from
+owner-wide to per-repository, so a workflow in an unrelated repository can no
+longer read them (`scripts/scope-action-secrets.py`).
+
+### What is left
+
+| token                        | scope                                             | last used  | action                                   |
+| ---------------------------- | ------------------------------------------------- | ---------- | ---------------------------------------- |
+| `all-access`                 | `all`                                             | 2026-12-05 | find out what still uses it, then revoke |
+| `estate-privacy-work`        | `write:package`, `write:repository`               | 2026-12-04 | revoke                                   |
+| `estate-privacy-work-full`   | `write:package`, `write:repository`, `write:user` | 2026-12-04 | revoke                                   |
+| `registry-upload-2026-10-30` | `write:package`                                   | daily      | rotate, scoped to repositories           |
+| `apt-fleet-package-read`     | `read:package`                                    | daily      | leave; already minimal                   |
+
+None of the five expires. The two `estate-privacy-work` tokens were six days
+idle when this was written and one of them carries `write:user`, which is the
+scope that would let a leaked token mint more tokens.
+
+### The part worth knowing before doing it
+
+**This forge can restrict a token to named repositories**, which the web
+interface does not offer. `CreateAccessTokenOption` takes a `repositories`
+array alongside `scopes`, so the replacement for `registry-upload` can be
+confined to the repositories that actually publish packages rather than to
+every repository the account owns. That turns a leaked publishing token from an
+estate-wide problem into a per-repository one, and it is only reachable through
+the `API`:
+
+```sh
+curl --fail-with-body -u "$USER" -H "X-Gitea-OTP: $OTP" \
+  -X POST "https://forgejo.bobbalisa.org/api/v1/users/$USER/tokens" \
+  -H 'Content-Type: application/json' --data @- <<'JSON'
+{"name": "registry-upload-YYYY-MM-DD",
+ "scopes": ["write:package"],
+ "repositories": [{"owner": "pillarsdotnet", "name": "uv-debian"}]}
+JSON
+```
+
+Rotate rather than re-scope: a token's scopes cannot be narrowed after it is
+created, so the work is "create the replacement, write it into the secrets,
+revoke the original" either way. `scripts/scope-action-secrets.py --apply` does
+the middle step without the value ever reaching a terminal or a log.
