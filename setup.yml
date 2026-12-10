@@ -98,9 +98,11 @@
       tags: ["sccache"]
 
     # The ccache sibling of the role above. Separate because the two caches
-    # cannot share a transport: ccache's secondary storage reads a directory,
-    # so it needs NFS, while sccache has no shared-directory backend and
-    # speaks WebDAV. See roles/ccache/defaults/main.yml.
+    # ask different things of the same host: ccache can serve one store both
+    # as an NFS export, for a workstation, and over HTTP with a bearer token,
+    # for CI, while sccache speaks only WebDAV. As of 2026-12-10 CI uses the
+    # HTTP half on both runner hosts, so no job is handed a bind mount. See
+    # roles/ccache/defaults/main.yml.
     - role: "ccache"
       tags: ["ccache"]
     # The CLIENT half of both caches above, and it must follow them: on a host

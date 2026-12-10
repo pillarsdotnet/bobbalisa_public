@@ -361,3 +361,40 @@
         enabled: true
         name: "ccache-trim.timer"
         state: "started"
+
+# THE SWITCH ABOVE HAS TO MEAN SOMETHING WHEN IT IS TURNED BACK OFF. Until
+# 2026-12-10 ccache_http_enabled only ever added: setting it false on a host
+# that had once had it true left the vhost linked, the port listening and the
+# ufw rule in place, so the variable described an intention rather than the
+# host. That is how roles/forgejo's runner behaves and it is why disabling
+# that runner needs a sources_disabled_services entry as well.
+#
+# The STORE AND ITS CONTENTS ARE LEFT ALONE, which is the point rather than an
+# omission: a host whose runner is parked keeps its objects, so re-enabling is
+# one variable and a converge rather than a cold cache. Only the serving of
+# them is withdrawn.
+- name: "Stop serving the store over HTTP where that has been turned off"
+  when: "not ccache_http_enabled | bool"
+  block:
+    - name: "Unlink the ccache vhost"
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: "absent"
+      loop:
+        - "/etc/nginx/sites-enabled/ccache.conf"
+        - "/etc/nginx/sites-available/ccache.conf"
+        - "/etc/nginx/conf.d/ccache-auth-cache.conf"
+      notify: "Reload nginx for ccache"
+
+    # Withdrawn by rule rather than by flushing ufw, so a host that shares its
+    # firewall with other services keeps them reachable. The loop is over the
+    # same variable that opened the port, so a host that never opened it has
+    # nothing to close and reports no change.
+    - name: "Close the cache port to the container networks"
+      community.general.ufw:
+        delete: true
+        from_ip: "{{ item }}"
+        port: "{{ ccache_port | string }}"
+        proto: "tcp"
+        rule: "allow"
+      loop: "{{ ccache_ufw_from }}"

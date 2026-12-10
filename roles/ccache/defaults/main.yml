@@ -71,6 +71,19 @@ ccache_trim_method: "mtime"
 # presenting a credential rather than by being handed a bind mount of the
 # host's filesystem. See the vhost template for what that buys and what it
 # does not.
+# UPSTREAM MEANS TO REMOVE THIS BACKEND. ccache 4.13.6's own manual says
+# "Built-in support for the HTTP protocol will likely be removed in a future
+# ccache release", replaced by a separately installed helper program called
+# ccache-storage-<scheme>. No such helper is packaged for this distribution
+# yet, and ccache here comes from Ubuntu universe rather than from this
+# estate's own registry - so the version is not pinned and an upgrade is what
+# would end this. The failure would be loud: ccache exits with an error when
+# it finds neither a helper nor a builtin backend, rather than compiling
+# uncached. Watch for it when the distribution moves, and package the helper
+# then.
+#
+# HTTPS is not supported by this backend at all, which is why the endpoint is
+# plain HTTP on an address that is not routable off the host.
 ccache_http_enabled: false
 
 # 8089, beside sccache's 8088. Both are plain HTTP on addresses that are not
