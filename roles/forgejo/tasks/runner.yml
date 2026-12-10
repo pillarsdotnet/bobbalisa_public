@@ -317,6 +317,47 @@
         that:
           - "forgejo_runner_registered.stat.exists"
 
+# FORGEJO_RUNNER_LABELS WAS A NO-OP ON EVERY REGISTERED RUNNER UNTIL
+# 2026-12-10, and nothing said so. Registration above is guarded on .runner
+# being absent, which is right - re-registering mints a second runner on the
+# forge and leaves the first listed and offline - but the labels it wrote are
+# then frozen. Editing the variable changed the rendered config, which carries
+# "labels: []" on purpose, and changed nothing the runner actually offers. The
+# pinned image digests added the same day would have sat in this repository
+# looking applied while every job kept running the mutable tag.
+#
+# So the labels are brought up to date in place. The runner declares them to
+# the forge at daemon start, so a restart is all it takes to publish them, and
+# .runner stays the single source of truth that the config comment describes.
+#
+# no_log AND diff: false ARE NOT OPTIONAL: .runner carries this runner's
+# registration token, and writing a file through "content" puts the whole of
+# it in the task result and in --diff output.
+- name: "Read the registration back"
+  ansible.builtin.slurp:
+    src: "{{ forgejo_runner_home }}/.runner"
+  no_log: true
+  register: "forgejo_runner_registration_content"
+  when: "forgejo_runner_registration.stat.exists"
+
+- name: "Bring the registered labels up to date"
+  ansible.builtin.copy:
+    content: >-
+      {{ forgejo_runner_registration_content.content | b64decode | from_json
+         | combine({'labels': forgejo_runner_labels}) | to_nice_json }}
+    dest: "{{ forgejo_runner_home }}/.runner"
+    group: "{{ forgejo_runner_user }}"
+    mode: "u=rw,g=,o="
+    owner: "{{ forgejo_runner_user }}"
+  diff: false
+  no_log: true
+  notify: "Restart the Forgejo runner"
+  when:
+    - "forgejo_runner_registration.stat.exists"
+    - >-
+      (forgejo_runner_registration_content.content | b64decode
+       | from_json).get('labels', []) | sort != forgejo_runner_labels | sort
+
 - name: "Install the runner unit"
   ansible.builtin.template:
     dest: "/etc/systemd/system/forgejo-runner.service"
