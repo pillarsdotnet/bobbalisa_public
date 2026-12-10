@@ -1,0 +1,10 @@
+# Managed by ansible (roles/ccache).
+#
+# The keys zone for the token check in the ccache vhost. It lives in conf.d
+# rather than in the vhost because proxy_cache_path is only valid in nginx's
+# http context, and a vhost file is included inside a server block.
+#
+# Its own zone rather than a shared one: roles/sccache declares sccache_auth
+# for the same purpose, and two roles that converge independently must not
+# race to define one name.
+proxy_cache_path {{ ccache_auth_cache_path }} levels=1 keys_zone=ccache_auth:1m max_size=16m inactive=10m use_temp_path=off;

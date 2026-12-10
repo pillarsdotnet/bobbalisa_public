@@ -61,3 +61,80 @@ ccache_trim_calendar: "daily"
 # "@update-mtime=true" exists precisely so that mtime carries that information
 # instead, and this is the other half of that arrangement.
 ccache_trim_method: "mtime"
+
+# ---------------------------------------------------------------------------
+# Serving the same store over HTTP, which is the access path for CI.
+# ---------------------------------------------------------------------------
+#
+# Off by default: a host that only serves workstations over NFS needs none of
+# this. Turn it on where CI jobs run, so that a job reaches the cache by
+# presenting a credential rather than by being handed a bind mount of the
+# host's filesystem. See the vhost template for what that buys and what it
+# does not.
+ccache_http_enabled: false
+
+# 8089, beside sccache's 8088. Both are plain HTTP on addresses that are not
+# routable from outside the host: ccache's HTTP backend does not support HTTPS
+# at all, which is a limit of the client and not a choice made here.
+ccache_port: 8089
+
+# The names a client may use. "ccache.bobbalisa.org" is the one CI jobs use,
+# resolved inside a job container by --add-host rather than by DNS, so nothing
+# outside a container can reach it by that name. List every name a client
+# sends: a request whose Host: matches no server_name lands on whichever vhost
+# nginx treats as default, and on a host that serves two caches that is a
+# recipe for one cache's objects quietly becoming the other's 404s.
+ccache_server_names:
+  - "ccache.bobbalisa.org"
+  - "ccache"
+ccache_listen_addresses: ["127.0.0.1", "172.17.0.1"]
+ccache_allow_cidrs: ["127.0.0.1/32", "172.16.0.0/12"]
+ccache_ufw_from: []
+
+# An object is a compilation result, so a few megabytes is generous; the
+# default exists to stop a malformed request from writing until the disk is
+# full rather than to admit a large object.
+ccache_max_body_size: "512m"
+
+# Beside the store, not inside it. Same filesystem, so a finished upload is a
+# rename; outside the store, so "ccache --trim-dir" cannot delete an upload
+# that is still in flight.
+ccache_body_temp_path: "/srv/ccache.tmp"
+
+# REQUIRE A CREDENTIAL. Off by default because turning it on before every
+# client presents a token makes every build recompile from cold while
+# reporting success - a refused store degrades rather than fails, which is
+# what makes the mistake silent. Confirm a recent build's log shows the token
+# going out before flipping this.
+ccache_require_token: false
+ccache_auth_url: "https://forgejo.bobbalisa.org/api/v1/user"
+ccache_auth_cache_time: "1m"
+ccache_auth_cache_path: "/var/cache/nginx/ccache-auth"
+
+# ---------------------------------------------------------------------------
+# WHICH TIMESTAMP THE TRIM MUST USE DEPENDS ON THE ACCESS PATH
+# ---------------------------------------------------------------------------
+#
+# The two paths record use in different places, and ccache_trim_method above
+# can only name one of them:
+#
+#   * NFS records it in MTIME. Clients mount "noatime" on purpose, so atime
+#     on the server tracks nothing, and "@update-mtime=true" puts the
+#     information into mtime instead.
+#   * HTTP records it in ATIME. @update-mtime is an attribute of ccache's
+#     FILE backend and does not exist for the HTTP one, so mtime over HTTP
+#     records only when an object was first stored. nginx reading the file to
+#     serve a GET is what refreshes atime, at the day granularity "relatime"
+#     gives - which is all a daily trim can act on anyway.
+#
+# So a host serving both paths cannot be exactly right, and "atime" is the
+# less wrong of the two once CI is the dominant user: an NFS read that reaches
+# the server refreshes atime as well, and the cost of evicting something a
+# workstation wanted is one recompile there. The role asserts on the
+# combination of HTTP serving and "mtime" rather than letting it pass.
+#
+# AND THE BUDGET MUST CARRY A UNIT. Measured 2026-12-10: "--trim-max-size 1K"
+# trims, "--trim-max-size 1" does nothing at all and reports
+# "Trimmed 48.0 KiB to 48.0 KiB (0 bytes, 0 files)" - indistinguishable from a
+# store that was already under budget. "0" means no limit, which ccache does
+# document. ccache_max_size above is "50G" and so is safe; keep the suffix.

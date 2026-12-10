@@ -6,3 +6,8 @@
       - "-ra"
   changed_when: true
   listen: "Re-export the NFS shares"
+
+- name: "Reload nginx for ccache"
+  ansible.builtin.systemd_service:
+    name: "nginx"
+    state: "reloaded"

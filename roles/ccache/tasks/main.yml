@@ -1,4 +1,25 @@
 ---
+# ONE TASK OWNS THE STORE DIRECTORY, for both access paths. It was inside the
+# NFS block and the HTTP block created it too, with a different owner and
+# without the sticky bit - so the two fought over it and every converge
+# reported two changes while flipping the mode back and forth.
+#
+# nobody:nogroup with the sticky bit, which is what the NFS path needs and
+# what the HTTP path is content with: writes arriving over NFS are squashed to
+# anonuid, every writer needs to create entries, and the sticky bit stops one
+# of them deleting another's. nginx writes as www-data into subdirectories it
+# creates itself, which carry no sticky bit, so it can still replace and
+# delete its own objects; the nightly trim runs as root and is not subject to
+# either.
+- name: "Create the store"
+  when: "ccache_enabled | bool or ccache_http_enabled | bool"
+  ansible.builtin.file:
+    group: "{{ ccache_anon_gid }}"
+    mode: "u=rwx,g=rwx,o=rwxt"
+    owner: "{{ ccache_anon_uid }}"
+    path: "{{ ccache_root }}"
+    state: "directory"
+
 - name: "Serve a shared ccache object store over NFS"
   when: "ccache_enabled | bool"
   block:
@@ -46,14 +67,6 @@
     # user's own id. With "o=rx" it could read the store and never fill it.
     # The entries below the top level are already world-writable, from the
     # clients' "umask=000"; this is the one directory they cannot create.
-    - name: "Create the store"
-      ansible.builtin.file:
-        group: "{{ ccache_anon_gid }}"
-        mode: "u=rwx,g=rwx,o=rwxt"
-        owner: "{{ ccache_anon_uid }}"
-        path: "{{ ccache_root }}"
-        state: "directory"
-
     # nfs-kernel-server does not ship this directory on Ubuntu, though
     # exports(5) documents it and exportfs reads it.
     - name: "Make sure the exports.d directory exists"
@@ -116,23 +129,235 @@
           - "'read=probe' in ccache_probe.stdout"
           - "'squashed_to=' ~ ccache_anon_uid in ccache_probe.stdout"
 
-    - name: "Keep the store from filling the root filesystem"
-      when: "ccache_trim_enabled | bool"
-      block:
-        - name: "Install the trim units"
-          ansible.builtin.template:
-            dest: "/etc/systemd/system/{{ item }}"
-            group: "root"
-            mode: "u=rw,g=r,o=r"
-            owner: "root"
-            src: "{{ item }}.j2"
-          loop:
-            - "ccache-trim.service"
-            - "ccache-trim.timer"
+- name: "Serve the same ccache store over HTTP, for callers that present a token"
+  when: "ccache_http_enabled | bool"
+  block:
+    - name: "Check the cache is not about to be offered to the whole internet"
+      ansible.builtin.assert:
+        fail_msg: >-
+          ccache_allow_cidrs must name the networks allowed to reach
+          {{ ccache_root }} over HTTP and must not include 0.0.0.0/0. What
+          this store holds becomes machine code inside packages the fleet
+          installs at pin priority 990.
+        quiet: true
+        that:
+          - "ccache_allow_cidrs | length > 0"
+          - "'0.0.0.0/0' not in ccache_allow_cidrs"
 
-        - name: "Enable the trim timer"
-          ansible.builtin.systemd_service:
-            daemon_reload: true
-            enabled: true
-            name: "ccache-trim.timer"
-            state: "started"
+    # The one combination that breaks the cache while reporting success.
+    - name: "Check the trim will not evict by a timestamp HTTP never updates"
+      ansible.builtin.assert:
+        fail_msg: >-
+          ccache_http_enabled is set and ccache_trim_method is "mtime".
+          @update-mtime is an attribute of ccache's FILE backend and does not
+          exist for the HTTP one, so over HTTP mtime records only when an
+          object was FIRST STORED and never when it was last used. Trimming by
+          it would evict the entries being used most, and the nightly trim
+          would report success doing it. Set ccache_trim_method to "atime",
+          which nginx refreshes by reading the file to serve a GET.
+        quiet: true
+        success_msg: "The trim method matches the access paths in use"
+        that:
+          - "ccache_trim_method == 'atime' or not ccache_trim_enabled | bool"
+
+    # No dav-ext module here, unlike roles/sccache: ccache sends GET, PUT and
+    # DELETE and never a WebDAV method, so the DAV support built into the
+    # packaged nginx is all this needs.
+    - name: "Install nginx"
+      ansible.builtin.apt:
+        name: ["nginx"]
+        state: "present"
+
+    # The store itself is created at the end of this file, by the one task
+    # that owns it for both access paths. Only the upload directory belongs to
+    # this block.
+    - name: "Create the upload directory"
+      ansible.builtin.file:
+        group: "www-data"
+        mode: "0700"
+        owner: "www-data"
+        path: "{{ ccache_body_temp_path }}"
+        state: "directory"
+
+    - name: "Create the token-check cache directory"
+      ansible.builtin.file:
+        group: "www-data"
+        mode: "0700"
+        owner: "www-data"
+        path: "{{ ccache_auth_cache_path }}"
+        state: "directory"
+
+    - name: "Declare the token-check keys zone"
+      ansible.builtin.template:
+        dest: "/etc/nginx/conf.d/ccache-auth-cache.conf"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+        owner: "root"
+        src: "nginx-ccache-cache.conf.j2"
+      notify: "Reload nginx for ccache"
+
+    - name: "Deploy the ccache vhost"
+      ansible.builtin.template:
+        dest: "/etc/nginx/sites-available/ccache.conf"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+        owner: "root"
+        src: "nginx-ccache.conf.j2"
+      notify: "Reload nginx for ccache"
+
+    - name: "Enable the ccache vhost"
+      ansible.builtin.file:
+        dest: "/etc/nginx/sites-enabled/ccache.conf"
+        src: "/etc/nginx/sites-available/ccache.conf"
+        state: "link"
+      notify: "Reload nginx for ccache"
+
+    # Same pattern as roles/sccache: test the real configuration with the
+    # vhost linked in, and unlink it if it does not hold, so a later reload
+    # for an unrelated reason cannot fail on it.
+    - name: "Check the whole configuration with the vhost linked in"
+      block:
+        - name: "Test the nginx configuration"
+          ansible.builtin.command:
+            argv: ["nginx", "-t"]
+          changed_when: false
+      rescue:
+        - name: "Unlink the vhost so a later reload cannot fail on it"
+          ansible.builtin.file:
+            path: "/etc/nginx/sites-enabled/ccache.conf"
+            state: "absent"
+
+        - name: "Report the configuration this vhost would have broken"
+          ansible.builtin.fail:
+            msg: >-
+              nginx rejected its configuration with the ccache vhost linked
+              in, so the link has been removed and nothing was reloaded. The
+              usual cause is a listen address that does not exist on this host
+              yet: the docker bridge is absent until docker starts.
+
+    # Without this the cache is reachable from the host and from nowhere else
+    # on any host whose ufw denies incoming by default: a container reaching a
+    # host-local address arrives on INPUT and is filtered like any other
+    # packet. The symptom is a cache that never registers a hit.
+    - name: "Let the container networks reach the cache"
+      community.general.ufw:
+        from_ip: "{{ item }}"
+        port: "{{ ccache_port | string }}"
+        proto: "tcp"
+        rule: "allow"
+      loop: "{{ ccache_ufw_from }}"
+
+    - name: "Enable nginx"
+      ansible.builtin.systemd_service:
+        enabled: true
+        name: "nginx"
+        state: "started"
+
+    - name: "Flush the reload before testing the endpoint"
+      ansible.builtin.meta: "flush_handlers"
+
+    # Everything above can succeed while the endpoint refuses the very method
+    # ccache depends on, so write an object into a subdirectory, read it back
+    # and delete it. The path is two characters then a key, which is the
+    # layout ccache uses, so this also exercises create_full_put_path.
+    - name: "Prove the endpoint stores and returns an object"
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          probe="http://127.0.0.1:{{ ccache_port }}/an/sible-probe"
+          put=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT --data-binary 'probe' "$probe")
+          get=$(curl -sS "$probe")
+          curl -sS -o /dev/null -X DELETE "$probe" || true
+          echo "put=$put get=$get"
+        executable: "/bin/bash"
+      changed_when: false
+      check_mode: false
+      register: "ccache_http_probe"
+
+    - name: "Confirm a PUT is accepted and read back"
+      ansible.builtin.assert:
+        fail_msg: >-
+          The cache did not store and return a test object
+          ({{ ccache_http_probe.stdout | default('no output') }}). A 403 means
+          the allow list does not cover the address the request came from; a
+          405 means dav_methods is not in effect for that location; a 409
+          means create_full_put_path is not, and ccache would fail every write
+          into a new subdirectory while succeeding on existing ones.
+        quiet: true
+        success_msg: "The cache accepted a PUT into a new subdirectory"
+        that:
+          - "'put=201' in ccache_http_probe.stdout or 'put=204' in ccache_http_probe.stdout"
+          - "'get=probe' in ccache_http_probe.stdout"
+      when: "not ccache_require_token | bool"
+
+    - name: "Confirm an unidentified writer is refused"
+      ansible.builtin.assert:
+        fail_msg: >-
+          ccache_require_token is set, but a PUT carrying no credential was
+          answered {{ ccache_http_probe.stdout | default('nothing') }} instead
+          of 401. A 201 means auth_request is not in effect and the store is
+          open to every container on this host.
+        quiet: true
+        success_msg: "The cache refused a writer it could not identify"
+        that:
+          - "'put=401' in ccache_http_probe.stdout"
+      when: "ccache_require_token | bool"
+
+    # The refusal proves the gate is shut, not that it can be opened, and a
+    # store nothing can write to is a cache that never hits while reporting
+    # success.
+    - name: "Prove the forge answers the question nginx asks of it"
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          printf 'header = "Authorization: Bearer %s"\n' "not-a-real-token" \
+            | curl -sS -K - -o /dev/null -w '%{http_code}' \
+                --max-time 10 '{{ ccache_auth_url }}'
+        executable: "/bin/bash"
+      changed_when: false
+      check_mode: false
+      register: "ccache_auth_probe"
+      when: "ccache_require_token | bool"
+
+    - name: "Confirm the forge rejects a bad token rather than failing to answer"
+      ansible.builtin.assert:
+        fail_msg: >-
+          {{ ccache_auth_url }} answered
+          {{ ccache_auth_probe.stdout | default('nothing') }} to a made-up
+          token. 401 or 403 means the check works; 000 means the forge was not
+          reachable from here, which would make every cache write fail closed;
+          a 2xx would mean the endpoint does not check credentials at all and
+          the gate is decorative.
+        quiet: true
+        success_msg: "The forge rejects a token it does not recognise"
+        that:
+          - "ccache_auth_probe.stdout | trim in ['401', '403']"
+      when: "ccache_require_token | bool"
+
+# AT TOP LEVEL, not inside the NFS block it used to sit in. A host can
+# serve this store over HTTP without exporting it over NFS, and nested
+# under ccache_enabled such a host would quietly get no trim at all -
+# which on a store that lives on the root filesystem is how a host runs
+# out of disk rather than merely wasting space.
+- name: "Keep the store from filling the root filesystem"
+  when:
+    - "ccache_trim_enabled | bool"
+    - "ccache_enabled | bool or ccache_http_enabled | bool"
+  block:
+    - name: "Install the trim units"
+      ansible.builtin.template:
+        dest: "/etc/systemd/system/{{ item }}"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+        owner: "root"
+        src: "{{ item }}.j2"
+      loop:
+        - "ccache-trim.service"
+        - "ccache-trim.timer"
+
+    - name: "Enable the trim timer"
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+        enabled: true
+        name: "ccache-trim.timer"
+        state: "started"

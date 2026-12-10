@@ -1,0 +1,106 @@
+# Managed by ansible (roles/ccache).
+#
+# An HTTP store for ccache, bound to addresses that are not routable from
+# outside the host and restricted by the allow list below. This is the access
+# path for CI; the NFS export beside it is the access path for workstations,
+# and both serve the same directory.
+#
+# WHY A SECOND ACCESS PATH TO ONE STORE. A bind mount of the store into a job
+# container is a capability that cannot be narrowed: the runner grants it to
+# every job it starts, a lint job that never compiles included, and a job is
+# whatever the workflow in a repository says it is. Over HTTP the same store
+# is reachable only by a request that carries a credential, so the question
+# changes from "which host paths may a container see" to "which caller may
+# write an object", which is the question actually worth asking.
+#
+# THE ALLOW LIST IS NOT ENOUGH ON ITS OWN, for the reason spelled out at
+# length in roles/sccache: a successful read of an object somebody else chose
+# becomes machine code inside a .deb that the fleet installs at pin priority
+# 990. The allow list admits every container on the runner host, which means
+# every CI job.
+{% if ccache_require_token %}
+#
+# ORDER MATTERS WHEN TURNING THIS ON. Every build has to be presenting a token
+# before this starts refusing requests without one. A refused store does not
+# fail a build - measured, see below - so the symptom is silent: every build
+# recompiles from cold and reports success.
+{% endif %}
+#
+# MEASURED ON 2026-12-10, both halves, because either could have made this a
+# silent disaster rather than a control:
+#
+#   * create_full_put_path IS REQUIRED, not an optimisation. ccache sends
+#     GET, PUT and DELETE and never MKCOL, and its default layout puts an
+#     object at /<first two characters>/<rest of the key> - so nginx is asked
+#     to PUT into a directory that does not exist yet and answers 409 without
+#     it. With it: PUT 201, GET returns the body, DELETE 204.
+#   * A STORE THAT REFUSES A CLIENT DEGRADES RATHER THAN FAILS. A compile run
+#     against this configuration with a deliberately wrong bearer token
+#     succeeded, wrote nothing to the store, and recorded one remote error.
+#     So a caller with no credential - ccache on a workstation, or a
+#     build-check run by hand - gets a slower build and not a broken one.
+server {
+{% for listen_address in ccache_listen_addresses %}
+    listen {{ listen_address }}:{{ ccache_port }};
+{% endfor %}
+    server_name {{ ccache_server_names | join(' ') }};
+{% for allow_cidr in ccache_allow_cidrs %}
+    allow {{ allow_cidr }};
+{% endfor %}
+    deny all;
+    root {{ ccache_root }};
+    autoindex off;
+    client_max_body_size {{ ccache_max_body_size }};
+    # Beside the store rather than inside it, and so on the same filesystem: a
+    # finished upload is a rename rather than a copy across devices, and
+    # "ccache --trim-dir" never sees an upload that is still in flight. The
+    # trim walks everything under its argument and deletes by age, so a temp
+    # file under the store would be a file it could delete mid-PUT.
+    client_body_temp_path {{ ccache_body_temp_path }};
+    location / {
+{% if ccache_require_token %}
+        auth_request /.well-known/ccache-auth;
+{% endif %}
+        dav_methods PUT DELETE;
+        # all:rw, which is NOT what roles/sccache uses, because this store has
+        # a second writer. Measured 2026-12-10: "all:r" makes nginx create
+        # directories 775 and files 664 owned by www-data, and an NFS write
+        # arrives squashed to anonuid - which then cannot write into a
+        # directory nginx made. "all:rw" gives 777 and 666, which is exactly
+        # what the live store already holds from its existing writers, so
+        # either path can read, overwrite and delete the other's objects.
+        #
+        # The permissive modes govern the NFS and local paths only. An HTTP
+        # caller is held to the allow list and, with ccache_require_token, to
+        # a credential the forge accepts; it never gets to pick a path on
+        # disk.
+        dav_access user:rw group:rw all:rw;
+        # Required, not an optimisation - see the measurement at the top.
+        create_full_put_path on;
+    }
+{% if ccache_require_token %}
+    # Ask the forge whether the token is real, rather than keeping a copy of
+    # anything here. ccache's @bearer-token attribute sends
+    # "Authorization: Bearer <token>", which is the form the forge accepts, so
+    # the header passes through untouched and no credential is stored on this
+    # host to leak.
+    #
+    # The body is dropped - this is a HEAD-shaped question - and the answer is
+    # cached, so a build that writes hundreds of objects asks the forge once
+    # rather than hundreds of times.
+    location = /.well-known/ccache-auth {
+        internal;
+        proxy_pass {{ ccache_auth_url }};
+        proxy_method GET;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_cache ccache_auth;
+        proxy_cache_key $http_authorization;
+        proxy_cache_valid 200 {{ ccache_auth_cache_time }};
+        proxy_cache_valid 401 403 10s;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 5s;
+    }
+{% endif %}
+}
