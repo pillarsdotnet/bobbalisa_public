@@ -20,7 +20,14 @@
     # default; see roles/resolver/defaults/main.yml.
     - role: "resolver"
       tags: ["resolver", "dns"]
-    - "sources"
+    # Tagged so it can be run on its own, for the same reason "fancontrol"
+    # is: what this role carries - the apt sources, the pins, the
+    # unattended-upgrades allow list - changes far more often than the
+    # packages do, and a wrong value here fails silently. On 2026-12-10 the
+    # allow list had named an origin that no host would ever match for a
+    # fortnight, and getting the fix out needed exactly this one role.
+    - role: "sources"
+      tags: ["sources", "apt"]
     # Must follow "sources", which installs docker.io. A no-op on every host
     # that does not set docker_daemon_config; see roles/docker/defaults.
     - "docker"
