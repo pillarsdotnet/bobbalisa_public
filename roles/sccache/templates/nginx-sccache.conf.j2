@@ -1,9 +1,28 @@
 # Managed by ansible (roles/sccache).
 #
-# A WebDAV store for sccache. No TLS and no authentication: it is bound to
-# addresses that are not routable from outside the host and restricted by the
-# allow list below, which is the whole of its access control. Keep it that way
-# - this accepts PUT from anyone it can hear.
+# A WebDAV store for sccache, bound to addresses that are not routable from
+# outside the host and restricted by the allow list below.
+#
+# THE ALLOW LIST IS NOT ENOUGH ON ITS OWN, and the reason is specific to a
+# compiler cache. Everywhere else in this estate a cache miss costs time and
+# nothing worse; here a SUCCESSFUL read of an object somebody else chose
+# becomes machine code inside a .deb that the fleet installs at pin priority
+# 990. The allow list admits every container on the runner host, which means
+# every CI job, which means any job that can be made to run. So the store
+# trusts its writers exactly as much as it trusts the least trustworthy
+# workflow in the estate.
+#
+# sccache_require_token closes that: each request must carry a bearer token
+# the forge itself accepts, which for a CI job is the per-run token minted
+# when the run starts and dead when it ends.
+{% if sccache_require_token %}
+# ORDER MATTERS WHEN TURNING THIS ON. Every build has to be presenting a
+# token before this starts rejecting requests without one, or the first
+# converge turns every cache write into a 401 and every build silently
+# recompiles from cold. .forgejo/build-check sends the token unconditionally
+# and has done since 2026-12-10; confirm a recent build's log shows it before
+# flipping this.
+{% endif %}
 server {
 {% for listen_address in sccache_listen_addresses %}
     listen {{ listen_address }}:{{ sccache_port }};
@@ -23,9 +42,38 @@ server {
     client_body_temp_path {{ sccache_root }}/.tmp;
 
     location / {
+{% if sccache_require_token %}
+        auth_request /.well-known/sccache-auth;
+{% endif %}
         dav_methods PUT DELETE MKCOL COPY MOVE;
         dav_ext_methods PROPFIND OPTIONS;
         dav_access user:rw group:rw all:r;
         create_full_put_path on;
     }
+{% if sccache_require_token %}
+
+    # Ask the forge whether the token is real, rather than keeping a copy of
+    # anything here. The client's Authorization header is passed through
+    # untouched: sccache sends "Bearer <token>" and the forge accepts that
+    # form, so nothing has to be rewritten, and no credential is stored on
+    # this host to leak.
+    #
+    # The body is dropped - this is a HEAD-shaped question - and the answer is
+    # cached, so a build that writes 800 objects asks the forge once rather
+    # than 800 times.
+    location = /.well-known/sccache-auth {
+        internal;
+        proxy_pass {{ sccache_auth_url }};
+        proxy_method GET;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_cache sccache_auth;
+        proxy_cache_key $http_authorization;
+        proxy_cache_valid 200 {{ sccache_auth_cache_time }};
+        proxy_cache_valid 401 403 10s;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 5s;
+    }
+{% endif %}
 }

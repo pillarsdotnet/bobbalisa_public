@@ -1,0 +1,16 @@
+# Managed by ansible (roles/sccache).
+#
+# The keys zone for the sccache store's token checks. It lives HERE, in
+# conf.d, because proxy_cache_path is only valid in nginx's http context and
+# the vhost next door is a server block.
+#
+# Keyed on the Authorization header and nothing else: the question being
+# cached is "does the forge accept this token", which has the same answer for
+# every object in the run. 1m of shared memory holds roughly eight thousand
+# keys, far more than the handful of concurrent jobs this host runs.
+proxy_cache_path {{ sccache_auth_cache_path }}
+    levels=1
+    keys_zone=sccache_auth:1m
+    max_size=16m
+    inactive=10m
+    use_temp_path=off;

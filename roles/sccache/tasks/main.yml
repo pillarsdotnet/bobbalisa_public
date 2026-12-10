@@ -40,6 +40,27 @@
         - "{{ sccache_root }}"
         - "{{ sccache_root }}/.tmp"
 
+    # Installed whether or not the token check is on: the keys zone costs a
+    # megabyte of shared memory, and having it already in place means turning
+    # the check on is one variable rather than two files and an ordering
+    # problem.
+    - name: "Create the token-check cache directory"
+      ansible.builtin.file:
+        group: "www-data"
+        mode: "0700"
+        owner: "www-data"
+        path: "{{ sccache_auth_cache_path }}"
+        state: "directory"
+
+    - name: "Declare the token-check keys zone"
+      ansible.builtin.template:
+        dest: "/etc/nginx/conf.d/sccache-auth-cache.conf"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+        owner: "root"
+        src: "nginx-sccache-cache.conf.j2"
+      notify: "Reload nginx for sccache"
+
     - name: "Deploy the sccache vhost"
       ansible.builtin.template:
         dest: "/etc/nginx/sites-available/sccache.conf"

@@ -103,3 +103,40 @@ sccache_trim_calendar: "daily"
 # what both servers use - refreshes atime when it is older than mtime or more
 # than a day stale, which gives day-granularity LRU: exactly the resolution a
 # daily trim can act on, and no finer resolution would change a decision.
+
+# Require every request to carry a bearer token the forge accepts, instead of
+# trusting the allow list alone. OFF BY DEFAULT, and turning it on is a
+# two-step change rather than a flag:
+#
+#   1. Confirm a recent build's log shows the token being presented.
+#      .forgejo/build-check has sent SCCACHE_WEBDAV_TOKEN since 2026-12-10,
+#      taken from the job's own per-run credential.
+#   2. Then set this and converge.
+#
+# Reversed, the first converge makes every cache write a 401 and every build
+# recompiles from cold while reporting success - the exact failure this store
+# is bad at showing, because a miss looks like a slow build and nothing else.
+#
+# THE CREDENTIAL IS EPHEMERAL ON PURPOSE. A CI job's token is minted when the
+# run starts, scoped to one repository, and dead when the run ends, so a token
+# lifted out of a job buys minutes against one repository rather than standing
+# write access to the store that every package in the estate links against.
+sccache_require_token: false
+
+# What the token is checked against. Any endpoint on the forge that answers
+# 2xx for a valid token and 401 for an invalid one will do; /api/v1/user is
+# the cheapest. A full URL rather than a path, because this host is not the
+# host that serves the forge.
+sccache_auth_url: "https://forgejo.bobbalisa.org/api/v1/user"
+
+# How long a successful check is reused. The forge is reached over the
+# internet from here, so an uncached check would add a round trip to each of
+# the thousand-odd object requests in one Rust build - a minute of latency per
+# build, for an answer that cannot change inside a run. A minute is well
+# under the lifetime of the token being checked.
+sccache_auth_cache_time: "1m"
+
+# Where nginx keeps the cached token answers. Under /var/cache rather than in
+# the store, so a trim of the store cannot touch it and a stray object in it
+# can never be mistaken for a compiler artefact.
+sccache_auth_cache_path: "/var/cache/nginx/sccache-auth"
