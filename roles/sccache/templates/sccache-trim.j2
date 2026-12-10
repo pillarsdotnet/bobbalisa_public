@@ -1,0 +1,117 @@
+#!/bin/bash
+# Managed by Ansible (roles/sccache). Do not edit by hand.
+#
+# Evict the least recently USED objects from the sccache WebDAV store until
+# what is left fits in a budget. See roles/sccache/defaults/main.yml for why
+# this exists at all - sccache has no server side and prunes nothing but its
+# own local disk cache - and for why it reads atime where the sibling ccache
+# role trims by mtime.
+#
+# DELETING AN OBJECT A BUILD IS READING IS SAFE, which is what makes a trim
+# this blunt acceptable: the worst case is that nginx answers one GET with 404
+# and sccache records a miss, then compiles the crate and stores it again. A
+# cache has no durable content, so there is nothing to corrupt. The one thing
+# that must not be touched is an upload still in flight, and the shape test
+# below excludes nginx's temp directory for that reason.
+#
+# Usage: sccache-trim [root] [budget]   budget in iec units, e.g. 10G
+set -euo pipefail
+
+# Templated defaults in their own variables, not inside the parameter
+# expansions below: "${1:-{{ '{{' }} ... }}" is ambiguous to read and to parse.
+default_root='{{ sccache_root }}'
+default_budget='{{ sccache_max_size }}'
+
+root="${1:-$default_root}"
+budget_human="${2:-$default_budget}"
+budget="$(numfmt --from=iec "$budget_human")"
+
+[ -d "$root" ] || { echo "no store at $root; nothing to trim"; exit 0; }
+
+# THE MOUNT MUST STILL UPDATE atime, or this inverts: with noatime every
+# object looks equally cold, the sort below becomes arbitrary, and the trim
+# evicts by nothing in particular. Refuse rather than quietly do that. A host
+# that wants the store on a noatime filesystem needs the other arrangement -
+# a cache that records its own use - not a different sort order here.
+options="$(findmnt -T "$root" -no OPTIONS)"
+case ",$options," in
+  *,noatime,*)
+    echo "FATAL: the filesystem holding $root is mounted noatime, so atime no" >&2
+    echo "longer records which objects are being read and a least-recently-used" >&2
+    echo "trim would evict at random. Options: $options" >&2
+    exit 1 ;;
+esac
+
+# THE OBJECTS sccache's WebDAV client writes, and nothing else: three levels
+# of single-hex-character fan-out ending in a 64-character hex name. Matching
+# that shape rather than every file under the root does three things. It leaves
+# nginx's client_body_temp_path alone, since a partial upload is in flight
+# rather than cold. It leaves sccache's own .sccache_check marker and the
+# role's probe object alone. And it guarantees no path here contains a space
+# or a newline, so the pipeline below needs no null-delimiter contortions -
+# mawk, which is what "awk" is on Ubuntu, does not handle RS="\0".
+#
+# THE DEPTH IS NOT FIXED, and an earlier version of this that pinned it to
+# four levels below the root would have silently ignored most of racknerd's
+# store. A client points SCCACHE_WEBDAV_ENDPOINT at a URL, and nothing stops
+# that URL having a path: the timesheet workflow uses one per series, so those
+# objects live at .../timesheet/resolute/a/b/c/<hash>. Measured 2026-12-10:
+# 11347 of racknerd's 12358 files sat four levels down and 1008 sat six, so a
+# fixed depth would have left the sub-stores to grow with the trim reporting
+# success every night. The regex anchors the last four components instead,
+# which is the part sccache actually chooses.
+objects="$(mktemp)"
+trap 'rm -f "$objects"' EXIT
+find "$root" -mindepth 4 -type f \
+  ! -path "$root/.tmp/*" \
+  -regextype posix-egrep \
+  -regex '.*/[0-9a-f]/[0-9a-f]/[0-9a-f]/[0-9a-f]{64}' \
+  -printf '%A@ %s %p\n' > "$objects"
+
+read -r count total <<< "$(awk '{ s += $2 } END { print NR, s + 0 }' "$objects")"
+
+# IF THE LAYOUT EVER CHANGES THIS MUST BE LOUD, not silent. A future sccache
+# that writes its objects under a version prefix would match nothing above,
+# and a trim that deletes nothing while reporting success is the one failure
+# mode that lets the disk fill with the timer green the whole way.
+# .sccache_check is excluded by name: sccache writes it at startup to prove
+# the endpoint accepts a PUT, one per endpoint path, and it is not an object.
+# Counting it would mean this warned on every host every night.
+stray="$(find "$root" -type f \
+  ! -path "$root/.tmp/*" ! -name .sccache_check | wc -l)"
+if [ "$stray" -gt "$count" ]; then
+  echo "WARNING: $((stray - count)) file(s) under $root do not have the shape" >&2
+  echo "this script recognises, so they are neither counted nor evicted. If" >&2
+  echo "sccache has changed its key layout, the regex above needs updating." >&2
+fi
+
+printf 'store %s in %d objects; budget %s\n' \
+  "$(numfmt --to=iec "$total")" "$count" "$(numfmt --to=iec "$budget")"
+
+if [ "$total" -le "$budget" ]; then
+  echo "under budget; nothing to do"
+  exit 0
+fi
+
+# Most recently read first, accumulate, and delete everything past the point
+# where the running total crosses the budget.
+doomed="$(mktemp)"
+trap 'rm -f "$objects" "$doomed"' EXIT
+sort -rn "$objects" \
+  | awk -v budget="$budget" '{ kept += $2 } kept > budget { print $3 }' > "$doomed"
+removed="$(wc -l < "$doomed")"
+xargs -r rm -f -- < "$doomed"
+
+# The fan-out directories are cheap to leave behind, but an empty tree of them
+# slows every later find for no benefit. nginx recreates whatever a PUT needs,
+# because the vhost sets create_full_put_path. Not .tmp, which nginx owns, and
+# not its contents: -delete implies -depth, so the exclusion has to name both.
+find "$root" -mindepth 1 -type d -empty \
+  ! -path "$root/.tmp" ! -path "$root/.tmp/*" -delete
+
+after="$(find "$root" -mindepth 4 -type f ! -path "$root/.tmp/*" \
+  -regextype posix-egrep \
+  -regex '.*/[0-9a-f]/[0-9a-f]/[0-9a-f]/[0-9a-f]{64}' -printf '%s\n' \
+  | awk '{ s += $1 } END { print s + 0 }')"
+printf 'evicted %s object(s); store now %s\n' \
+  "${removed:-0}" "$(numfmt --to=iec "$after")"

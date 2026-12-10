@@ -130,3 +130,64 @@
         that:
           - "'put=201' in sccache_probe.stdout or 'put=204' in sccache_probe.stdout"
           - "'get=probe' in sccache_probe.stdout"
+
+    - name: "Keep the store from filling the root filesystem"
+      when: "sccache_trim_enabled | bool"
+      block:
+        # numfmt and findmnt, which the script needs and which are in
+        # coreutils and util-linux on every host here - named so that a
+        # minimal image is a failure here rather than a trim that exits
+        # non-zero every night.
+        - name: "Check the tools the trim script needs are present"
+          ansible.builtin.command:
+            argv: ["sh", "-c", "command -v numfmt findmnt xargs"]
+          changed_when: false
+
+        - name: "Install the trim script"
+          ansible.builtin.template:
+            dest: "/usr/local/sbin/sccache-trim"
+            group: "root"
+            mode: "u=rwx,g=rx,o=rx"
+            owner: "root"
+            src: "sccache-trim.j2"
+
+        - name: "Install the trim units"
+          ansible.builtin.template:
+            dest: "/etc/systemd/system/{{ item }}"
+            group: "root"
+            mode: "u=rw,g=r,o=r"
+            owner: "root"
+            src: "{{ item }}.j2"
+          loop:
+            - "sccache-trim.service"
+            - "sccache-trim.timer"
+
+        - name: "Enable the trim timer"
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+            enabled: true
+            name: "sccache-trim.timer"
+            state: "started"
+
+        # The same standard the endpoint probe above sets: run the thing and
+        # read what it says, rather than trust that a file was written. With
+        # the store under budget this reports and deletes nothing, which is
+        # exactly what a converge on a healthy host should do - and it is also
+        # where a noatime mount or a changed key layout gets caught, since the
+        # script refuses the first and warns about the second.
+        - name: "Prove the trim script runs and reads the store"
+          ansible.builtin.command:
+            argv: ["/usr/local/sbin/sccache-trim", "{{ sccache_root }}", "{{ sccache_max_size }}"]
+          changed_when: false
+          check_mode: false
+          register: "sccache_trim_probe"
+
+        - name: "Report what the trim found"
+          ansible.builtin.assert:
+            fail_msg: >-
+              The trim script did not report on the store
+              ({{ sccache_trim_probe.stdout | default('no output') }}).
+            quiet: true
+            success_msg: "{{ sccache_trim_probe.stdout_lines | join('; ') }}"
+            that:
+              - "'budget' in sccache_trim_probe.stdout"

@@ -1,0 +1,22 @@
+# Managed by Ansible (roles/sccache). Do not edit by hand.
+[Unit]
+Description=Trim the shared sccache object store
+# Nothing to prune if the store is not there, and a trim over a missing
+# directory would otherwise delete nothing and report success.
+ConditionPathIsDirectory={{ sccache_root }}
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sccache-trim {{ sccache_root }} {{ sccache_max_size }}
+Nice=10
+IOSchedulingClass=idle
+# It only ever needs to delete files under one directory.
+ProtectSystem=strict
+ReadWritePaths={{ sccache_root }}
+PrivateDevices=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+NoNewPrivileges=true

@@ -54,3 +54,50 @@ sccache_max_body_size: "1g"
 # INPUT and is filtered like anything else - the usual symptom is that the
 # cache silently never gets a hit. Empty adds no rules.
 sccache_ufw_from: []
+
+# Trim the store on a schedule. Unbounded growth matters for the same reason
+# it does in the ccache role: sccache_root lives on the server's own root
+# filesystem, so a cache nobody evicts eventually takes the host down rather
+# than merely wasting space.
+#
+# NOTHING ELSE WILL DO IT. sccache has no server: this store is a directory
+# nginx writes into, and the only eviction sccache itself implements is
+# SCCACHE_CACHE_SIZE over its LOCAL disk cache. Reaching for that setting does
+# nothing here - a CI build sets SCCACHE_DIR inside its container and throws
+# the whole thing away at the end - and there is no upstream tool that prunes
+# a WebDAV store. Hence the script in templates/.
+sccache_trim_enabled: true
+
+# Enough for a few generations of what is actually stored, and small against
+# the filesystem it sits on. Measured 2026-12-10: a release-mode Rust object
+# here averages 440 KB on acermagic and 130 KB on racknerd, and one full round
+# of this estate's seven Rust packages across both series is roughly 7500
+# objects, so about 3.3 GB per generation. Ten holds three generations of the
+# single-package load racknerd serves; a host that builds the whole set wants
+# more and should say so in its own host_vars.
+sccache_max_size: "10G"
+sccache_trim_calendar: "daily"
+
+# atime, which is the OPPOSITE of what the sibling ccache role trims by, and
+# the reason is worth stating because getting it wrong inverts the cache
+# silently rather than breaking it.
+#
+# Trimming a cache needs to know which objects are being USED, and the two
+# stores carry that information in different timestamps:
+#
+#   ccache  clients mount the NFS export noatime, deliberately, since a cache
+#           lookup should not cost a write - so atime there stops tracking use
+#           altogether, and the clients set "@update-mtime=true" to put that
+#           information into mtime instead.
+#   sccache nothing updates mtime. nginx does not touch it on a GET, and
+#           sccache's WebDAV client does not re-PUT an object it just got a
+#           hit on, so mtime here records only when an object was FIRST
+#           stored. Trimming by it would evict the oldest objects regardless
+#           of how hot they are - which for a vendored-crate cache means
+#           evicting precisely the stable dependency crates that hit on every
+#           build, while keeping the ones that churn and never hit twice.
+#
+# So atime, and the trim script asserts the mount still updates it. relatime -
+# what both servers use - refreshes atime when it is older than mtime or more
+# than a day stale, which gives day-granularity LRU: exactly the resolution a
+# daily trim can act on, and no finer resolution would change a decision.

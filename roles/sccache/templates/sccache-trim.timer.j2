@@ -1,0 +1,14 @@
+# Managed by Ansible (roles/sccache). Do not edit by hand.
+[Unit]
+Description=Trim the shared sccache object store on a schedule
+
+[Timer]
+OnCalendar={{ sccache_trim_calendar }}
+# Spread it off the minute everything else in this estate fires on, and off
+# the ccache trim in particular: on acermagic both stores are on the same
+# disk, and two idle-class deletions racing each other is pointless.
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
