@@ -121,39 +121,57 @@ signs nothing for a page that only looks right.
 
 ## Finish least-privilege scoping on the forge's `API` tokens
 
-Needs a password and a live `TOTP` code typed by a person, so it cannot be
-converged. Token creation is the one `API` operation this forge refuses to a
-token: `POST /api/v1/users/{username}/tokens` accepts `BasicAuth` only, and
-with `TOTP` enrolled that now also wants an `X-Gitea-OTP` header. Giving
-`Ansible` the account password to automate this would cost more than it buys.
+**`MIRROR_TOKEN` expires 2027-03-10, and all 28 mirrors stop pushing that
+day.** The replacement is a fine-grained GitHub token, so unlike the classic
+one it replaced it cannot outlive its own review; the price of that is a date
+somebody has to keep. Renewing is the same work as the first time: create it
+over the 28 repositories listed below with `Contents` and `Workflows` write and
+nothing else, write it to `~/MIRROR_TOKEN` on the host that runs the script,
+then
 
-What is already done, on 2026-12-10: the two `Actions` secrets came down from
-owner-wide to per-repository, so a workflow in an unrelated repository can no
-longer read them (`scripts/scope-action-secrets.py`).
+```sh
+MIRROR_TOKEN_VALUE=$(tr -d '\r\n' < ~/MIRROR_TOKEN) \
+  ./scripts/scope-action-secrets.py --secret MIRROR_TOKEN --apply --verify
+```
+
+Both `Actions` secrets came down from owner-wide to per-repository on
+2026-12-10, and nothing is left at owner level: `REGISTRY_TOKEN` is placed
+individually in 39 repositories and `MIRROR_TOKEN` in 28. A workflow in an
+unrelated repository can no longer read either one.
 
 ### What is left
 
-| token                        | scope                                             | last used  | action                                   |
-| ---------------------------- | ------------------------------------------------- | ---------- | ---------------------------------------- |
-| `all-access`                 | `all`                                             | 2026-12-05 | find out what still uses it, then revoke |
-| `estate-privacy-work`        | `write:package`, `write:repository`               | 2026-12-04 | revoke                                   |
-| `estate-privacy-work-full`   | `write:package`, `write:repository`, `write:user` | 2026-12-04 | revoke                                   |
-| `registry-upload-2026-10-30` | `write:package`                                   | daily      | rotate, scoped to repositories           |
-| `apt-fleet-package-read`     | `read:package`                                    | daily      | leave; already minimal                   |
+| token                      | scope                                             | last used  | action                                   |
+| -------------------------- | ------------------------------------------------- | ---------- | ---------------------------------------- |
+| `all-access`               | `all`                                             | 2026-12-05 | find out what still uses it, then revoke |
+| `estate-privacy-work`      | `write:package`, `write:repository`               | 2026-12-04 | revoke                                   |
+| `estate-privacy-work-full` | `write:package`, `write:repository`, `write:user` | 2026-12-04 | revoke                                   |
+| `apt-fleet-package-read`   | `read:package`                                    | daily      | leave; already minimal                   |
 
-None of the five expires. The two `estate-privacy-work` tokens were six days
-idle when this was written and one of them carries `write:user`, which is the
-scope that would let a leaked token mint more tokens.
+None of the four expires. One `estate-privacy-work` token carries `write:user`,
+which is the scope that lets a leaked token mint more tokens.
 
-### The part worth knowing before doing it
+### The forge can mint a token; only a person can retire one
 
-**This forge can restrict a token to named repositories**, which the web
-interface does not offer. `CreateAccessTokenOption` takes a `repositories`
-array alongside `scopes`, so the replacement for `registry-upload` can be
-confined to the repositories that actually publish packages rather than to
-every repository the account owns. That turns a leaked publishing token from an
-estate-wide problem into a per-repository one, and it is only reachable through
-the `API`:
+`forgejo admin user generate-access-token -u <user> -t <name> --scopes <list>
+--raw` runs on the host as the service account, so creating a replacement needs
+neither the account password nor a live `TOTP` code. **Revocation has no such
+path.** `DELETE /api/v1/users/{username}/tokens/{id}` answers 401 to a token
+however that token is scoped, by name or by numeric id alike, and no `admin`
+subcommand deletes one. Measured on 2026-12-10, after a rotation left ten
+tokens behind that the forge could create and could not remove.
+
+So plan a rotation as two halves: the scripted half that mints and places, and
+a pass through Settings then Applications afterwards. Mint one token for the
+whole job rather than one per attempt.
+
+### Scoping a token to named repositories
+
+**This forge can confine a token to named repositories**, which neither the web
+interface nor the `admin` subcommand offers. `CreateAccessTokenOption` takes a
+`repositories` array alongside `scopes`, so a publishing token can be held to
+the repositories that actually publish. It is reachable only through the `API`,
+which means `BasicAuth` and an `X-Gitea-OTP` header:
 
 ```sh
 curl --fail-with-body -u "$USER" -H "X-Gitea-OTP: $OTP" \
@@ -167,5 +185,33 @@ JSON
 
 Rotate rather than re-scope: a token's scopes cannot be narrowed after it is
 created, so the work is "create the replacement, write it into the secrets,
-revoke the original" either way. `scripts/scope-action-secrets.py --apply` does
-the middle step without the value ever reaching a terminal or a log.
+revoke the original" either way.
+
+### The 28 repositories the mirror token covers
+
+As of 2026-12-10, from the forge rather than from a checkout - a directory name
+is not a repository name, and two of these are not checked out at all:
+
+```text
+airsane   bobbalisa_public   braces    camera-sign   claude-code
+Crosspoint   epub-shrink   filter-rspamd-debian   fnm   forgejo
+gimp-deb   helm   library   libuv1   make_fillable   md2docx
+node-braces   nodejs   oauth2-proxy   pioarduino   platformio
+PSScriptAnalyzer   python-ajsonrpc   python-kasa   python-mashumaro
+timesheet   vale   vips
+```
+
+Three traps in that list, all of which cost a failed push the first time:
+
+- **GitHub's repository picker shows only the first 20** and gives no sign
+  there are more. Type each remaining name into its search box.
+- **`Crosspoint` carries a capital C on GitHub.** The forge holds bare repository
+  directories in lower case, so a list read off the disk spells it wrongly.
+- **`braces` and `node-braces` are different repositories**, and both mirror.
+
+Eight of the 28 push `.github/workflows` files, which is why the token needs
+`Workflows` write and not `Contents` alone: `braces`, `Crosspoint`,
+`filter-rspamd-debian`, `library`, `node-braces`, `PSScriptAnalyzer`,
+`python-kasa` and `timesheet`. Without it GitHub refuses those pushes and the
+other twenty keep working, which is the kind of partial failure worth knowing
+in advance.
