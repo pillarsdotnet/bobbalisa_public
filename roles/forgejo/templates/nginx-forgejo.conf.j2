@@ -24,6 +24,17 @@
         proxy_read_timeout 600s;
         proxy_send_timeout 600s;
         proxy_request_buffering off;
+{% if forgejo_nginx_security_headers %}
+        # DROP THE TWO FORGEJO SETS ITSELF, so each is sent exactly once.
+        # Forgejo returns X-Frame-Options on every response and
+        # X-Content-Type-Options on some of them; nginx's add_header does not
+        # replace an upstream header, it appends - so without these the
+        # browser saw "x-frame-options: SAMEORIGIN" twice. Identical values are
+        # harmless, but a pair that ever disagreed would be ignored by some
+        # browsers outright, and a scan reads the duplication as a finding.
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header X-Content-Type-Options;
+{% endif %}
 {%- endset %}
 {% if forgejo_tls_cert | length > 0 %}
 server {
@@ -70,6 +81,27 @@ server {
     # Package and LFS uploads are large; nginx's 1 MiB default rejects most of
     # the registry with a 413 and nothing useful in the body.
     client_max_body_size {{ forgejo_client_max_body_size }};
+
+{% if forgejo_nginx_security_headers %}
+    # See roles/forgejo/defaults/main.yml for what each of these is for and
+    # what "always" buys. Every one is repeated in any location that gains an
+    # add_header of its own, because nginx replaces the inherited set rather
+    # than merging it.
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+{% if forgejo_tls_cert | length > 0 and forgejo_nginx_hsts_max_age | int > 0 %}
+    # ONLY ON THE TLS BLOCK. A client is required to ignore HSTS arriving over
+    # plain HTTP, so sending it from the port-80-only fallback below would be
+    # inert rather than harmful - but it would also read as though it worked.
+    add_header Strict-Transport-Security "max-age={{ forgejo_nginx_hsts_max_age }}{% if forgejo_nginx_hsts_include_subdomains %}; includeSubDomains{% endif %}" always;
+{% endif %}
+{% if forgejo_nginx_csp | length > 0 %}
+    add_header Content-Security-Policy "{{ forgejo_nginx_csp | trim }}" always;
+{% endif %}
+{% if forgejo_nginx_csp_report_only | length > 0 %}
+    add_header Content-Security-Policy-Report-Only "{{ forgejo_nginx_csp_report_only | trim }}" always;
+{% endif %}
+{% endif %}
 
 {% if forgejo_nginx_blocked_agents | length > 0 %}
     # 403 rather than 444, so the refusal is logged and visible: a silently

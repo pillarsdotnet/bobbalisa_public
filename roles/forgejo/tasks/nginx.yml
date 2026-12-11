@@ -84,6 +84,34 @@
     owner: "root"
   when: "forgejo_robot_watch_enabled | bool"
 
+# NGINX.CONF RATHER THAN A SNIPPET, because server_tokens cannot be set twice
+# in one http block: nginx refuses the second with "directive is duplicate" and
+# the whole configuration fails its test. Measured on racknerd on 2026-12-10 by
+# dropping a one-line file into conf.d, which is where this would otherwise
+# belong.
+#
+# So this edits the directive the distribution's own nginx.conf already
+# carries, which Ubuntu ships as "server_tokens build" - MORE verbose than the
+# default, emitting "nginx/1.30.4 (Ubuntu)" rather than just "nginx".
+#
+# IT AFFECTS EVERY VHOST ON THE HOST, not only the forge, and that is the
+# intent rather than a side effect: the banner is a property of the server, and
+# a forge host that hides its version while the library beside it advertises
+# the same build has hidden nothing. This role does it because this role is the
+# one that owns nginx here.
+#
+# insertafter covers a host whose nginx.conf has no such line at all, so the
+# task states the setting rather than assuming the distribution's wording.
+- name: "Keep nginx from naming its own version"
+  ansible.builtin.lineinfile:
+    backup: true
+    insertafter: '^http \{'
+    line: "\tserver_tokens {{ forgejo_nginx_server_tokens }};"
+    path: "/etc/nginx/nginx.conf"
+    regexp: '^\s*server_tokens\s'
+    state: "present"
+  notify: "Reload nginx"
+
 - name: "Deploy the Forgejo vhost"
   ansible.builtin.template:
     dest: "/etc/nginx/sites-available/forgejo.conf"

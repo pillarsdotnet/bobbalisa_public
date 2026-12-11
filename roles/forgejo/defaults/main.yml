@@ -990,3 +990,95 @@ forgejo_ci_watch_mail_to: ""
 # in advance would hide a real finding in a repository that turned out not to
 # need excluding.
 forgejo_ci_watch_ignore_identity_repos: []
+
+# ---------------------------------------------------------------------------
+# Response headers the forge does not set for itself
+# ---------------------------------------------------------------------------
+#
+# WHY NGINX AND NOT FORGEJO. Forgejo does send some of these, but not on every
+# response and not on the ones it never sees. Measured 2026-12-10:
+# X-Frame-Options: SAMEORIGIN comes back on /user/login and /api/v1/version,
+# X-Content-Type-Options: nosniff on the API response but NOT on the HTML one,
+# and neither on a path that does not exist - because that 404 is nginx's, so
+# Forgejo is not in the conversation at all. A scan reported the gap from
+# exactly that case, probing /404javascript.js and /404testpage4525d2fdc.
+#
+# EVERY add_header CARRIES "always", which is the whole point: without it
+# nginx omits the header on 4xx and 5xx, which is the case that was missing.
+#
+# A LOCATION THAT DEFINES ITS OWN add_header DROPS ALL OF THESE. nginx does
+# not merge header sets across levels - a child with any add_header replaces
+# the inherited set entirely. No location in this vhost defines one, which is
+# what makes a server-level set sufficient; adding one to a location later
+# means repeating these there too.
+forgejo_nginx_security_headers: true
+
+# TWO YEARS, the usual value, and the one a scanner expects to see.
+#
+# includeSubDomains IS NARROWER THAN IT SOUNDS. RFC 6797 scopes HSTS to the
+# host that sent the header plus ITS subdomains - so sent from
+# forgejo.bobbalisa.org it covers *.forgejo.bobbalisa.org and nothing else.
+# It does NOT reach game, library, books or acermagic, which are siblings.
+# Estate-wide HSTS would have to come from the apex, and as of 2026-12-10 the
+# apex has no working TLS at all: bobbalisa.org answers 200 on HTTP and fails
+# on HTTPS, serving nginx's stock welcome page from the default vhost. Sending
+# HSTS from there would make it unreachable in a browser for max-age.
+#
+# NOT preload. Submitting to the browsers' preload list is effectively
+# irreversible on a domain this size, and it would commit every future
+# subdomain before it exists.
+forgejo_nginx_hsts_max_age: 63072000
+forgejo_nginx_hsts_include_subdomains: true
+
+# WHAT SURVIVED A REAL BROWSER. Measured 2026-12-10 by driving headless
+# Chrome 161 over the DevTools protocol against /user/login, /explore/repos
+# and /api/swagger with the stricter policy in report-only mode, and reading
+# the violations out of the console.
+#
+# frame-ancestors, object-src and base-uri constrain things Forgejo's UI does
+# not do at all, so they cannot break it. frame-src is here because the walk
+# produced no frame violation on any page.
+#
+# script-src IS ABSENT AND SHOULD STAY ABSENT. Every page raised two
+# violations under "script-src 'self'": an inline <script>, which a sha256
+# hash could allow but which changes with every Forgejo upgrade, AND an inline
+# event handler, which Chrome states plainly cannot be allowed by hash at all
+# without 'unsafe-hashes'. The only policies that let the UI work are
+# 'unsafe-inline' or 'unsafe-hashes', and both give up the thing script-src
+# exists to provide - so adding it would buy a passing scan and no security.
+# Re-measure after a Forgejo major upgrade; upstream moving to nonces is what
+# would change this answer.
+forgejo_nginx_csp: >-
+  frame-ancestors 'self'; object-src 'none'; base-uri 'self';
+  frame-src 'self'
+
+# A TRIPWIRE, not a wall. Report-only enforces nothing, so the question is
+# what makes a violation worth reading. The strict policy was useless for this
+# after the first walk: it reported a dozen known inline styles on every page,
+# which is noise that hides the one message that would matter.
+#
+# So this is the ACHIEVABLE policy - what Forgejo actually needs today, with
+# the inline allowances it genuinely requires - which means it should be
+# silent. Anything it reports is therefore new: a third-party script, a font
+# or image pulled from somewhere else, a frame from another origin. That is
+# the supply-chain change worth hearing about, and it arrives in the console
+# of whoever is browsing rather than needing a scan.
+#
+# style-src and img-src carry what the walk measured: inline styles throughout
+# the UI, and data: images in the swagger page.
+forgejo_nginx_csp_report_only: >-
+  default-src 'self'; script-src 'self' 'unsafe-inline';
+  style-src 'self' 'unsafe-inline'; img-src 'self' data:;
+  font-src 'self'; connect-src 'self'; frame-src 'self';
+  object-src 'none'; base-uri 'self'; frame-ancestors 'self'
+
+# The banner nginx puts in every response and every error page. "off" leaves
+# "Server: nginx" with no version.
+#
+# THIS ONE IS NOT A VHOST SETTING. server_tokens cannot be overridden from
+# conf.d - nginx refuses a second one in the same http block as a duplicate
+# directive, which was measured on racknerd on 2026-12-10 - so turning it off
+# for the whole host means editing the directive the distribution's nginx.conf
+# already carries. This role does that because it is the role that owns nginx
+# on the forge host; it affects every vhost there, which is the intent.
+forgejo_nginx_server_tokens: "off"
