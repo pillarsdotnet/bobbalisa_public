@@ -541,6 +541,45 @@
         mode: "u=rw,g=r,o=r"
       notify: "Restart airsaned"
 
+    - name: "Create the airsaned drop-in directory"
+      ansible.builtin.file:
+        path: "/etc/systemd/system/airsaned.service.d"
+        state: "directory"
+        owner: "root"
+        group: "root"
+        mode: "u=rwx,g=rx,o=rx"
+
+    - name: "Restart airsaned when it crashes, and raise its descriptor limit"
+      # See printing_airsane_restart in this role's defaults for the measured
+      # crash this exists for: airsaned leaks descriptors across reloads,
+      # reaches EMFILE, and SEGVs in its own teardown. The vendor unit sets
+      # Restart=no, so every one of those left the scanner off the network
+      # until somebody noticed - the last was down 21 hours.
+      #
+      # A drop-in rather than an edit to the vendor unit: the airsane package
+      # owns /usr/lib/systemd/system/airsaned.service and replaces it on
+      # upgrade.
+      ansible.builtin.copy:
+        content: |
+          # Managed by Ansible (roles/printing).
+          #
+          # LimitNOFILE is written "soft:hard" DELIBERATELY, and not as a bare
+          # number. Measured on the workstation 2026-12-11: a bare
+          # "LimitNOFILE=65536" sets BOTH limits to 65536, dropping the hard
+          # limit from the 524288 the package ships. Keeping the hard limit
+          # where it was leaves "prlimit --nofile" able to raise a running
+          # airsaned's soft limit, which is the one emergency lever there is
+          # against a leak that is still upstream's.
+          [Service]
+          Restart={{ printing_airsane_restart }}
+          RestartSec={{ printing_airsane_restart_sec }}
+          LimitNOFILE={{ printing_airsane_limit_nofile }}:{{ printing_airsane_limit_nofile_hard }}
+        dest: "/etc/systemd/system/airsaned.service.d/restart-and-limits.conf"
+        owner: "root"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+      notify: "Restart airsaned"
+
     - name: "Enable and start airsaned"
       # The package deliberately does not enable it on install - see
       # override_dh_installsystemd in the airsane repository's debian/rules -

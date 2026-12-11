@@ -199,8 +199,26 @@ printing_airsane_port: 8090
 # and the home server's borrowed one - the service answers on BOTH and cannot be
 # narrowed to one. printing_airsane_access below is the only control.
 #
-# The flip side is that there is no bind race to lose: binding every address
-# means the unit needs no ordering against network-online.target, unlike cupsd.
+# NAMING AN INTERFACE DOES STILL NARROW THINGS, and the paragraph above is
+# only about picking one address out of several on the same interface. Read
+# against the source 2026-12-11: HttpServer::determineAddresses() passes the
+# name to interfaceAddresses(), and a null name - which is what "*" becomes -
+# returns every address on every interface. One listening socket is then
+# created per address, so "*" on a host with Docker and libvirt means the
+# scanner is bound AND announced on docker0 and virbr0, where no client can
+# usefully reach it. Measured on the workstation: 15 listening sockets on
+# 8090, and avahi-browse showing the ET-2980 on docker0, virbr0, lo and the
+# LAN interface alike.
+#
+# THE COST OF NAMING ONE. determineAddresses() returns EINVAL when the named
+# interface has no address yet, and airsaned exits rather than waiting - so on
+# a host whose address arrives with DHCP over WiFi this is a boot race, and
+# the bare default above has none. What makes it safe is the restart policy
+# further down: Restart=on-failure with RestartSec retries until the address
+# exists. Do not narrow this on a host that has no such drop-in.
+#
+# It also means a cable is not a fallback. A host narrowed to its WiFi
+# interface will not serve over an ethernet port that is later plugged in.
 printing_airsane_interface: "*"
 
 # access.conf, which is AirSane's ONLY access control. There is no
@@ -264,6 +282,64 @@ printing_airsane_reset_option: false
 # Harmless on a private network and useful when checking what is installed
 # from another host; turn it off on anything exposed.
 printing_airsane_disclose_version: true
+
+# Restart airsaned when it dies, and give it enough descriptors that it does
+# not. BOTH OF THESE EXIST BECAUSE OF A MEASURED, REPEATED CRASH, not as
+# generic hardening - read this before relaxing either.
+#
+# WHAT HAPPENS WITHOUT THEM. airsaned leaks file descriptors across reloads.
+# It reloads on SIGHUP, and - with "network-hotplug" defaulting to true, see
+# the source - a network change raises one, so a host with Docker or libvirt
+# bridges reloads whenever a container or a guest network appears. Each
+# reload re-runs sanecpp::enumerate_devices over every enabled SANE backend;
+# the pixma backend's bjnp code creates broadcast sockets and logs
+#   [bjnp] create_broadcast_socket: ERROR - bind socket to local address
+#   failed - Cannot assign requested address
+# four at a time. Descriptors accumulate until ::socket() returns EMFILE,
+# which upstream reports as
+#   server finished with error status -1, last error was 24: Too many open files
+# and then it SEGVs on the way out, in std::thread::join() - the same broken
+# teardown path the airsane repository already works around by stopping the
+# unit with SIGKILL (see that repository's systemd/ and commit "Stop airsaned
+# with SIGKILL: its SIGTERM path is broken").
+#
+# MEASURED on the workstation: seven core dumps between 2026-11-29 and
+# 2026-12-10, five with that exact EMFILE signature. The soft limit the
+# package ships is 1024 while the hard limit is 524288, so the headroom was
+# there and simply unused. Lifetimes ranged from 12 minutes to roughly two
+# days, because the leak tracks network churn rather than the clock.
+#
+# "on-failure" rather than "always": a clean SIGTERM stop must stay stopped,
+# or the role could never take the service down. The crash is code=dumped,
+# which on-failure covers.
+printing_airsane_restart: "on-failure"
+
+# Seconds between the crash and the restart. Not instant on purpose: the unit
+# has two ExecStartPre sleeps totalling eight seconds, and a reload enumerates
+# every SANE backend, so a tight loop would spend the host's time rather than
+# recovering. Ten seconds puts the service back inside the window a scanning
+# application retries in, which is the thing that matters.
+printing_airsane_restart_sec: 10
+
+# Soft descriptor limit for airsaned. 65536 against a leak of four per reload
+# is roughly sixteen thousand reloads before EMFILE, where 1024 bought about
+# two hundred and fifty.
+#
+# THIS DOES NOT FIX THE LEAK, it postpones it, and that is the whole intent:
+# the leak is upstream's and the restart above is what makes it survivable.
+# Narrowing printing_sane_disabled_backends is what actually slows it, by
+# leaving fewer backends for a reload to enumerate - a host with no Canon
+# network scanner has no use for pixma, which is the backend doing the
+# leaking.
+printing_airsane_limit_nofile: 65536
+
+# Hard descriptor limit, which is the ceiling the soft limit above can be
+# raised to at runtime. This is the value the airsane package already ships,
+# restated here only because systemd would otherwise lower it: a bare
+# LimitNOFILE= sets both limits, so writing the soft limit alone would cost
+# the headroom "prlimit --nofile" needs to rescue a leaking airsaned without
+# restarting it. See the drop-in task for the measurement.
+printing_airsane_limit_nofile_hard: 524288
 
 # Devices declared statically to sane-airscan, as a mapping of the name a SANE
 # client will show to the device URL. Empty means the file is left alone and

@@ -35,6 +35,10 @@
   ansible.builtin.systemd_service:
     name: "airsaned"
     state: "restarted"
+    # The unit's drop-in carries Restart= and LimitNOFILE=, so a change to it
+    # needs the unit re-read before the restart or the restart applies the old
+    # values. "Restart saned socket" above does this for the same reason.
+    daemon_reload: true
 
 # sysctl --system rather than -p on the one file: the drop-in order is what
 # decides the winner if anything else ever sets the same key, and reloading
