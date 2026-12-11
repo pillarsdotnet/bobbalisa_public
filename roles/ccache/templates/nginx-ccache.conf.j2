@@ -87,19 +87,28 @@ server {
         auth_request /.well-known/ccache-auth;
 {% endif %}
         dav_methods PUT DELETE;
-        # all:rw, which is NOT what roles/sccache uses, because this store has
-        # a second writer. Measured 2026-12-10: "all:r" makes nginx create
-        # directories 775 and files 664 owned by www-data, and an NFS write
-        # arrives squashed to anonuid - which then cannot write into a
-        # directory nginx made. "all:rw" gives 777 and 666, which is exactly
-        # what the live store already holds from its existing writers, so
-        # either path can read, overwrite and delete the other's objects.
+{% if ccache_enabled %}
+        # all:rw ONLY BECAUSE NFS IS ON, which gives this store a second
+        # writer. Measured 2026-12-10: "all:r" makes nginx create directories
+        # 775 and files 664 owned by www-data, and an NFS write arrives
+        # squashed to anonuid - which then cannot write into a directory nginx
+        # made. "all:rw" gives 777 and 666, matching what the live store
+        # already holds, so either path can read, overwrite and delete the
+        # other's objects.
         #
         # The permissive modes govern the NFS and local paths only. An HTTP
         # caller is held to the allow list and, with ccache_require_token, to
         # a credential the forge accepts; it never gets to pick a path on
         # disk.
         dav_access user:rw group:rw all:rw;
+{% else %}
+        # NFS IS OFF, so nginx is the only writer and the objects it creates
+        # need not be writable by anyone else. This is the setting that keeps
+        # the 0755 store from eroding back: left at "all:rw" every new object
+        # would arrive 666 and every new bucket 777, and within a week the
+        # store would be world-writable again one file at a time.
+        dav_access user:rw group:r all:r;
+{% endif %}
         # Required, not an optimisation - see the measurement at the top.
         create_full_put_path on;
     }

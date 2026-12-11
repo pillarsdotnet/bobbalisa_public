@@ -18,6 +18,23 @@ compiler_cache_client_enabled: false
 # address: an address here is either a DHCP lease or, worse, a borrowed one.
 # Empty means this host wants no ccache mount.
 compiler_cache_client_ccache_server: ""
+
+# THE HTTP ALTERNATIVE TO THE MOUNT ABOVE, and the one to prefer. Set this
+# instead of _ccache_server and the host reads and writes the shared store
+# over HTTP rather than mounting it, so nothing on this machine holds a
+# writable filesystem path into a store whose contents become other hosts'
+# object files.
+#
+# Mutually exclusive with _ccache_server, which the role asserts: ccache
+# takes one secondary-storage URL, so naming both would silently honour one.
+# Leaving this empty and _ccache_server set keeps the NFS behaviour.
+#
+# No @umask or @update-mtime here, unlike _ccache_flags below. Both are
+# attributes of ccache's FILE backend and have no meaning over HTTP - over
+# HTTP the server's own nginx owns the modes, and mtime records only when an
+# object was first stored, which is why a store served this way must trim by
+# atime. See roles/ccache/defaults/main.yml.
+compiler_cache_client_ccache_endpoint: ""
 compiler_cache_client_ccache_export: "/srv/ccache"
 compiler_cache_client_ccache_mount: "/mnt/ccache"
 

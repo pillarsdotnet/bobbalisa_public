@@ -9,10 +9,12 @@
       ansible.builtin.assert:
         that: >-
           compiler_cache_client_ccache_server | length > 0
+          or compiler_cache_client_ccache_endpoint | length > 0
           or compiler_cache_client_sccache_endpoint | length > 0
         fail_msg: >-
-          compiler_cache_client_enabled is true but neither
-          compiler_cache_client_ccache_server nor
+          compiler_cache_client_enabled is true but none of
+          compiler_cache_client_ccache_server,
+          compiler_cache_client_ccache_endpoint or
           compiler_cache_client_sccache_endpoint is set, so this host would
           consume no cache at all.
         quiet: true
@@ -39,6 +41,32 @@
               build rather than merely leaving them uncached.
             quiet: true
 
+    # ccache reads ONE secondary-storage URL. Naming both transports would
+    # quietly honour whichever the template wrote last, and the symptom would
+    # be a host that looks configured and caches through the wrong path.
+    - name: "Refuse to name two transports for one store"
+      ansible.builtin.assert:
+        fail_msg: >-
+          compiler_cache_client_ccache_server and
+          compiler_cache_client_ccache_endpoint are both set. ccache takes one
+          secondary-storage URL, so name the mount or the endpoint, not both.
+        quiet: true
+        that:
+          - "compiler_cache_client_ccache_server | length == 0
+             or compiler_cache_client_ccache_endpoint | length == 0"
+
+    # WITHDRAWN RATHER THAN LEFT BEHIND when the host moves to the endpoint.
+    # state: absent unmounts and removes the fstab entry; on a host that never
+    # had one it is a no-op and reports no change. Without this, a host
+    # switched to HTTP would keep a writable mount of the store it no longer
+    # reaches that way - which is the whole reason for switching.
+    - name: "Give up the NFS mount where no server is named"
+      when: "compiler_cache_client_ccache_server | length == 0"
+      ansible.posix.mount:
+        path: "{{ compiler_cache_client_ccache_mount }}"
+        state: "absent"
+      notify: "Reload systemd for the cache mount"
+
     - name: "Mount the shared ccache store"
       # state: present writes the fstab entry WITHOUT mounting, which is the
       # right pairing for x-systemd.automount above: systemd mounts it on
@@ -61,6 +89,17 @@
           # The shared compiler caches, for every user on this host. Read by
           # LOGIN shells, so a change here needs a new session rather than
           # just a new terminal.
+          {% if compiler_cache_client_ccache_endpoint | length > 0 %}
+
+          # ccache's secondary storage, over HTTP to
+          # {{ compiler_cache_client_ccache_endpoint }}. No mount, so nothing
+          # here holds a writable filesystem path into the shared store; the
+          # server decides what this host may do with it. An unreachable or
+          # refusing server degrades to a cache miss rather than an error, so
+          # the symptom of a broken endpoint is builds that stop hitting - run
+          # "ccache -s" to see it.
+          export CCACHE_REMOTE_STORAGE="{{ compiler_cache_client_ccache_endpoint }}"
+          {% endif %}
           {% if compiler_cache_client_ccache_server | length > 0 %}
 
           # ccache's secondary storage: the NFS mount from the host

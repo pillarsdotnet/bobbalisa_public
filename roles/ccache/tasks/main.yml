@@ -4,19 +4,30 @@
 # without the sticky bit - so the two fought over it and every converge
 # reported two changes while flipping the mode back and forth.
 #
-# nobody:nogroup with the sticky bit, which is what the NFS path needs and
-# what the HTTP path is content with: writes arriving over NFS are squashed to
-# anonuid, every writer needs to create entries, and the sticky bit stops one
-# of them deleting another's. nginx writes as www-data into subdirectories it
-# creates itself, which carry no sticky bit, so it can still replace and
-# delete its own objects; the nightly trim runs as root and is not subject to
-# either.
+# THE OWNER FOLLOWS THE TRANSPORT, because the two want opposite things.
+#
+# With NFS on, nobody:nogroup and 1777: writes arriving over NFS are squashed
+# to anonuid, every writer needs to create entries, and the sticky bit stops
+# one of them deleting another's. nginx writes as www-data into
+# subdirectories it creates itself; the nightly trim runs as root and is
+# subject to neither.
+#
+# With NFS off, www-data and 0755, which is the stronger arrangement and the
+# reason to retire the export: "only nginx may write the cache" stops being a
+# policy anybody has to enforce and becomes an ordinary kernel permission
+# check, binding on every process on the host whether it is confined or not.
+# 1777 cannot give that, because 1777 is by definition writable by anyone
+# logged in.
+#
+# This task owns the TOP DIRECTORY ONLY. A recursive mode on a store of this
+# size would walk every object on every converge to change nothing; the
+# migration that retires an export fixes the existing tree once, by hand.
 - name: "Create the store"
   when: "ccache_enabled | bool or ccache_http_enabled | bool"
   ansible.builtin.file:
-    group: "{{ ccache_anon_gid }}"
-    mode: "u=rwx,g=rwx,o=rwxt"
-    owner: "{{ ccache_anon_uid }}"
+    group: "{{ ccache_anon_gid if ccache_enabled | bool else 'www-data' }}"
+    mode: "{{ 'u=rwx,g=rwx,o=rwxt' if ccache_enabled | bool else 'u=rwx,g=rx,o=rx' }}"
+    owner: "{{ ccache_anon_uid if ccache_enabled | bool else 'www-data' }}"
     path: "{{ ccache_root }}"
     state: "directory"
 
@@ -398,3 +409,58 @@
         proto: "tcp"
         rule: "allow"
       loop: "{{ ccache_ufw_from }}"
+
+# WITHDRAWING THE EXPORT, for the same reason the HTTP teardown above exists:
+# ccache_enabled only ever added, so setting it false on a host that had once
+# exported the store left the export file in place and the store still
+# mounted by whatever already had it.
+#
+# The store itself is untouched. Its owner and mode are the business of
+# "Create the store" at the top of this file, which switches them to www-data
+# and 0755 once NFS is off - and the objects already there keep whatever the
+# squashed writers gave them, which nginx can still read and unlink because
+# it owns the directories they sit in.
+- name: "Stop exporting the store where that has been turned off"
+  when: "not ccache_enabled | bool"
+  block:
+    # THE EXPORT FILE IS THE SIGNAL, not the variable. ccache_enabled is false
+    # on every host that never served this cache, and "exportfs" exists only
+    # where nfs-kernel-server is installed - so a teardown that ran
+    # unconditionally failed on racknerd and bobse16 with ENOENT on the
+    # binary. Found by the idempotence run, which is what that run is for.
+    - name: "Look for an export to withdraw"
+      ansible.builtin.stat:
+        path: "/etc/exports.d/ccache.exports"
+      register: "ccache_export_file"
+
+    - name: "Withdraw it, and prove it is gone rather than assume"
+      when: "ccache_export_file.stat.exists"
+      block:
+        - name: "Withdraw the export"
+          ansible.builtin.file:
+            path: "/etc/exports.d/ccache.exports"
+            state: "absent"
+          notify: "Re-export the NFS shares"
+
+        # Deliberately NOT stopping nfs-server. This role does not own that
+        # service - another export on the same host would go down with it -
+        # and an NFS server with nothing exported serves nothing.
+        - name: "Flush the re-export so the withdrawal is in effect"
+          ansible.builtin.meta: "flush_handlers"
+
+        - name: "Read back what is still exported"
+          ansible.builtin.command:
+            argv: ["exportfs", "-s"]
+          changed_when: false
+          check_mode: false
+          register: "ccache_exports_remaining"
+
+        - name: "Confirm the store is no longer offered to anybody"
+          ansible.builtin.assert:
+            fail_msg: >-
+              {{ ccache_root }} is still exported after the export file was
+              removed
+              ({{ ccache_exports_remaining.stdout | default('no output') }}).
+            quiet: true
+            that:
+              - "ccache_root not in ccache_exports_remaining.stdout"
