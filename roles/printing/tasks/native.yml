@@ -258,6 +258,13 @@
   loop: "{{ printing_sane_disabled_backends }}"
   loop_control:
     loop_var: "sane_backend"
+  # dll.conf decides what airsaned enumerates, and it reads it only when it
+  # starts or reloads - so without this a trim applies to the file and not to
+  # the running daemon, which keeps the descriptors it already leaked and goes
+  # on leaking at the old rate. The handler is guarded on
+  # printing_airsane_enabled, so this is a no-op on a host that has no
+  # AirSane but does disable a backend, which is bobse16's case.
+  notify: "Restart airsaned"
 
 - name: "Configure the SANE net backend for networked scanners"
   when: printing_sane_net_hosts | length > 0
