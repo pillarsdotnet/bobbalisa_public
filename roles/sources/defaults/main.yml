@@ -292,6 +292,42 @@ sources_purge_packages:
   - "fastboot"
   - "hprof-conv"
 
+# Packages no host in this estate wants, purged on every converge. Not to be
+# confused with sources_purge_packages above, which clears a path for one
+# install and runs only alongside it; this list is unconditional and has
+# nothing to do with what gets installed afterwards. A package here must not
+# appear in sources_packages, or every converge would install it and then
+# purge it again.
+#
+# minissdpd caches UPnP announcements for libminiupnpc clients over
+# /run/minissdpd.sock, so several programs can find the router's IGD without
+# each running its own SSDP sweep. Nothing in this estate needs it. It arrived
+# on the other desktop on 2025-12-27 inside a 17-package "apt-get install"
+# sweep, and its only reverse dependency anywhere is a Suggests from
+# libminiupnpc21, whose one installed consumer is simutrans. Without the
+# daemon libminiupnpc runs its own multicast - slower discovery, nothing
+# broken.
+#
+# It also cannot work on a host of this shape, which is why this purges rather
+# than repairing the configuration. minissdpd resolves each interface NAME to
+# an address once at startup and aborts if any of them fails, and its unit is
+# only After=network-online.target. On the other desktop that target is reached
+# 15.5 seconds before the WiFi has an address: NetworkManager-wait-online
+# exited successfully at 05:55:49.644 on the 2026-12-08 boot, while wlp0s20f3
+# only got its lease at 05:56:05.218, because the iwlwifi firmware load
+# outlasts the wait. docker.service starts off that same target 1 ms earlier,
+# so docker0 does not exist yet either. The service was dead from boot with
+# Restart=no to keep it that way, and /etc/default/minissdpd already carried a
+# note from 2026-11-26 removing enp0s31f6 for the identical failure. Three
+# interfaces, one bug, and no ordering fix worth writing for a daemon nothing
+# asks for.
+#
+# Purged by hand on the other desktop 2026-12-10, before this list existed:
+# one package removed, nothing else, unit and configuration gone. The other
+# two Linux hosts reachable that day never had it.
+sources_absent_packages:
+  - "minissdpd"
+
 # DisplayLink USB graphics, for Targus/Synaptics docks that drive HDMI over USB
 # rather than DP alt-mode. Ships only as a proprietary self-extracting installer
 # from Synaptics - there is no apt repo for it, and the "install with apt?"

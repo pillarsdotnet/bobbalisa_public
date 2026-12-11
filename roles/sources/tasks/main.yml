@@ -424,6 +424,50 @@
   when: "sources_snap_packages | length > 0"
   tags:
     - "install_optional_packages"
+# Unconditional for the same reason as the snap purge above: nothing in this
+# estate wants these, so there is no flag to gate it on. The list and the
+# reasoning are in sources_absent_packages.
+- name: "Purge the packages no host in this estate wants"
+  ansible.builtin.apt:
+    autoremove: true
+    name: "{{ sources_absent_packages }}"
+    purge: true
+    state: "absent"
+  when: "sources_absent_packages | length > 0"
+  tags:
+    - "install_optional_packages"
+# Removing a package does not clear the failed state of a unit it owned, and
+# systemd keeps that state under a name it can no longer load: the other
+# desktop still listed "minissdpd.service not-found failed failed" after the
+# purge on 2026-12-10, and went on listing it until reset by hand.
+# "systemctl --failed" is where breakage on this fleet is meant to surface -
+# see bootstrap_disabled_services for a service deliberately left to fail
+# there - so residue in it is worse than untidy. It costs the one place
+# anybody looks.
+#
+# SCOPED TO not-found UNITS, which is the whole reason this is a shell command
+# and not "systemctl reset-failed". Bare, that clears every failure on the
+# host, including the real ones this exists to keep legible. A unit whose
+# definition is gone cannot be started, queried or disabled, so a stale
+# failure is all that is left of it and dropping that loses nothing.
+#
+# noqa: command-instead-of-module - reset-failed has no module. systemd_service
+# acts on units that exist, and every unit this touches is one that does not.
+- name: "Clear the failed state of units whose packages are gone"
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      units=$(systemctl list-units --state=failed --all --plain --no-legend \
+        | awk '$2 == "not-found" {print $1}')
+      [ -n "$units" ] || exit 0
+      systemctl reset-failed $units
+      printf '%s\n' "$units"
+    executable: "/bin/bash"
+  changed_when: "sources_reset_failed.stdout | length > 0"
+  register: "sources_reset_failed"
+  tags:
+    - "install_optional_packages"
+    - "requires_systemd"
 # MASKED AND NOT PURGED, and that is the point: lxd-installer exists to run
 # "snap install lxd" the first time somebody types lxc or lxd, so it is a snap
 # vector that outlives the purge above. It cannot simply be removed, because
