@@ -26,6 +26,31 @@
 # unmanaged-sources cleanup below deletes a copy a credentialed earlier run
 # wrote. Packages that only that repo could supply on this release
 # (sources_auth_required_packages) are skipped along with it.
+# TAGGED FOR ITS CONSUMERS, NOT FOR ITSELF, and so are the three fact tasks
+# below. A tag selection that filters out a set_fact does not filter out the
+# tasks that read what it defines: those run and die on an undefined
+# variable, and the error names the reader rather than the definition that
+# was never selected. Measured 2026-12-10 - "--tags install_optional_packages"
+# failed at the android preseed with
+# "'sources_install_android_platform_tools' is undefined", 290 lines from the
+# set_fact below that defines it, and "--tags vdi-cleanup" failed the same way
+# on sources_filtered_repos.
+#
+# So the tag list on a fact task is the union of the inner tags its readers
+# carry, and it has to grow when a reader gains a tag. Nothing enforces that,
+# but nothing hides it either: the next standalone run of the new tag fails at
+# once.
+#
+# NOT "always", which looks like the tidier answer and is not. These tags come
+# from setup.yml, which applies "sources" and "apt" to the whole role, so
+# "always" would run these four tasks - including a dpkg-query - on every
+# "--tags nut" or "--tags fancontrol" pass over the same playbook, where
+# nothing reads what they define.
+#
+# This one is read by "Install new packages" and by the android decision below
+# (install_optional_packages), and by "Filter repositories based on
+# environment profile", whose output the unmanaged-sources cleanup reads
+# (vdi-cleanup).
 - name: "Determine repositories and packages to skip based on profile and credentials"
   ansible.builtin.set_fact:
     sources_skip_packages: >-
@@ -42,15 +67,21 @@
   vars:
     missing_auth_repos: >-
       {{ sources_auth_required_repos | reject('in', sources_apt_auth) | list }}
+  tags:
+    - "install_optional_packages"
+    - "vdi-cleanup"
 
 # After the skip list is final above: the "vdi" profile and a missing
 # credential both add to sources_skip_packages, and an installer skipped that
 # way must not have Ubuntu's adb purged out from under it.
+# Tagged for the two android tasks that read it; see the fact task above.
 - name: "Decide whether the Android platform-tools installer is wanted here"
   ansible.builtin.set_fact:
     sources_install_android_platform_tools: >-
       {{ bootstrap_gui | bool and
          "google-android-platform-tools-installer" not in sources_skip_packages }}
+  tags:
+    - "install_optional_packages"
 # Check both groups, not just the ones this host uses, so a typo in a desktop
 # repo fails on a server run too rather than waiting for the next desktop.
 - name: "Check that every repository uses only keys the template reads"
@@ -84,6 +115,8 @@
       would be written for the older {{ sources_ubuntu_release }}.
     quiet: true
 
+# Tagged for the unmanaged-sources cleanup, which builds its managed-repo list
+# from this; see the fact task further up.
 - name: "Filter repositories based on environment profile"
   ansible.builtin.set_fact:
     sources_filtered_repos: "{{ repos | dict2items | rejectattr('key', 'in', sources_skip_repos) | list | items2dict }}"
@@ -91,6 +124,8 @@
     repos: "{{ sources_repos.common | combine(\
       sources_repos.desktop if bootstrap_gui | bool else {}\
       ) }}"
+  tags:
+    - "vdi-cleanup"
 
 - name: "Write source repos /etc/apt/sources.list.d/ folder"
   ansible.builtin.template:
@@ -277,6 +312,10 @@
 # NodeSource's nodejs package owns /usr/bin/corepack, while Ubuntu and Forgejo
 # package corepack separately. Remove NodeSource's package first so dpkg can
 # unpack the Forgejo package set without a file-ownership collision.
+# This pair is tagged for "Install new packages", which adds nodejs to its
+# list when sources_migrate_nodejs is true; see the fact task further up. The
+# probe is read-only and changed_when false, so carrying it into a narrower
+# run costs one dpkg-query.
 - name: "Check whether Node.js needs migration from NodeSource"
   ansible.builtin.command:
     cmd: >-
@@ -284,6 +323,8 @@
   changed_when: false
   failed_when: "sources_nodejs_status.rc not in [0, 1]"
   register: "sources_nodejs_status"
+  tags:
+    - "install_optional_packages"
 - name: "Decide whether installed Node.js needs migration"
   ansible.builtin.set_fact:
     sources_migrate_nodejs: >-
@@ -292,6 +333,8 @@
          sources_nodejs_status.stdout.split()[0][0:1] == 'i' and
          (sources_nodejs_status.stdout.split()[0][1:2] != 'i' or
           'nodesource' in (sources_nodejs_status.stdout.split()[1] | lower)) }}
+  tags:
+    - "install_optional_packages"
 # --force-depends because anything installed against NodeSource's nodejs
 # still depends on it, and plain "dpkg --remove nodejs" refuses while it does -
 # which is how this failed on a host outside the fleet on 2026-12-07. Only
