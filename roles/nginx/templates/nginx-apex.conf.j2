@@ -1,0 +1,92 @@
+# Managed by ansible (roles/nginx).
+#
+# The apex of the domain. Until 2026-12-11 these names had no vhost at all:
+# they fell through to the default server, answered plain http 200 with the
+# distribution's "Welcome to nginx!" page, and failed https entirely, because
+# port 443 then fell through to the first vhost in its listen group and
+# presented that site's certificate. That last part is why estate-wide HSTS
+# was impossible: the header has to come from the apex, and the apex had no
+# certificate to send it over.
+server {
+    # Bare "listen 80", deliberately. See nginx_apex_listen_addresses in
+    # roles/nginx/defaults/main.yml for the listen-group reasoning.
+    listen 80;
+    listen [::]:80;
+    server_name {{ nginx_apex_server_names | join(' ') }};
+
+    # The apex now claims these names on port 80, so the challenge no longer
+    # reaches the default server. It has to be served here too, or renewal
+    # stops working the moment this vhost is linked.
+    location /.well-known/acme-challenge/ {
+        root {{ nginx_acme_webroot }};
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+{% if nginx_apex_listen_addresses | length > 0 %}
+{% for listen_address in nginx_apex_listen_addresses %}
+    listen {{ listen_address }}:443 ssl;
+{% endfor %}
+{% else %}
+    listen 443 ssl;
+    listen [::]:443 ssl;
+{% endif %}
+    http2 on;
+    server_name {{ nginx_apex_server_names | join(' ') }};
+
+    ssl_certificate {{ nginx_apex_tls_cert }};
+    ssl_certificate_key {{ nginx_apex_tls_key }};
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    # Off because the modern cipher suites are ordered sensibly by the client,
+    # which knows its own hardware; server preference mainly pins old choices.
+    ssl_prefer_server_ciphers off;
+
+    # 2m AND 1h BECAUSE EVERY OTHER VHOST ON THE HOST SAYS 2m AND 1h, and the
+    # first of those is a hard constraint rather than a convention: a shared
+    # memory zone has one size for the whole configuration, so a second
+    # declaration of "SSL" at a different size is a fatal error, not an
+    # override. This file was written with 10m and nginx refused the lot with
+    #
+    #   the size 2097152 of shared memory zone "SSL" conflicts with already
+    #   declared size 10485760 in /etc/nginx/sites-enabled/forgejo.conf:37
+    #
+    # naming the innocent vhost, because this one sorts first in
+    # sites-enabled and so got to declare the zone before the forge did.
+    ssl_session_cache   shared:SSL:2m;
+    ssl_session_timeout 1h;
+
+    # No add_header here on purpose: this vhost inherits the whole set from
+    # conf.d/security-headers.conf, and declaring one of its own would
+    # replace all of them. The apex is the vhost whose HSTS header matters
+    # most, since includeSubDomains from this name is what covers the estate.
+
+    root {{ nginx_apex_root }};
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+
+    # NOTHING IS PUBLISHED AT "/" YET, and this is how that reads as a 404
+    # rather than a 403.
+    #
+    # try_files hands a directory with no index file to the autoindex
+    # handler, which is off, and that answers 403 - so both "/" and any real
+    # subdirectory would report "exists, but you may not" instead of "is not
+    # here". Measured both ways on nginx/1.30.4 on 2026-12-11. A public name
+    # should not distinguish the two, and an apex answering 403 reads as a
+    # broken server rather than an empty one.
+    #
+    # This leaves the files that ARE under the root reachable - /ladybird/
+    # holds a page published from here since August - and the day an
+    # index.html is dropped in, it is served with no change to this role.
+    error_page 403 =404 @not_found;
+
+    location @not_found {
+        return 404;
+    }
+}

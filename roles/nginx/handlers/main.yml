@@ -1,0 +1,8 @@
+---
+# Named for this role, like every other nginx reload handler here. Handler
+# names are resolved per play rather than per role, so two roles defining
+# "Reload nginx" would collide and notifications could reach the wrong one.
+- name: "Reload nginx for the server baseline"
+  ansible.builtin.systemd_service:
+    name: "nginx"
+    state: "reloaded"

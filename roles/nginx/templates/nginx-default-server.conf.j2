@@ -1,0 +1,38 @@
+# Managed by ansible (roles/nginx).
+#
+# The server that answers for every name no other vhost claims, replacing the
+# distribution's own sites-available/default and its "Welcome to nginx!" page.
+#
+# The distribution file is left in place, unmodified, and only unlinked from
+# sites-enabled - which is what its own opening comment recommends. That keeps
+# it as the reference it is meant to be and keeps an nginx upgrade from
+# prompting about a conffile this role had rewritten.
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+
+    # LOAD-BEARING. certbot renews bobvincent.com and mail.bobvincent.com by
+    # webroot, and neither has a port-80 server block of its own, so the
+    # http-01 challenge for both arrives here. Returning 404 for everything
+    # would break those renewals roughly sixty days later, with nothing to
+    # connect the failure to this file.
+    location /.well-known/acme-challenge/ {
+        root {{ nginx_acme_webroot }};
+    }
+
+    # Everything else goes to https rather than being served or refused.
+    #
+    # A redirect rather than a 404 because the names that land here are real:
+    # http://bobvincent.com/ has no port-80 block of its own and relies on
+    # this to reach its own TLS vhost. A name this host does not serve gets
+    # redirected to a certificate mismatch, which is the honest answer.
+    #
+    # $host is the Host header, or server_name when there is none - so an
+    # HTTP/1.0 request with no Host is redirected to the literal "https://_/".
+    # HTTP/1.1 requires the header and nginx answers 400 without it, so this
+    # is reachable only by a deliberately malformed request.
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}

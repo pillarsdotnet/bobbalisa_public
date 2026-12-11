@@ -1072,13 +1072,10 @@ forgejo_nginx_csp_report_only: >-
   font-src 'self'; connect-src 'self'; frame-src 'self';
   object-src 'none'; base-uri 'self'; frame-ancestors 'self'
 
-# The banner nginx puts in every response and every error page. "off" leaves
-# "Server: nginx" with no version.
-#
-# THIS ONE IS NOT A VHOST SETTING. server_tokens cannot be overridden from
-# conf.d - nginx refuses a second one in the same http block as a duplicate
-# directive, which was measured on racknerd on 2026-12-10 - so turning it off
-# for the whole host means editing the directive the distribution's nginx.conf
-# already carries. This role does that because it is the role that owns nginx
-# on the forge host; it affects every vhost there, which is the intent.
-forgejo_nginx_server_tokens: "off"
+# The version banner is NOT set here. It was for one day, on 2026-12-10, and
+# that was the wrong home for it: server_tokens cannot be overridden from
+# conf.d, so turning it off means editing the directive the distribution's
+# nginx.conf carries, which affects every vhost on the host. Done from this
+# role it reached only the host running the forge, leaving the book library on
+# the other host still advertising "nginx/1.30.4 (Ubuntu)". It now lives in
+# roles/nginx, which runs on both. See nginx_server_tokens there.

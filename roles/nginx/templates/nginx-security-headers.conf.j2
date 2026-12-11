@@ -1,0 +1,36 @@
+# Managed by ansible (roles/nginx).
+#
+# http-level response headers, inherited by every vhost on this host that
+# does not declare an add_header of its own. See
+# roles/nginx/defaults/main.yml for why that inheritance is the point and
+# where it bites.
+
+{% if nginx_hsts_max_age | int > 0 %}
+# HSTS ON https RESPONSES ONLY, and this map is how that is arranged without
+# a per-vhost edit.
+#
+# Half the vhosts here have a port-80 server block that does nothing but
+# redirect, and two more - the compiler stores on 8088 and 8089 - speak plain
+# http by design. An HSTS header on a plaintext response is required to be
+# ignored by the user agent (RFC 6797 section 8.1), so sending it there would
+# be harmless, but it would also be a header that means nothing on a third of
+# this host's responses.
+#
+# nginx omits an add_header entirely when its value interpolates to an empty
+# string. Measured on nginx/1.30.4, the build both hosts run, before relying
+# on it: with this map in place a plain-http response carried
+# X-Content-Type-Options and no Strict-Transport-Security at all.
+map $scheme $nginx_hsts_value {
+    https   "max-age={{ nginx_hsts_max_age }}{% if nginx_hsts_include_subdomains %}; includeSubDomains{% endif %}";
+    default "";
+}
+
+{% endif %}
+# "always" on each, or nginx omits the header on any response it generates
+# itself - which is every 4xx and 5xx, and so every page a scanner or a
+# crawler is most likely to be looking at.
+add_header X-Content-Type-Options "nosniff" always;
+add_header X-Frame-Options "{{ nginx_frame_options }}" always;
+{% if nginx_hsts_max_age | int > 0 %}
+add_header Strict-Transport-Security $nginx_hsts_value always;
+{% endif %}

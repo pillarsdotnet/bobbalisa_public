@@ -126,6 +126,17 @@
     # not need a full setup run.
     - role: "portal"
       tags: ["portal"]
+    # AFTER every role that owns a vhost, and that ordering is a requirement
+    # rather than tidiness: this role configures an existing nginx and
+    # installs none, so it has to run once the roles that do install it have.
+    # It owns the settings that belong to the server rather than to any site
+    # on it - the shared response headers, the version banner, the default
+    # server, and the apex of the domain. Off everywhere until a host asks;
+    # see roles/nginx/defaults/main.yml. Tagged because a header change
+    # should not need a full setup run against a host that also serves DNS,
+    # git, mail and a game.
+    - role: "nginx"
+      tags: ["nginx"]
     - "terminal"
   post_tasks:
     # Package installation can add or enable units after bootstrap has run.

@@ -1,0 +1,135 @@
+---
+# The nginx configuration that belongs to no single service.
+#
+# Every other role here that touches nginx owns one vhost and nothing else:
+# roles/forgejo the forge, roles/foundry the game table, roles/calibre the
+# book library, roles/portal the authenticated door, roles/ccache and
+# roles/sccache the compiler stores. That leaves three things with no owner,
+# all of which are properties of the SERVER rather than of any site on it:
+#
+#   * the response headers every vhost should send, including the four
+#     hand-written vhosts on the forge host that Ansible does not manage at
+#     all (bobvincent.conf, home-library.conf, library-name.conf, and the
+#     distribution's own default),
+#   * the version banner, which was in roles/forgejo until 2026-12-11 and so
+#     reached only the host running the forge - leaving books.bobbalisa.org
+#     advertising "nginx/1.30.4 (Ubuntu)" while the forge beside it said
+#     "nginx", which hides nothing,
+#   * the apex of the domain itself, and the default server that answers for
+#     every name no vhost claims.
+#
+# Off everywhere until a host asks for it. A host that serves no web content
+# should not be having its nginx configured, and this role deliberately does
+# NOT install nginx on a host that has none; see the guard in tasks/main.yml.
+nginx_enabled: false
+
+# THE HEADERS GO IN THE http BLOCK, NOT IN EACH VHOST, and that is the whole
+# reason this role exists rather than a copy of the same Jinja in six
+# templates.
+#
+# nginx inherits an add_header set from http to server to location, but a
+# child that declares ANY add_header of its own replaces the entire inherited
+# set rather than adding to it. Audited on both hosts on 2026-12-11: of the
+# eleven linked vhosts, exactly one - roles/forgejo's - declares an
+# add_header. So an http-level set reaches the other ten with no edit to any
+# of them, which is the only way the four hand-written vhosts can be covered
+# without first bringing them under Ansible.
+#
+# The corollary is the trap: the day another vhost grows an add_header of its
+# own, it silently loses all of these. Any vhost that needs one of its own
+# must repeat the whole set, as roles/forgejo's does, and say why.
+nginx_security_headers: true
+
+# Two years, and the same value roles/forgejo sends for the forge.
+#
+# HSTS IS SCOPED TO THE SENDING HOST, which is why this is worth stating
+# twice. RFC 6797 applies the header to the name that sent it plus, with
+# includeSubDomains, that name's subdomains - so the forge asserting
+# includeSubDomains covers *.forgejo.bobbalisa.org and reaches none of its
+# siblings. Estate-wide https-only therefore depends on the APEX sending
+# this, which it could not do until it had a certificate on 2026-12-11.
+#
+# WHAT includeSubDomains AT THE APEX COSTS, measured the same day and listed
+# so that turning it off later is a decision rather than a discovery. Once a
+# browser has seen this from bobbalisa.org, it refuses plain http to every
+# name under it for max-age seconds, and three names answer plain http today:
+#
+#   * ccache.bobbalisa.org:8089 and sccache.bobbalisa.org:8088, the compiler
+#     stores. Their clients are ccache and sccache, neither of which keeps an
+#     HSTS store, so builds are unaffected - and neither name is in public
+#     DNS at all, reaching the store only through an injected hosts entry.
+#     What is lost is pointing a browser at either endpoint by hand.
+#   * mail.bobbalisa.org, which holds a certificate for SMTP and IMAP but has
+#     no https vhost at all, so a browser sent there now fails on a name
+#     mismatch where it used to get the distribution's welcome page. No mail
+#     client is affected: HSTS is an http mechanism.
+#
+# AND IT REACHES A SECOND DOMAIN, which is a consequence of setting the header
+# at http level rather than per vhost: bobvincent.com is served from the same
+# nginx and now sends includeSubDomains for itself. mail.bobvincent.com is in
+# the same position as its bobbalisa sibling above - a certificate for mail,
+# no https vhost - so the same one browser case applies there. Nothing else
+# exists under either name.
+#
+# Undoing it means serving max-age=0 from the apex and waiting for every
+# browser to come back, so a two-year commitment is not cheap to reverse.
+# It is set deliberately, with every name in the estate confirmed to serve
+# valid https first.
+nginx_hsts_include_subdomains: true
+nginx_hsts_max_age: 63072000
+
+# SAMEORIGIN rather than DENY: the forge frames its own pages, and a value
+# that breaks a service to satisfy a scanner is not a security improvement.
+nginx_frame_options: "SAMEORIGIN"
+
+# NO CONTENT-SECURITY-POLICY HERE, and that is deliberate rather than
+# forgotten. A useful CSP has to be measured against the application it
+# protects: the forge's took a walk through its own UI with a browser console
+# open to establish that script-src cannot be tightened at all, because
+# Forgejo ships inline event handlers that no hash can cover. Foundry and
+# calibre-web have had no such walk. An http-level CSP would apply a policy
+# nobody measured to applications nobody tested, and the failure mode is a
+# page that silently stops working. roles/forgejo keeps the one policy that
+# was measured; the rest get a CSP when somebody measures theirs.
+
+# Ubuntu ships "server_tokens build", which is MORE verbose than nginx's own
+# default: it emits "nginx/1.30.4 (Ubuntu)" rather than "nginx".
+nginx_server_tokens: "off"
+
+# The distribution's default vhost serves "Welcome to nginx!" to every name
+# no other vhost claims - which on the forge host meant the apex itself, and
+# on the home server means router.bobbalisa.org. Setting this replaces it
+# with a vhost that redirects to https and serves nothing else.
+#
+# It is off by default because it is the one setting here that changes what a
+# host SERVES rather than what it adds to a response.
+nginx_default_server: false
+
+# The http-01 webroot, kept reachable on port 80 by both the default server
+# and the apex vhost. NOT decoration: bobvincent.com and mail.bobvincent.com
+# renew by webroot from this path, and their challenge arrives on port 80 for
+# a name no vhost claims, so it lands on the default server. A default server
+# that returned 404 for everything would break those two renewals about sixty
+# days later, with nothing to connect the failure to this change.
+nginx_acme_webroot: "/var/www/html"
+
+# The apex of the domain. Off by default; one host serves it.
+nginx_apex_enabled: false
+nginx_apex_server_names: []
+
+# Bind the TLS listener to an address explicitly where the host already has a
+# listen group on it, and leave this empty otherwise.
+#
+# WHY IT MATTERS, copied from the reasoning in library-name.conf because
+# getting it wrong is silent: "listen 443" and "listen 1.2.3.4:443" are
+# different listen groups, and the first server in a group becomes that
+# group's default. A bare "listen 443" alongside vhosts that all bind
+# 96.44.137.73:443 creates a second, conflicting group. Port 80 is the
+# mirror image: there the group is the bare one, so the apex uses a bare
+# "listen 80" and an address-specific listen would wrongly make it the
+# default server for every name on that address.
+nginx_apex_listen_addresses: []
+
+nginx_apex_root: "/var/www/html"
+nginx_apex_tls_cert: ""
+nginx_apex_tls_key: ""

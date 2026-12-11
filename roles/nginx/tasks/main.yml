@@ -1,0 +1,250 @@
+---
+- name: "Configure the nginx that belongs to no single service"
+  when: "nginx_enabled | bool"
+  block:
+    # THIS ROLE DOES NOT INSTALL NGINX, on purpose. Every setting it carries
+    # describes how an existing web server should behave; on a host with no
+    # web server there is nothing to describe, and installing one to
+    # configure it would be the role inventing a service. The roles that own
+    # a vhost install nginx, and this role runs after them.
+    #
+    # So the guard is a stat rather than an apt task, and a host that somehow
+    # asks for this without nginx fails here with a sentence that says why
+    # rather than three tasks later on a missing directory.
+    - name: "Look for the nginx this role is here to configure"
+      ansible.builtin.stat:
+        path: "/etc/nginx/nginx.conf"
+      register: "nginx_conf_file"
+
+    - name: "Refuse to configure a web server that is not installed"
+      ansible.builtin.assert:
+        fail_msg: >-
+          nginx_enabled is set for this host but /etc/nginx/nginx.conf does
+          not exist. This role configures an existing nginx and deliberately
+          installs none: the roles that own a vhost - forgejo, foundry,
+          calibre, portal, ccache, sccache - install it. Enable one of those,
+          or turn nginx_enabled off for this host.
+        quiet: true
+        that:
+          - "nginx_conf_file.stat.exists"
+
+    # NGINX.CONF RATHER THAN A SNIPPET, because server_tokens cannot be set
+    # twice in one http block: nginx refuses the second with "directive is
+    # duplicate" and the whole configuration fails its test. Measured on
+    # racknerd on 2026-12-10 by dropping a one-line file into conf.d, which
+    # is where this would otherwise belong.
+    #
+    # So this edits the directive the distribution's own nginx.conf already
+    # carries, which Ubuntu ships as "server_tokens build" - MORE verbose
+    # than the default, emitting "nginx/1.30.4 (Ubuntu)" rather than just
+    # "nginx".
+    #
+    # IT AFFECTS EVERY VHOST ON THE HOST, which is why it is here and not in
+    # roles/forgejo, where it lived for one day. There it reached only the
+    # host running the forge, so the forge said "nginx" while
+    # books.bobbalisa.org on the other host went on advertising
+    # "nginx/1.30.4 (Ubuntu)" - a banner hidden on one of two hosts is not
+    # hidden.
+    #
+    # insertafter covers a host whose nginx.conf has no such line at all, so
+    # the task states the setting rather than assuming the distribution's
+    # wording.
+    - name: "Keep nginx from naming its own version"
+      ansible.builtin.lineinfile:
+        backup: true
+        insertafter: '^http \{'
+        line: "\tserver_tokens {{ nginx_server_tokens }};"
+        path: "/etc/nginx/nginx.conf"
+        regexp: '^\s*server_tokens\s'
+        state: "present"
+      notify: "Reload nginx for the server baseline"
+
+    - name: "Deploy the shared response headers"
+      ansible.builtin.template:
+        dest: "/etc/nginx/conf.d/security-headers.conf"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+        owner: "root"
+        src: "nginx-security-headers.conf.j2"
+      notify: "Reload nginx for the server baseline"
+      when: "nginx_security_headers | bool"
+
+    - name: "Withdraw the shared response headers where they have been turned off"
+      ansible.builtin.file:
+        path: "/etc/nginx/conf.d/security-headers.conf"
+        state: "absent"
+      notify: "Reload nginx for the server baseline"
+      when: "not nginx_security_headers | bool"
+
+    - name: "Replace the distribution's default server"
+      when: "nginx_default_server | bool"
+      block:
+        - name: "Deploy the default server"
+          ansible.builtin.template:
+            dest: "/etc/nginx/sites-available/default-server.conf"
+            group: "root"
+            mode: "u=rw,g=r,o=r"
+            owner: "root"
+            src: "nginx-default-server.conf.j2"
+          notify: "Reload nginx for the server baseline"
+
+        # The distribution's file is only unlinked, never edited or deleted.
+        # Both servers below declare "default_server" on the same listen
+        # group, and nginx refuses a configuration with two of those - so the
+        # unlink is not tidiness, it is what makes the new one loadable.
+        - name: "Unlink the distribution's default so only one claims the group"
+          ansible.builtin.file:
+            path: "/etc/nginx/sites-enabled/default"
+            state: "absent"
+          notify: "Reload nginx for the server baseline"
+
+        - name: "Enable the default server"
+          ansible.builtin.file:
+            dest: "/etc/nginx/sites-enabled/default-server.conf"
+            src: "/etc/nginx/sites-available/default-server.conf"
+            state: "link"
+          notify: "Reload nginx for the server baseline"
+
+    - name: "Serve the apex of the domain"
+      when: "nginx_apex_enabled | bool"
+      block:
+        - name: "Check the apex has everything it cannot invent"
+          ansible.builtin.assert:
+            fail_msg: >-
+              nginx_apex_enabled is set for this host but the apex has no
+              names or no certificate. Set nginx_apex_server_names,
+              nginx_apex_tls_cert and nginx_apex_tls_key.
+            quiet: true
+            that:
+              - "nginx_apex_server_names | length > 0"
+              - "nginx_apex_tls_cert | length > 0"
+              - "nginx_apex_tls_key | length > 0"
+
+        # BEFORE the template, not after. A vhost naming a certificate that
+        # does not exist fails "nginx -t", and the rescue below would then
+        # unlink a vhost that was fine yesterday because of a certificate
+        # that expired or was moved. Checking first turns that into a
+        # sentence naming the missing file.
+        - name: "Look for the certificate this vhost will name"
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - "{{ nginx_apex_tls_cert }}"
+            - "{{ nginx_apex_tls_key }}"
+          register: "nginx_apex_tls_files"
+
+        - name: "Report a certificate path that does not exist"
+          ansible.builtin.assert:
+            fail_msg: >-
+              The apex vhost names {{ item.item }}, which does not exist on
+              this host. Issue the certificate first - the apex renews by
+              webroot from {{ nginx_acme_webroot }}, because the zone is
+              hosted off-site and has no _acme-challenge delegation - then
+              re-run this role.
+            quiet: true
+            that:
+              - "item.stat.exists"
+          loop: "{{ nginx_apex_tls_files.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+        - name: "Deploy the apex vhost"
+          ansible.builtin.template:
+            dest: "/etc/nginx/sites-available/apex.conf"
+            group: "root"
+            mode: "u=rw,g=r,o=r"
+            owner: "root"
+            src: "nginx-apex.conf.j2"
+          notify: "Reload nginx for the server baseline"
+
+        - name: "Enable the apex vhost"
+          ansible.builtin.file:
+            dest: "/etc/nginx/sites-enabled/apex.conf"
+            src: "/etc/nginx/sites-available/apex.conf"
+            state: "link"
+          notify: "Reload nginx for the server baseline"
+
+    # Linked but not yet reloaded is the one window in which a broken vhost
+    # can still be withdrawn, so the test happens here. Against the real
+    # nginx.conf, which is the only context where the conf.d maps and the
+    # certificate paths these files name actually exist.
+    #
+    # There is no "validate:" on the templates above on purpose, for the
+    # reason roles/forgejo records: that option tests a temporary copy in
+    # isolation, and "nginx -t -g 'include %s;'" injects the file into
+    # nginx's MAIN context, where a server block is not allowed at all.
+    - name: "Check the whole configuration with these files in place"
+      block:
+        - name: "Test the nginx configuration"
+          ansible.builtin.command:
+            argv: ["nginx", "-t"]
+          changed_when: false
+      rescue:
+        # Relink the distribution's default as part of backing out. Without
+        # this, withdrawing a broken default-server.conf would leave the host
+        # with no default server at all on port 80.
+        - name: "Put the distribution's default server back"
+          ansible.builtin.file:
+            dest: "/etc/nginx/sites-enabled/default"
+            src: "/etc/nginx/sites-available/default"
+            state: "link"
+          when: "nginx_default_server | bool"
+
+        - name: "Unlink what this role added so a later reload cannot fail on it"
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: "absent"
+          loop:
+            - "/etc/nginx/sites-enabled/apex.conf"
+            - "/etc/nginx/sites-enabled/default-server.conf"
+            - "/etc/nginx/conf.d/security-headers.conf"
+
+        - name: "Report the configuration these files would have broken"
+          ansible.builtin.fail:
+            msg: >-
+              nginx rejected its configuration with this role's files in
+              place, so they have been withdrawn, the distribution's default
+              server was relinked, and nothing was reloaded. The most likely
+              causes are a certificate path that does not exist, a listen
+              address already held by another process, and a second server
+              claiming default_server on a listen group this role's default
+              server also claims.
+
+    # The headers are the point of this role and they arrive only on reload,
+    # so flush here rather than leaving them to the end of the play. A later
+    # role failing would otherwise leave a host whose configuration on disk
+    # says one thing and whose running nginx says another.
+    - name: "Apply the configuration now rather than at the end of the play"
+      ansible.builtin.meta: "flush_handlers"
+
+    - name: "Read back the headers a real request receives"
+      ansible.builtin.uri:
+        # none, or the module follows the default server's redirect to https
+        # and ends up reading the headers of whichever vhost holds the 443
+        # listen group's default - a different vhost from the one under test,
+        # reached over a certificate that does not match 127.0.0.1. The 301
+        # itself is the response this probe wants.
+        follow_redirects: "none"
+        return_content: false
+        status_code: [200, 301, 302, 303, 400, 403, 404]
+        url: "http://127.0.0.1/"
+      changed_when: false
+      register: "nginx_header_probe"
+      when: "nginx_security_headers | bool"
+
+    # Proves the inheritance this role depends on, against the running
+    # server, rather than trusting that a file in conf.d had the effect the
+    # comments above claim. nosniff rather than HSTS: this probe is over
+    # plain http, where the map deliberately yields nothing.
+    - name: "Confirm a vhost that declares no header of its own inherited the set"
+      ansible.builtin.assert:
+        fail_msg: >-
+          nginx answered 127.0.0.1 without X-Content-Type-Options, so the
+          http-level header set in conf.d/security-headers.conf is not
+          reaching this vhost. The usual cause is a server or location block
+          that declares an add_header of its own, which replaces the whole
+          inherited set rather than adding to it.
+        quiet: true
+        that:
+          - "'nosniff' in (nginx_header_probe.x_content_type_options | default(''))"
+      when: "nginx_security_headers | bool"

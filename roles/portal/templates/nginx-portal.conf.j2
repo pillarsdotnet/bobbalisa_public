@@ -37,10 +37,20 @@ server {
     ssl_certificate {{ portal_tls_cert }};
     ssl_certificate_key {{ portal_tls_key }};
 
-    # No HSTS header here on purpose. This name shares a parent domain with
-    # services that are reached by plain http on the LAN, and HSTS is set per
-    # host rather than per name only if includeSubDomains is used - which it
-    # is not, and should not be.
+    # No add_header of any kind here, HSTS included, and as of 2026-12-11 that
+    # no longer means this name sends none.
+    #
+    # It used to say "no HSTS on purpose", on the grounds that this name
+    # shares a parent domain with services reached by plain http on the LAN.
+    # That reasoning was wrong about what the header covers: HSTS applies to
+    # the sending name plus, with includeSubDomains, ITS subdomains - so this
+    # vhost could only ever have spoken for *.acermagic.bobbalisa.org, where
+    # nothing is served at all. It was never the LAN's exposure.
+    #
+    # The estate is https-only now, asserted from the apex, which is the only
+    # name that can speak for every sibling. roles/nginx sets the whole header
+    # set at http level and this block inherits it, so adding one add_header
+    # here would silently drop the rest - see that role's defaults.
 
     # The gate's own endpoints: sign-in, callback, sign-out. NOT behind
     # auth_request - a visitor arriving here by definition has no session yet,
