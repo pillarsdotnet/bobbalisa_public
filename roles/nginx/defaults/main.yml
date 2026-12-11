@@ -130,6 +130,78 @@ nginx_apex_server_names: []
 # default server for every name on that address.
 nginx_apex_listen_addresses: []
 
-nginx_apex_root: "/var/www/html"
+# ITS OWN DIRECTORY. This was /var/www/html until 2026-12-11, which the apex
+# shared with bobvincent.com - and that vhost carries its own
+# "index index.html index.nginx-debian.html", so a landing page dropped into
+# the shared root would have become that site's front page too. The two are
+# separated now: /var/www/html holds the ACME webroot and nothing else, and
+# each site has a root of its own.
+nginx_apex_root: "/var/www/apex"
 nginx_apex_tls_cert: ""
 nginx_apex_tls_key: ""
+
+# The landing page. Empty means the apex answers 404 at "/" as it did when it
+# first got a vhost; one entry or more and the page is rendered and served.
+#
+# Each entry takes a "host", a one-line "summary", and an optional "url". An
+# entry with no url is rendered as plain text rather than a link, which is
+# what a name with no web interface - a mail host - needs: linking it would
+# send a browser somewhere that cannot answer, and now that the apex asserts
+# includeSubDomains it cannot even answer over plain http.
+#
+# The page is SELF-CONTAINED: one request, no stylesheet, script, font or
+# image fetched from anywhere. That is what makes the policy below honest.
+nginx_apex_landing_entries: []
+
+# Defaults to the first name in nginx_apex_server_names.
+nginx_apex_landing_heading: ""
+
+nginx_apex_landing_intro: ""
+nginx_apex_landing_language: "en"
+
+# A footer line, if there is one worth having. Do not put a contact address
+# here: this is the most crawled page the estate has.
+nginx_apex_landing_note: ""
+
+# Every name this page lists is already in public DNS and in the certificate
+# transparency logs, so this is not concealment - it keeps an index of
+# private services out of the search results that would make them easy to
+# find in bulk.
+nginx_apex_landing_noindex: true
+
+# A Content-Security-Policy for the apex alone. Empty by default, because a
+# policy that was not measured against the thing it protects is a page that
+# silently stops working.
+#
+# THE APEX IS THE ONE PLACE A STRICT POLICY IS ACHIEVABLE here, which is why
+# this exists when roles/nginx deliberately sets no CSP anywhere else: the
+# page is a single file this role wrote, with no script at all and nothing
+# fetched from anywhere. The forge, by contrast, was measured and cannot have
+# a useful script-src at all.
+#
+# SETTING THIS MAKES THE VHOST DECLARE THE WHOLE HEADER SET, because nginx
+# replaces an inherited add_header set wholesale the moment a child declares
+# one of its own. The template repeats the other three from the same
+# variables conf.d/security-headers.conf uses, so there is one definition
+# rather than two that can drift - but that is the trap this role's own
+# comments warn about, deliberately walked into once, with the repetition
+# kept honest by reading the live headers back afterwards.
+nginx_apex_csp: ""
+
+# Plain static sites: a domain with its own document root, TLS, and nothing
+# proxied. For names that are parked, or hold a handful of files, and do not
+# justify a role each.
+#
+# Each entry takes a "name" (used for the file in sites-available), a list of
+# "server_names", a "root", "tls_cert" and "tls_key", and optionally
+# "listen_addresses" - which follows the same listen-group rule as the apex
+# above: bind the TLS listener explicitly where the host already has a group
+# on that address, and leave it empty otherwise.
+#
+# EACH SITE GETS A ROOT OF ITS OWN, which is the point rather than a detail.
+# Until 2026-12-11 bobvincent.com and the bobbalisa.org apex both served out
+# of /var/www/html, so a file dropped in for one appeared under the other and
+# an index.html for either would have become the front page of both. The ACME
+# webroot is the only thing still shared, and that is server infrastructure
+# rather than any site's content.
+nginx_static_sites: []

@@ -59,10 +59,30 @@ server {
     ssl_session_cache   shared:SSL:2m;
     ssl_session_timeout 1h;
 
-    # No add_header here on purpose: this vhost inherits the whole set from
+{% if nginx_security_headers and nginx_apex_csp | length > 0 %}
+    # THE WHOLE SET IS REPEATED HERE, and it has to be. nginx replaces an
+    # inherited add_header set wholesale the moment a child declares one of
+    # its own, so adding the policy below on its own would silently drop the
+    # other three from the vhost whose HSTS header matters most - the apex is
+    # the only name whose includeSubDomains covers the estate.
+    #
+    # Each value comes from the same variable conf.d/security-headers.conf
+    # uses, Strict-Transport-Security included, so there is one definition
+    # rather than two that can drift apart.
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "{{ nginx_frame_options }}" always;
+{% if nginx_hsts_max_age | int > 0 %}
+    add_header Strict-Transport-Security $nginx_hsts_value always;
+{% endif %}
+    # frame-ancestors here is stricter than the X-Frame-Options above, which
+    # is deliberate: a browser that understands both prefers this one, and a
+    # landing page has no reason to be framed even by itself.
+    add_header Content-Security-Policy "{{ nginx_apex_csp | trim }}" always;
+{% else %}
+    # No add_header here: this vhost inherits the whole set from
     # conf.d/security-headers.conf, and declaring one of its own would
-    # replace all of them. The apex is the vhost whose HSTS header matters
-    # most, since includeSubDomains from this name is what covers the estate.
+    # replace all of them.
+{% endif %}
 
     root {{ nginx_apex_root }};
     index index.html;
@@ -71,19 +91,18 @@ server {
         try_files $uri $uri/ =404;
     }
 
-    # NOTHING IS PUBLISHED AT "/" YET, and this is how that reads as a 404
-    # rather than a 403.
+    # A MISSING FILE READS AS 404 RATHER THAN 403, which takes saying so.
     #
     # try_files hands a directory with no index file to the autoindex
-    # handler, which is off, and that answers 403 - so both "/" and any real
-    # subdirectory would report "exists, but you may not" instead of "is not
-    # here". Measured both ways on nginx/1.30.4 on 2026-12-11. A public name
-    # should not distinguish the two, and an apex answering 403 reads as a
-    # broken server rather than an empty one.
+    # handler, which is off, and that answers 403 - so a request for any
+    # directory under the root would report "exists, but you may not" instead
+    # of "is not here". Measured both ways on nginx/1.30.4 on 2026-12-11. A
+    # public name should not distinguish the two.
     #
-    # This leaves the files that ARE under the root reachable - /ladybird/
-    # holds a page published from here since August - and the day an
-    # index.html is dropped in, it is served with no change to this role.
+    # It also covers the case of no landing page at all: with
+    # nginx_apex_landing_entries empty nothing is written to the root, and
+    # "/" would otherwise answer 403, which reads as a broken server rather
+    # than an empty one.
     error_page 403 =404 @not_found;
 
     location @not_found {

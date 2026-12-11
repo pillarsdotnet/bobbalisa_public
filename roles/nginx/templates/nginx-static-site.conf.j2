@@ -1,0 +1,69 @@
+# Managed by ansible (roles/nginx), from nginx_static_sites["{{ site.name }}"].
+#
+# A plain static site: TLS, its own document root, and nothing proxied. For a
+# domain that is parked, or holds a handful of files, and does not justify a
+# role of its own.
+#
+# It sends no add_header of its own, so it inherits the whole set from
+# conf.d/security-headers.conf. Declaring one here would replace all of them.
+server {
+    # Bare "listen 80", so this joins the host's existing port-80 group rather
+    # than opening an address-specific one - which would make this the default
+    # server for every name on that address.
+    listen 80;
+    listen [::]:80;
+    server_name {{ site.server_names | join(' ') }};
+
+    # Kept on port 80 so a renewal never depends on the certificate it is
+    # renewing. This site's names renew by webroot, so unlike the rest of the
+    # host this path is not a precaution - it is the mechanism.
+    location /.well-known/acme-challenge/ {
+        root {{ nginx_acme_webroot }};
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+{% if site.listen_addresses | default([]) | length > 0 %}
+{% for listen_address in site.listen_addresses %}
+    listen {{ listen_address }}:443 ssl;
+{% endfor %}
+{% else %}
+    listen 443 ssl;
+    listen [::]:443 ssl;
+{% endif %}
+    http2 on;
+    server_name {{ site.server_names | join(' ') }};
+
+    ssl_certificate {{ site.tls_cert }};
+    ssl_certificate_key {{ site.tls_key }};
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    # 2m and 1h because every other vhost on the host says 2m and 1h, and the
+    # first is a hard constraint: a shared memory zone has one size for the
+    # whole configuration, so a second declaration of "SSL" at a different
+    # size is a fatal error rather than an override.
+    ssl_session_cache   shared:SSL:2m;
+    ssl_session_timeout 1h;
+
+    root {{ site.root }};
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+
+    # A missing file reads as 404 rather than 403: try_files hands a directory
+    # with no index to the autoindex handler, which is off and answers 403.
+    # A public name should not distinguish "exists, but you may not" from "is
+    # not here", and a root with no index.html would otherwise answer 403 at
+    # "/", which reads as a broken server rather than an empty one.
+    error_page 403 =404 @not_found;
+
+    location @not_found {
+        return 404;
+    }
+}

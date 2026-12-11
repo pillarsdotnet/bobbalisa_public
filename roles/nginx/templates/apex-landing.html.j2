@@ -1,0 +1,189 @@
+{#
+  Managed by ansible (roles/nginx). The apex landing page.
+
+  SELF-CONTAINED ON PURPOSE: no stylesheet, script, font or image is fetched
+  from anywhere, including from this host. That is what lets the vhost send
+  "default-src 'none'" and mean it, and it is why the page renders identically
+  with no network beyond the one request that fetched it.
+
+  Every value interpolated below is escaped. The content is site data from
+  host_vars rather than anything a visitor supplies, so this is about an
+  ampersand in a description producing valid HTML rather than about injection.
+#}
+<!DOCTYPE html>
+<html lang="{{ nginx_apex_landing_language | e }}">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{{ nginx_apex_landing_heading | default(nginx_apex_server_names | first, true) | e }}</title>
+{% if nginx_apex_landing_intro | length > 0 %}
+    <meta name="description" content="{{ nginx_apex_landing_intro | e }}" />
+{% endif %}
+{% if nginx_apex_landing_noindex %}
+    {# Every name listed here is already in public DNS and in the certificate
+       transparency logs, so this is not concealment. It keeps a page that
+       indexes private services off the search results that make them easy to
+       find in bulk, which is a different thing. #}
+    <meta name="robots" content="noindex, nofollow" />
+{% endif %}
+    <style>
+      /* Both schemes declared, so the browser's own form controls, scrollbars
+         and focus rings match the page rather than fighting it. */
+      :root {
+        color-scheme: light dark;
+        --bg: #fbfbfa;
+        --panel: #ffffff;
+        --rule: #e3e2de;
+        --ink: #1a1a19;
+        --muted: #5a5a56;
+        --link: #0b5cab;
+        --focus: #0b5cab;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #16161a;
+          --panel: #1e1e23;
+          --rule: #32323a;
+          --ink: #e9e9e6;
+          --muted: #a2a29d;
+          --link: #7ab5f0;
+          --focus: #7ab5f0;
+        }
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      body {
+        background: var(--bg);
+        color: var(--ink);
+        font-family:
+          system-ui,
+          -apple-system,
+          "Segoe UI",
+          Roboto,
+          "Helvetica Neue",
+          Arial,
+          sans-serif;
+        line-height: 1.5;
+        margin: 0;
+        padding: 2.5rem 1.25rem 4rem;
+      }
+
+      main {
+        margin: 0 auto;
+        max-width: 42rem;
+      }
+
+      h1 {
+        font-size: 1.6rem;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        margin: 0 0 0.5rem;
+      }
+
+      .intro {
+        color: var(--muted);
+        margin: 0 0 2.25rem;
+        max-width: 34rem;
+      }
+
+      ul {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+
+      li {
+        border-top: 1px solid var(--rule);
+        padding: 1.1rem 0;
+      }
+
+      li:last-child {
+        border-bottom: 1px solid var(--rule);
+      }
+
+      .name {
+        font-size: 1.02rem;
+        font-weight: 600;
+        /* Long host names break at the dots on a narrow screen rather than
+           pushing the page sideways. */
+        overflow-wrap: anywhere;
+      }
+
+      a.name {
+        color: var(--link);
+        text-decoration-color: var(--rule);
+        text-decoration-thickness: 1px;
+        text-underline-offset: 0.2em;
+      }
+
+      a.name:hover {
+        text-decoration-color: currentColor;
+      }
+
+      a.name:focus-visible {
+        border-radius: 2px;
+        outline: 2px solid var(--focus);
+        outline-offset: 3px;
+      }
+
+      /* The host part is dimmed, so the eye lands on what differs between one
+         line and the next. Dimming only - the whole name stays in the link
+         text, so it is read out and copied in full. */
+      .name .domain {
+        color: var(--muted);
+        font-weight: 400;
+      }
+
+      .summary {
+        color: var(--muted);
+        margin: 0.3rem 0 0;
+      }
+
+      /* An entry with no address of its own. Marked by wording rather than by
+         colour alone, since the summary says what to do instead. */
+      span.name {
+        color: var(--ink);
+      }
+
+      footer {
+        border: 0;
+        color: var(--muted);
+        font-size: 0.9rem;
+        margin-top: 2.5rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>{{ nginx_apex_landing_heading | default(nginx_apex_server_names | first, true) | e }}</h1>
+{% if nginx_apex_landing_intro | length > 0 %}
+      <p class="intro">{{ nginx_apex_landing_intro | e }}</p>
+{% endif %}
+      <ul>
+{% for entry in nginx_apex_landing_entries %}
+{#      Split the leftmost label off the host so it can be emphasised, and
+        fall back to the whole string for a bare name with no dot in it. #}
+{% set label = entry.host.split('.') | first %}
+{% set domain = entry.host[label | length:] %}
+        <li>
+{% if entry.url | default('', true) | length > 0 %}
+          <a class="name" href="{{ entry.url | e }}">{{ label | e }}<span class="domain">{{ domain | e }}</span></a>
+{% else %}
+          <span class="name">{{ label | e }}<span class="domain">{{ domain | e }}</span></span>
+{% endif %}
+          <p class="summary">{{ entry.summary | e }}</p>
+        </li>
+{% endfor %}
+      </ul>
+{% if nginx_apex_landing_note | length > 0 %}
+      <footer>{{ nginx_apex_landing_note | e }}</footer>
+{% endif %}
+    </main>
+  </body>
+</html>
