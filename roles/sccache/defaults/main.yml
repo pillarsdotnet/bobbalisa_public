@@ -123,6 +123,23 @@ sccache_trim_calendar: "daily"
 # write access to the store that every package in the estate links against.
 sccache_require_token: false
 
+# WHO MAY SKIP THE CREDENTIAL, by address. Empty means nobody: with
+# sccache_require_token on, every caller presents a token or is refused.
+#
+# This exists for a workstation rather than for CI. A job gets a fresh token
+# per run that dies with the run; a workstation would have to keep one in
+# /etc/profile.d, where every process of every user who logs in can read it,
+# and a forge token cannot be revoked through the API - only by a person in
+# the web UI, which is how ten unremovable tokens came to exist on
+# 2026-12-10. An address on a LAN segment is the cheaper trust.
+#
+# NOT THE SAME LIST AS sccache_allow_cidrs, which is the perimeter: who may
+# speak to the port at all. This is who may skip the token once through it, so
+# it should name only trusted segments - never the container networks, and
+# never loopback, which the role's own probe uses to assert that an
+# unidentified writer is refused.
+sccache_token_exempt_cidrs: []
+
 # What the token is checked against. Any endpoint on the forge that answers
 # 2xx for a valid token and 401 for an invalid one will do; /api/v1/user is
 # the cheapest. A full URL rather than a path, because this host is not the

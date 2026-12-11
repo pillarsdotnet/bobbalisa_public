@@ -43,6 +43,31 @@ server {
 
     location / {
 {% if sccache_require_token %}
+{% if sccache_token_exempt_cidrs %}
+        # A CREDENTIAL *OR* AN ADDRESS, not both. satisfy any makes nginx
+        # accept the request if either the address list below admits it or the
+        # token check does, which is how a LAN workstation uses this store
+        # without holding a forge token at rest.
+        #
+        # WHY AN ADDRESS IS THE RIGHT ANSWER FOR A WORKSTATION and not for a
+        # job container. The endpoint reaches a workstation through
+        # /etc/profile.d, so a token would have to sit beside it there,
+        # readable by every process of every user who logs in - and a forge
+        # token cannot be revoked through the API, only by a person in the web
+        # UI. A CI job gets a fresh token per run that dies with the run,
+        # which is the opposite trade.
+        #
+        # Deliberately NOT the same list as the server-level one above. That
+        # one is the perimeter: who may speak to this port at all. This one is
+        # who may skip the credential, and the container networks are
+        # excluded from it on purpose - as is loopback, so the role's own
+        # unauthenticated probe still gets the 401 it asserts on.
+        satisfy any;
+{% for exempt_cidr in sccache_token_exempt_cidrs %}
+        allow {{ exempt_cidr }};
+{% endfor %}
+        deny all;
+{% endif %}
         auth_request /.well-known/sccache-auth;
 {% endif %}
         dav_methods PUT DELETE MKCOL COPY MOVE;
