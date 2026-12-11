@@ -265,3 +265,68 @@
             success_msg: "{{ sccache_trim_probe.stdout_lines | join('; ') }}"
             that:
               - "'budget' in sccache_trim_probe.stdout"
+
+# THE SWITCH ABOVE HAS TO MEAN SOMETHING WHEN IT IS TURNED BACK OFF, for the
+# reason the same block in roles/ccache gives: until 2026-12-10 sccache_enabled
+# only ever added, so setting it false on a host that had once had it true left
+# the vhost linked, the port listening, the ufw rule in place and the trim
+# running. The variable described an intention rather than the host.
+#
+# THE STORE AND ITS CONTENTS ARE LEFT ALONE. A host whose runner is parked
+# keeps its objects, so re-enabling is one variable and a converge rather than
+# a cold cache; only the serving of them is withdrawn. The trim goes with the
+# serving rather than staying behind, which is the one place this differs from
+# the ccache teardown: nothing on the host reads /srv/sccache except nginx, so
+# a trim here has no second reader to keep it honest for.
+- name: "Stop serving the compiler-object cache where that has been turned off"
+  when: "not sccache_enabled | bool"
+  block:
+    - name: "Unlink the sccache vhost"
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: "absent"
+      loop:
+        - "/etc/nginx/sites-enabled/sccache.conf"
+        - "/etc/nginx/sites-available/sccache.conf"
+        - "/etc/nginx/conf.d/sccache-auth-cache.conf"
+      notify: "Reload nginx for sccache"
+
+    # Withdrawn by rule rather than by flushing ufw, so a host that shares its
+    # firewall with other services keeps them reachable. The loop is over the
+    # same variable that opened the port, so a host that never opened it has
+    # nothing to close and reports no change.
+    - name: "Close the cache port to the container networks"
+      community.general.ufw:
+        delete: true
+        from_ip: "{{ item }}"
+        port: "{{ sccache_port | string }}"
+        proto: "tcp"
+        rule: "allow"
+      loop: "{{ sccache_ufw_from }}"
+
+    # ASK WHETHER THE UNIT IS THERE BEFORE TOUCHING IT. systemd_service fails
+    # outright with "Could not find the requested service" on a unit that does
+    # not exist, so a converge of this block on a host that never served the
+    # cache would die here rather than report no change. That is the same trap
+    # sources_disabled_services hit on 2026-12-03.
+    - name: "Look for the trim timer before disabling it"
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/sccache-trim.timer"
+      register: "sccache_trim_timer_unit"
+
+    - name: "Stop trimming a store nothing serves"
+      ansible.builtin.systemd_service:
+        enabled: false
+        name: "sccache-trim.timer"
+        state: "stopped"
+      when: "sccache_trim_timer_unit.stat.exists"
+
+    - name: "Remove the trim script and its units"
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: "absent"
+      loop:
+        - "/etc/systemd/system/sccache-trim.timer"
+        - "/etc/systemd/system/sccache-trim.service"
+        - "/usr/local/sbin/sccache-trim"
+      notify: "Let systemd forget the sccache trim units"
