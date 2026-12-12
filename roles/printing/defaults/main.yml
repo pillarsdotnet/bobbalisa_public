@@ -291,23 +291,34 @@ printing_airsane_disclose_version: true
 # It reloads on SIGHUP, and - with "network-hotplug" defaulting to true, see
 # the source - a network change raises one, so a host with Docker or libvirt
 # bridges reloads whenever a container or a guest network appears. Each
-# reload re-runs sanecpp::enumerate_devices over every enabled SANE backend;
-# the pixma backend's bjnp code creates broadcast sockets and logs
-#   [bjnp] create_broadcast_socket: ERROR - bind socket to local address
-#   failed - Cannot assign requested address
-# four at a time. Descriptors accumulate until ::socket() returns EMFILE,
-# which upstream reports as
+# reload re-runs sanecpp::enumerate_devices over every enabled SANE backend
+# and keeps what the previous one allocated.
+#
+# WHAT IT IS, MEASURED on acermagic 2026-12-11 over three reloads of one
+# process: 120 descriptors at rest, then 195, 270, 345 - exactly 75 a
+# reload, 74 of them 37 eventfd and 37 timerfd. That pair is one libusb
+# context, and 37 is about the number of USB-capable backends among the 77
+# this host enables, so what leaks is one libusb context per such backend
+# per reload. It is NOT the pixma backend's bjnp broadcast sockets, which is
+# where this comment first pointed: no UDP socket is held at all. It is not
+# the scan path either - three real scans leaked nothing - and it is not
+# time, since an idle process is flat. Only a reload leaks. See docs/TODO.md
+# for the hunt for the line responsible.
+#
+# Descriptors accumulate until ::socket() returns EMFILE, which upstream
+# reports as
 #   server finished with error status -1, last error was 24: Too many open files
 # and then it SEGVs on the way out, in std::thread::join() - the same broken
 # teardown path the airsane repository already works around by stopping the
 # unit with SIGKILL (see that repository's systemd/ and commit "Stop airsaned
 # with SIGKILL: its SIGTERM path is broken").
 #
-# MEASURED on the workstation: seven core dumps between 2026-11-29 and
+# WHAT IT HAS COST: seven core dumps on acermagic between 2026-11-29 and
 # 2026-12-10, five with that exact EMFILE signature. The soft limit the
-# package ships is 1024 while the hard limit is 524288, so the headroom was
-# there and simply unused. Lifetimes ranged from 12 minutes to roughly two
-# days, because the leak tracks network churn rather than the clock.
+# package ships is 1024, which at 75 a reload is about twelve reloads, while
+# the hard limit is 524288 - so the headroom was there and simply unused.
+# Lifetimes ranged from 12 minutes to roughly two days, because the leak
+# tracks network churn rather than the clock.
 #
 # "on-failure" rather than "always": a clean SIGTERM stop must stay stopped,
 # or the role could never take the service down. The crash is code=dumped,
@@ -321,16 +332,24 @@ printing_airsane_restart: "on-failure"
 # application retries in, which is the thing that matters.
 printing_airsane_restart_sec: 10
 
-# Soft descriptor limit for airsaned. 65536 against a leak of four per reload
-# is roughly sixteen thousand reloads before EMFILE, where 1024 bought about
-# two hundred and fifty.
+# Soft descriptor limit for airsaned. 65536 against the measured 75 a reload
+# is about 870 reloads before EMFILE, where 1024 bought twelve.
 #
 # THIS DOES NOT FIX THE LEAK, it postpones it, and that is the whole intent:
 # the leak is upstream's and the restart above is what makes it survivable.
-# Narrowing printing_sane_disabled_backends is what actually slows it, by
-# leaving fewer backends for a reload to enumerate - a host with no Canon
-# network scanner has no use for pixma, which is the backend doing the
-# leaking.
+#
+# NARROWING printing_sane_disabled_backends DOES slow it, and is still not
+# the thing to reach for. The leak is per backend per reload, so fewer
+# backends leak less: escl and airscan alone measured 33 descriptors at rest
+# and one a reload, seventy-five times better. It also breaks saned on this
+# host. saned enumerates with local_only, a host whose only scanner arrives
+# over eSCL then has an empty local list, and saned SEGVs in
+# sane_dll_get_devices on it rather than returning nothing - so every client
+# pointed at this host through the net backend loses its WHOLE device list,
+# not just this scanner, and scanimage -L there prints not even "No scanners
+# were identified". Measured 2026-12-11: nine core dumps, and the scanner
+# still reachable by explicit device name throughout, which is what hid it.
+# Taking that seventy-five-fold win means retiring saned first.
 printing_airsane_limit_nofile: 65536
 
 # Hard descriptor limit, which is the ceiling the soft limit above can be
@@ -421,6 +440,37 @@ printing_airsane_announce_base_url: ""
 # Default empty, to match the ipp-usb settings above: templating this file
 # changes nothing on a host that has not asked.
 printing_airsane_access_log: ""
+
+# Pass --debug=true to airsaned. This is the only way to hear anything the
+# daemon says about itself.
+#
+# WITHOUT IT THE DAEMON IS SILENT, not merely quiet. Its startup, its device
+# enumeration, its sane_init and sane_exit calls, the SANE layer's own
+# errors and its reload accounting all go to std::clog, and server.cpp does
+#
+#   if (debug != "true")
+#     std::clog.rdbuf(nullptr);
+#
+# before any of it is written, then points sanecpp's log at the same buffer.
+# So "journalctl -u airsaned" on a default install carries systemd's lines
+# and nothing else: no "listening on", no "found:", no "startup took", no
+# complaint from a backend that failed. Confirmed on acermagic 2026-12-11
+# while chasing the descriptor leak above - zero journal matches for lines
+# that certainly happened - after hours spent inferring from /proc what one
+# log line would have said.
+#
+# IT TAKES A DROP-IN, not an entry in /etc/default/airsane. The shipped unit
+# names eighteen options in its ExecStart and --debug is not one of them,
+# and systemd cannot append an argument to an ExecStart, so turning this on
+# means restating the whole command line. The task does that by reading the
+# shipped line rather than carrying a copy of it.
+#
+# False by default because the logging is per-request and this is a service
+# rather than a command. Turn it on while something is wrong and off again
+# afterwards. printing_airsane_access_log above answers a different
+# question: it records what clients asked for, this records what the daemon
+# did about it.
+printing_airsane_debug: false
 
 # The scanner's "location" string, which clients show beside or instead of
 # the model name. Empty means upstream's behaviour.

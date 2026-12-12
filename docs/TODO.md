@@ -215,3 +215,105 @@ Eight of the 28 push `.github/workflows` files, which is why the token needs
 `python-kasa` and `timesheet`. Without it GitHub refuses those pushes and the
 other twenty keep working, which is the kind of partial failure worth knowing
 in advance.
+
+## Plug `airsaned`'s descriptor leak in its source rather than around it
+
+`airsaned` leaks 75 file descriptors every time it reloads, and the most
+likely fix is one line of its own source: `server/server.cpp` constructs
+`sanecpp::init saneinit` **inside** the reload loop, so every reload tears the
+whole `SANE` layer down and builds it again. Hoisting that object out of the
+loop would make the process hold one `SANE` initialisation for its lifetime
+and give a reload nothing to leak. It is here because testing it needs a
+rebuilt package from the `airsane` repository and a host that can be taken
+down to install it, and because `roles/printing` currently survives the leak
+instead of curing it - `printing_airsane_restart` and
+`printing_airsane_limit_nofile` buy about 870 reloads and a ten-second
+recovery, which is a bandage.
+
+### What is measured
+
+On `acermagic`, 2026-12-11, three `systemctl reload airsaned` against one
+process with all 77 of this host's `SANE` backends enabled:
+
+| after       | descriptors | change |
+| ----------- | ----------- | ------ |
+| at rest     | 120         | -      |
+| one reload  | 195         | +75    |
+| two reloads | 270         | +75    |
+| three       | 345         | +75    |
+
+Of the 75, 74 are an `eventfd` and a `timerfd` each, 37 pairs of them:
+`eventfd` went 44 to 155 and `timerfd` 43 to 154 across the three. One such
+pair is what a `libusb` context holds, and 37 is close to the number of
+USB-capable backends in that list, so what leaks is one `libusb` context per
+USB-capable backend per reload. With `escl` and `airscan` as the only two
+backends the same process sat at 33 descriptors and leaked one a reload.
+
+### What is ruled out
+
+- **The `pixma` broadcast sockets.** The first guess, from the `bjnp` bind
+  errors in the log, and wrong: the process holds no `UDP` socket at all.
+- **The scan path.** Three real scans left the count flat at 120.
+- **Time.** An idle process is flat over a minute; 20 `eSCL` requests changed
+  nothing. Only a reload leaks.
+- **The `mDNS` publisher.** `MdnsPublisher` is a member of `Server`
+  (`server/server.h`), so its `avahi_threaded_poll` is created once for the
+  process and not once per reload.
+
+### Why the loop is the suspect
+
+`sanecpp` reference-counts the initialisation (`sanecpp/sanecpp.cpp`, around
+lines 90 to 121): the first `init` object calls `sane_init` and the last one
+destroyed calls `sane_exit`. The loop in `Server::run` creates one per
+iteration, and upstream means it to - the declaration carries the comment
+`init/deinit after every iteration of the do/while loop`.
+
+`sane_exit` in the `dll` backend unloads the backend libraries it opened. A
+backend whose own `sane_exit` does not release its `libusb` context therefore
+leaves that context, and the two descriptors it owns, with the code that
+could have freed them unloaded from the process - and the next `sane_init`
+loads a fresh copy with fresh static state, which allocates another. That
+accounts for the exact shape of the measurement: per backend, per reload,
+never released, invisible to anything that only watches sockets.
+
+If that is what is happening, the underlying fault is in `sane-backends`,
+either an unbalanced `sanei_usb_init` count or the `dlclose` in `dll`. This
+estate does not package `sane-backends`, and the one-line change on the
+`AirSane` side removes the leak without needing it, so take that route even
+though upstream is probably also at fault. Report it upstream either way.
+
+### Confirm before changing anything
+
+`printing_airsane_debug` exists now, and this is what it is for. `sanecpp`
+logs the literal lines `sane_init(nullptr, nullptr)` and `sane_exit()` when
+it makes those calls, and nothing reaches the journal without that variable
+set, so one reload with it true settles whether the cycle happens per reload
+and whether `sane_exit` really runs. Do that first: the whole theory above
+rests on behaviour inferred from `/proc`.
+
+### What the fix has to survive
+
+- **`dll.conf` is read at `sane_init`.** Holding one initialisation for the
+  process means a change to the enabled backend list needs a restart rather
+  than a reload. `roles/printing` already notifies a restart when it edits
+  that file, so nothing in this repository regresses, but say so in the
+  patch.
+- **A scanner plugged in later must still be found.** The reload exists to
+  pick up `hotplug` events. Most backends enumerate again in
+  `sane_get_devices`, which
+  still runs per reload, but this needs testing with a `USB` scanner rather
+  than reasoning: unplug it, reload, plug it in, reload, confirm it comes
+  back.
+- **The teardown `SEGV` is separate.** `airsaned` also crashes in
+  `std::thread::join` on the way out, which is why the package stops it with
+  `SIGKILL`. Fixing the leak removes the thing that triggers that crash most
+  often; it does not fix the crash.
+
+### How it would ship
+
+`debian/source/format` in the `airsane` repository is `3.0 (quilt)` and there
+are no patches yet, so this would be that repository's first - `debian/patches`
+with a `series` file, a `DEP-3` header naming the upstream report, and the
+`CI` workflow there publishing the rebuilt package to the registry. Then
+`roles/printing` can drop `printing_airsane_limit_nofile` back to the
+package's own value, and `printing_airsane_restart` stays on its own merits.

@@ -587,6 +587,91 @@
         mode: "u=rw,g=r,o=r"
       notify: "Restart airsaned"
 
+    - name: "Read the ExecStart the airsane package ships"
+      # Only when debug logging is wanted, because this is the input to a
+      # drop-in that RESTATES airsaned's whole command line, and a host that
+      # does not need the logging should not have its command line rewritten
+      # by this role at all.
+      #
+      # failed_when is false so that a dry run against a host where the
+      # package is not installed yet reports what it would do instead of
+      # stopping here; the assertion below is what catches a real run.
+      ansible.builtin.slurp:
+        src: "/usr/lib/systemd/system/airsaned.service"
+      register: "printing_airsane_unit"
+      failed_when: false
+      when: "printing_airsane_debug | bool"
+
+    - name: "Find the ExecStart the airsane package ships"
+      ansible.builtin.set_fact:
+        printing_airsane_exec_start: >-
+          {{ (printing_airsane_unit.content | default('') | b64decode).splitlines()
+             | select('match', '^ExecStart=/\S*/airsaned ')
+             | map('regex_replace', '^ExecStart=', '')
+             | first | default('') }}
+      when: "printing_airsane_debug | bool"
+
+    - name: "Require a shipped ExecStart to extend before overriding it"
+      # A drop-in that cleared ExecStart and could not restate it would start
+      # airsaned with --debug and nothing else: no interface, no port, no
+      # access file. Better to stop the converge than to publish a scanner to
+      # everybody because the access list was never passed.
+      ansible.builtin.assert:
+        that: "printing_airsane_exec_start | length > 0"
+        fail_msg: >-
+          printing_airsane_debug is true but no "ExecStart=/.../airsaned"
+          line was found in /usr/lib/systemd/system/airsaned.service, so
+          there is nothing for the --debug drop-in to extend. Either the
+          airsane package is not installed or it changed the shape of the
+          unit.
+        quiet: true
+      when:
+        - "printing_airsane_debug | bool"
+        - "not ansible_check_mode"
+
+    - name: "Pass --debug to airsaned so its own logging reaches the journal"
+      # See printing_airsane_debug in this role's defaults for why nothing
+      # airsaned says reaches the journal without this.
+      ansible.builtin.copy:
+        content: |
+          # Managed by Ansible (roles/printing). Present only while
+          # printing_airsane_debug is true; the role removes it otherwise.
+          #
+          # systemd cannot APPEND an argument to an ExecStart - a drop-in
+          # either replaces the whole command line or leaves it alone - so
+          # the empty ExecStart= below discards the one the package shipped,
+          # and the line after it is that same line with --debug=true added.
+          #
+          # THAT LINE IS READ OFF THE SHIPPED UNIT at converge time rather
+          # than copied into the role. It names eighteen options in six
+          # hundred characters, and a copy in the role would go stale
+          # silently the day the package grew a nineteenth.
+          #
+          # The "=true" is not optional. AirSane accepts only --name=value: a
+          # bare --debug makes it print "missing argument for option
+          # --debug", fall through to its usage text, and not start.
+          [Service]
+          ExecStart=
+          ExecStart={{ printing_airsane_exec_start }} --debug=true
+        dest: "/etc/systemd/system/airsaned.service.d/debug-logging.conf"
+        owner: "root"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+      when:
+        - "printing_airsane_debug | bool"
+        - "printing_airsane_exec_start | length > 0"
+      notify: "Restart airsaned"
+
+    - name: "Stop overriding airsaned's command line when debug is off"
+      # Turning printing_airsane_debug back off has to remove the file, not
+      # just stop writing it: a drop-in nobody manages any more would keep
+      # pinning the command line that was shipped when it was written.
+      ansible.builtin.file:
+        path: "/etc/systemd/system/airsaned.service.d/debug-logging.conf"
+        state: "absent"
+      when: "not printing_airsane_debug | bool"
+      notify: "Restart airsaned"
+
     - name: "Enable and start airsaned"
       # The package deliberately does not enable it on install - see
       # override_dh_installsystemd in the airsane repository's debian/rules -
