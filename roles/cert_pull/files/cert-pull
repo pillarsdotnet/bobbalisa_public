@@ -1,0 +1,142 @@
+#!/bin/bash
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+# Managed by ansible, roles/cert_pull. Local edits are overwritten.
+#
+# Fetch one domain's certificate from the host that renews it and install it
+# here, reloading a service only when the pair actually changed.
+#
+#   cert-pull <domain>
+#
+# Configuration comes from /etc/cert-pull.d/<domain>.conf, never from the
+# command line beyond the domain itself, so an instantiated systemd unit needs
+# no arguments it could get wrong.
+#
+# WHY THE CERTIFICATE IS NOT RENEWED ON THIS HOST
+#
+# The router owns every renewal: acme.sh there proves each name by DNS-01
+# against our own knot primary, which needs no inbound port and no web server
+# on the router. This host only presents the result. That matters because the
+# house forwards 80 and 443 to ONE host, so an http-01 challenge aimed at any
+# other name cannot be answered where it arrives - and dns-01 keeps working
+# when those forwards move again. See /etc/acme/README on the router.
+#
+# WHY THIS PULLS RATHER THAN THE ROUTER PUSHING
+#
+# A push would need a credential on the router that can write into this host.
+# This way the router holds nothing, and the key used here is pinned by
+# command= in its authorized_keys entry to a script that prints two PEMs - so
+# it cannot read another file, open a shell, or forward a port. Verified
+# 2026-12-02 against the TSIG key, a shell and a -L forward, all refused.
+#
+# ONE EXPORTER PER CERTIFICATE on the router, so a key authorised for one name
+# cannot print another's private key. That is why the remote command takes no
+# argument: an argument would come from the client.
+#
+# EVERY PEM IS VALIDATED BEFORE IT REPLACES A WORKING ONE
+#
+# nginx will not start without a usable certificate and key, and this runs
+# unattended on a timer. A truncated fetch that overwrote a good pair would
+# take the site down at the next reload with nothing to roll back to, so
+# nothing is installed until it has parsed, matched and dated correctly.
+set -euo pipefail
+
+DOMAIN="${1:-}"
+[ -n "$DOMAIN" ] || { printf 'cert-pull: usage: cert-pull <domain>\n' >&2; exit 2; }
+
+die() { printf 'cert-pull[%s]: %s\n' "$DOMAIN" "$*" >&2; exit 1; }
+log() { printf '%s\n' "$*"; }
+
+CONF="/etc/cert-pull.d/$DOMAIN.conf"
+[ -r "$CONF" ] || die "no readable configuration at $CONF"
+# shellcheck source=/dev/null
+. "$CONF"
+
+: "${REMOTE:?$CONF sets no REMOTE}"
+: "${KEY:?$CONF sets no KEY}"
+RELOAD="${RELOAD:-}"
+
+DEST="/etc/ssl/$DOMAIN"
+[ -d "$DEST" ] || die "$DEST does not exist"
+
+# The host key is pinned HERE rather than in root's known_hosts, and that is a
+# bug fix rather than a preference. The unit runs with ProtectHome=true, so
+# /root is not visible to it at all - ssh finds no known_hosts, and with
+# StrictHostKeyChecking=yes it refuses. The result was a timer that had never
+# succeeded and would have failed at its first firing with "No ED25519 host
+# key is known", while a converge running the same script as root worked
+# perfectly, because ansible is not sandboxed. Found 2026-12-12 on the library
+# pull, before its first firing. This file is inside DEST, which the unit can
+# read.
+KNOWN_HOSTS="$DEST/known_hosts"
+[ -r "$KNOWN_HOSTS" ] || die "no pinned host key at $KNOWN_HOSTS"
+
+CERT="$DEST/fullchain.pem"
+PKEY="$DEST/privkey.pem"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# BatchMode so a prompt fails instead of hanging a timer unit forever.
+ssh -i "$KEY" \
+    -o BatchMode=yes \
+    -o ConnectTimeout=15 \
+    -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$KNOWN_HOSTS" \
+    -o IdentitiesOnly=yes \
+    "$REMOTE" > "$work/payload" \
+  || die "could not fetch the certificate from $REMOTE"
+
+# The export prints the two PEMs with markers.
+grep -q '^===FULLCHAIN===$' "$work/payload" \
+  || die "payload has no ===FULLCHAIN=== marker (got $(wc -c < "$work/payload") bytes)"
+grep -q '^===PRIVKEY===$' "$work/payload" \
+  || die "payload has no ===PRIVKEY=== marker"
+
+sed -n '/^===FULLCHAIN===$/,/^===PRIVKEY===$/p' "$work/payload" \
+  | sed '1d;$d' > "$work/fullchain.pem"
+sed -n '/^===PRIVKEY===$/,$p' "$work/payload" | sed '1d' > "$work/privkey.pem"
+
+[ -s "$work/fullchain.pem" ] || die "the fetched certificate is empty"
+[ -s "$work/privkey.pem" ]   || die "the fetched key is empty"
+
+openssl x509 -noout -in "$work/fullchain.pem" 2>/dev/null \
+  || die "the fetched certificate does not parse as x509"
+openssl pkey -noout -in "$work/privkey.pem" 2>/dev/null \
+  || die "the fetched key does not parse"
+
+# A cert and a key that do not belong together parse perfectly well on their
+# own, and nginx only finds out at reload.
+cert_pub=$(openssl x509 -noout -pubkey -in "$work/fullchain.pem")
+key_pub=$(openssl pkey -pubout -in "$work/privkey.pem")
+[ "$cert_pub" = "$key_pub" ] \
+  || die "the fetched key does not match the fetched certificate"
+
+openssl x509 -noout -checkend 0 -in "$work/fullchain.pem" >/dev/null \
+  || die "the fetched certificate has already expired"
+
+# Guards against being pointed at the wrong host's certificate - the single
+# cheapest protection against a mixed-up exporter or conf file.
+openssl x509 -noout -ext subjectAltName -in "$work/fullchain.pem" \
+  | grep -qF "DNS:$DOMAIN" \
+  || die "the fetched certificate does not cover $DOMAIN"
+
+if [ -f "$CERT" ] && cmp -s "$work/fullchain.pem" "$CERT" \
+   && [ -f "$PKEY" ] && cmp -s "$work/privkey.pem" "$PKEY"; then
+  log "unchanged, expires $(openssl x509 -noout -enddate -in "$CERT" | cut -d= -f2)"
+  exit 0
+fi
+
+install -o root -g root -m 0644 "$work/fullchain.pem" "$CERT"
+install -o root -g root -m 0600 "$work/privkey.pem" "$PKEY"
+log "installed a new certificate, expires $(openssl x509 -noout -enddate -in "$CERT" | cut -d= -f2)"
+
+# Only if the service is actually running it: on the first run the vhost that
+# names these paths does not exist yet, and a reload would fail on the missing
+# one.
+if [ -n "$RELOAD" ] && systemctl is-active --quiet "$RELOAD"; then
+  if [ "$RELOAD" = "nginx" ] && ! nginx -t 2>/dev/null; then
+    die "new certificate installed but nginx rejects its configuration"
+  fi
+  systemctl reload "$RELOAD"
+  log "reloaded $RELOAD"
+fi

@@ -1,0 +1,22 @@
+#!/bin/sh
+# {{ ansible_managed }}
+#
+# Forced command for {{ item.domain }}'s certificate pull.
+#
+# Prints the {{ item.domain }} certificate and its key and NOTHING else,
+# whatever command the client actually sent: the authorized_keys entry pins
+# this script, so the key that calls it cannot read another file, open a
+# shell, or forward a port.
+#
+# Two concatenated PEMs with markers rather than a tar, because busybox tar
+# does not dereference the symlinks in /etc/ssl/acme and the puller has to
+# validate each half with openssl before installing it anyway.
+#
+# One script per certificate, so a key authorised for one name cannot print
+# another. That is the whole reason this is not a single script taking the
+# name as an argument: the argument would come from the client.
+set -e
+printf '===FULLCHAIN===\n'
+cat {{ item.fullchain | default('/etc/ssl/acme/' + item.domain + '.fullchain.crt') }}
+printf '===PRIVKEY===\n'
+cat {{ item.privkey | default('/etc/ssl/acme/' + item.domain + '.key') }}

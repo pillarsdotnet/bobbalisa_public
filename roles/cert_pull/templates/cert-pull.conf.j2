@@ -1,0 +1,9 @@
+# {{ ansible_managed }}
+#
+# Read by /usr/local/sbin/cert-pull for {{ item.domain }}. The certificate
+# lands in /etc/ssl/{{ item.domain }}, which is not configurable: the unit is
+# instantiated per domain and its ReadWritePaths is derived from the instance
+# name, so a destination that did not match would be read-only to the unit.
+REMOTE={{ item.remote | quote }}
+KEY={{ item.key | quote }}
+RELOAD={{ item.reload | default('nginx') | quote }}

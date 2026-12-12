@@ -169,5 +169,15 @@ openwrt_router_acme_packages:
 # Vaulted in host_vars. Its counterpart is on the knot primary, scoped by ACL
 # to the single TXT name - deliberately not the shared key that could prove
 # every name in the zone, which is too much for an edge device.
-openwrt_router_acme_tsig_key: ""
-openwrt_router_acme_tsig_path: "/etc/acme/nsupdate-books.key"
+# One entry per certificate: {path, content}. The content is a TSIG key file
+# for nsupdate; the path must match the NSUPDATE_KEY credential in the
+# matching acme uci section. Vaulted in host_vars, because /etc/acme survives
+# a sysupgrade while the packages that use it do not - so a reflashed device
+# has the key and no way to renew with it, and this is the copy that puts it
+# back.
+openwrt_router_acme_tsig_keys: []
+# One entry per certificate this router hands to another host:
+#   {name, domain} and optionally {fullchain, privkey}
+# Each becomes /etc/acme/<name>-cert-export, the forced command an
+# authorized_keys entry pins a pulling host's key to.
+openwrt_router_acme_exports: []

@@ -52,6 +52,13 @@
     # roles/forgejo/defaults/main.yml. Tagged because a migration is a
     # sequence of deliberate steps - restore, then certificate, then runner -
     # and each wants re-running without the rest of a setup pass.
+    # BEFORE the roles whose vhosts name a pulled certificate, so the pair is
+    # on disk when nginx is first asked to read it. The pull script reloads
+    # nginx only when it is already running, so the ordering costs nothing on
+    # a first converge and matters on every later one.
+    - role: "cert_pull"
+      tags: ["cert_pull", "certs"]
+
     - role: "forgejo"
       tags: ["forgejo"]
     # Tagged for the same reason as fileserver below: moving the printer to

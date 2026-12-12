@@ -1,0 +1,207 @@
+---
+# Fetch certificates from the host that renews them. See files/cert-pull for
+# why the renewal lives there and the pull lives here.
+
+- name: "Require the values a pull cannot be built without"
+  ansible.builtin.assert:
+    fail_msg: >-
+      Every cert_pull_certificates entry needs domain, remote and key. remote is
+      user@host for the renewing host, and its authorized_keys entry must pin
+      that user to the exporter for exactly this domain.
+    quiet: true
+    that:
+      - "item.domain | default('') | length > 0"
+      - "item.remote | default('') | length > 0"
+      - "item.key | default('') | length > 0"
+      - "'@' in item.remote | default('')"
+  loop: "{{ cert_pull_certificates }}"
+  loop_control:
+    label: "{{ item.domain | default('(no domain)') }}"
+
+# 0750, not 0755: privkey.pem is 0600 inside it, but the directory listing
+# itself says which names this host holds a key for, and nothing but root
+# needs to read it. nginx opens the files as root before dropping privilege.
+- name: "Create the directories the certificates land in"
+  ansible.builtin.file:
+    group: "root"
+    mode: "0750"
+    owner: "root"
+    path: "/etc/ssl/{{ item.domain }}"
+    state: "directory"
+  loop: "{{ cert_pull_certificates }}"
+  loop_control:
+    label: "{{ item.domain }}"
+
+# ONE KEY PER CERTIFICATE, so a key that leaks prints one name's certificate
+# and not every name this host serves. The private half never leaves here.
+- name: "Create the key each pull authenticates with"
+  ansible.builtin.command:
+    argv:
+      - "ssh-keygen"
+      - "-t"
+      - "ed25519"
+      - "-N"
+      - ""
+      - "-C"
+      - "cert-pull {{ item.domain }}@{{ inventory_hostname }}"
+      - "-f"
+      - "{{ item.key }}"
+    creates: "{{ item.key }}"
+  loop: "{{ cert_pull_certificates }}"
+  loop_control:
+    label: "{{ item.domain }}"
+
+- name: "Read the public halves back"
+  ansible.builtin.slurp:
+    src: "{{ item.key }}.pub"
+  loop: "{{ cert_pull_certificates }}"
+  loop_control:
+    label: "{{ item.domain }}"
+  register: "cert_pull_pubkeys"
+
+# Printed every run, not just the first: this is the only place the line to
+# install on the renewing host appears, and the run that needs it is usually
+# the one where the pull has just failed.
+- name: "Publish what to authorise on the renewing host"
+  ansible.builtin.debug:
+    msg: >-
+      {{ item.item.domain }}: on {{ item.item.remote.split('@') | last }}, add to
+      {{ item.item.remote.split('@') | first }}'s authorized_keys -
+      restrict,command="/etc/acme/{{ item.item.exporter | default(item.item.domain.split('.') | first) }}-cert-export"
+      {{ item.content | b64decode | trim }}
+  loop: "{{ cert_pull_pubkeys.results }}"
+  loop_control:
+    label: "{{ item.item.domain }}"
+
+# Pinned into the certificate directory and NOT /root/.ssh/known_hosts,
+# because the unit runs with ProtectHome=true and cannot see /root at all.
+# See the same note in files/cert-pull.
+- name: "Read the renewing host's key"
+  ansible.builtin.command:
+    argv:
+      - "ssh-keyscan"
+      - "-t"
+      - "ed25519"
+      - "{{ item.remote.split('@') | last }}"
+  changed_when: false
+  loop: "{{ cert_pull_certificates }}"
+  loop_control:
+    label: "{{ item.domain }}"
+  register: "cert_pull_hostkeys"
+
+- name: "Pin it where the sandboxed unit can read it"
+  ansible.builtin.copy:
+    content: "{{ item.stdout }}\n"
+    dest: "/etc/ssl/{{ item.item.domain }}/known_hosts"
+    group: "root"
+    mode: "0644"
+    owner: "root"
+  loop: "{{ cert_pull_hostkeys.results }}"
+  loop_control:
+    label: "{{ item.item.domain }}"
+
+- name: "Install the pull script"
+  ansible.builtin.copy:
+    dest: "/usr/local/sbin/cert-pull"
+    group: "root"
+    mode: "0755"
+    owner: "root"
+    src: "cert-pull"
+
+- name: "Create the directory the pull configurations live in"
+  ansible.builtin.file:
+    group: "root"
+    mode: "0755"
+    owner: "root"
+    path: "/etc/cert-pull.d"
+    state: "directory"
+
+- name: "Install each pull's configuration"
+  ansible.builtin.template:
+    dest: "/etc/cert-pull.d/{{ item.domain }}.conf"
+    group: "root"
+    mode: "0644"
+    owner: "root"
+    src: "cert-pull.conf.j2"
+  loop: "{{ cert_pull_certificates }}"
+  loop_control:
+    label: "{{ item.domain }}"
+
+# Instantiated, so one pair of unit files serves every certificate and the
+# instance name carries the domain into both ExecStart and ReadWritePaths.
+- name: "Install the pull unit and its timer"
+  ansible.builtin.template:
+    dest: "/etc/systemd/system/{{ item }}"
+    group: "root"
+    mode: "0644"
+    owner: "root"
+    src: "{{ item }}.j2"
+  loop:
+    - "cert-pull@.service"
+    - "cert-pull@.timer"
+  notify: "Reload systemd for cert-pull"
+
+- name: "Enable each timer"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    enabled: true
+    name: "cert-pull@{{ item.domain }}.timer"
+    state: "started"
+  loop: "{{ cert_pull_certificates }}"
+  loop_control:
+    label: "{{ item.domain }}"
+
+# Run it now rather than waiting for the timer, and do not fail the play on it:
+# the first converge for a new name cannot succeed until its public half is
+# authorised on the renewing host, and the debug above says how.
+- name: "Pull each certificate now"
+  ansible.builtin.command:
+    argv:
+      - "/usr/local/sbin/cert-pull"
+      - "{{ item.domain }}"
+  # changed_when: false, because a loop's own register is not populated while
+  # that loop is still running - referring to cert_pull_run here reads an
+  # undefined variable on every iteration. What each run did is reported by
+  # the debug below, which reads the register after the task completes.
+  changed_when: false
+  failed_when: false
+  loop: "{{ cert_pull_certificates }}"
+  loop_control:
+    label: "{{ item.domain }}"
+  register: "cert_pull_run"
+
+- name: "Report what each pull did"
+  ansible.builtin.debug:
+    msg: >-
+      {{ item.item.domain }}: rc={{ item.rc }}
+      {{ item.stdout | default('') | trim }}
+      {{ item.stderr | default('') | trim }}
+  loop: "{{ cert_pull_run.results }}"
+  loop_control:
+    label: "{{ item.item.domain }}"
+
+- name: "Refuse a pull that did not work"
+  ansible.builtin.assert:
+    fail_msg: >-
+      A certificate pull failed. In order of likelihood: its public half is not
+      yet in the renewing host's authorized_keys, pinned by command= to that
+      name's exporter; the exporter does not exist there; the certificate has
+      not been issued there yet; or the pinned host key is stale because the
+      renewing host was rebuilt.
+    quiet: true
+    that:
+      - "item.rc == 0"
+  loop: "{{ cert_pull_run.results }}"
+  loop_control:
+    label: "{{ item.item.domain }}"
+
+# LAST, deliberately: it runs only once the pulls above have been asserted to
+# work. Turning off the old renewal before proving the new one is how a host
+# ends up with neither.
+- name: "Stop certbot renewing what this host now pulls"
+  ansible.builtin.systemd_service:
+    enabled: false
+    masked: true
+    name: "certbot.timer"
+    state: "stopped"
+  when: "cert_pull_mask_certbot_timer | bool"

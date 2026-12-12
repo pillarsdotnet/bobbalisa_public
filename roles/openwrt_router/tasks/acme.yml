@@ -28,15 +28,45 @@
 
 # Under /etc/acme and not /usr/local, because keep.d preserves the former and
 # not the latter: a sysupgrade would take the export script with it and
-# the workstation's pull would start failing with no local change to explain it.
-- name: "Install the TSIG key the challenge is answered with"
+# the puller would start failing with no local change to explain it.
+#
+# ONE KEY PER CERTIFICATE, which is why this is a list. Each one's counterpart
+# on the knot primary is scoped by ACL to a single challenge TXT name, so a
+# key read off this device can prove exactly one name. A shared key would let
+# an edge device prove every name in the zone, and knot authorises an update
+# when ANY acl entry matches the presenting key - so "shared" means "as broad
+# as the widest acl naming it".
+- name: "Install the TSIG keys the challenges are answered with"
   community.openwrt.copy:
-    content: "{{ openwrt_router_acme_tsig_key }}"
-    dest: "{{ openwrt_router_acme_tsig_path }}"
+    content: "{{ item.content }}"
+    dest: "{{ item.path }}"
     group: "root"
     mode: "0600"
     owner: "root"
+  loop: "{{ openwrt_router_acme_tsig_keys }}"
+  loop_control:
+    label: "{{ item.path }}"
   no_log: true
+
+# One forced-command exporter per certificate. These used to be hand-placed,
+# which keep.d preserves and a rebuild does not reproduce - so a reflashed
+# device kept the certificate and lost the only way to hand it over.
+#
+# RENDERED HERE AND PUSHED AS CONTENT, not ansible.builtin.template, which
+# needs an interpreter on the target: this device has no python3 and the whole
+# role is built on community.openwrt.* for that reason. The builtin module
+# fails with "/usr/bin/python3: not found" at the stat, before it writes
+# anything.
+- name: "Install the certificate exporters the pulls are pinned to"
+  community.openwrt.copy:
+    content: "{{ lookup('ansible.builtin.template', 'cert-export.j2') }}"
+    dest: "/etc/acme/{{ item.name }}-cert-export"
+    group: "root"
+    mode: "0755"
+    owner: "root"
+  loop: "{{ openwrt_router_acme_exports }}"
+  loop_control:
+    label: "{{ item.name }}"
 
 # NSUPDATE_ZONE must NOT be fully qualified. The acme.sh hook writes
 # `zone ${NSUPDATE_ZONE}.` and appends its own dot, so a trailing dot in the

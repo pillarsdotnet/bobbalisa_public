@@ -9,3 +9,9 @@
   ansible.builtin.systemd_service:
     name: "nginx"
     state: "reloaded"
+
+# Only ever fires when the retired certificate pull's units are removed, so
+# that systemd stops listing a timer whose files are gone.
+- name: "Reload systemd for calibre"
+  ansible.builtin.systemd_service:
+    daemon_reload: true

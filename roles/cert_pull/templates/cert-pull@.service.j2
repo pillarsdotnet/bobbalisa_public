@@ -1,0 +1,34 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Pull %i's certificate from the host that renews it
+Documentation=file:///usr/local/sbin/cert-pull
+# Without the network the fetch fails and the unit just retries on the timer,
+# but ordering after it keeps the boot-time run from failing for no reason.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cert-pull %i
+# The script replaces a working certificate only after validating the new one,
+# so a failure here means the old pair is still in place and the service is
+# still serving. Loud in the journal, harmless to the site.
+StandardOutput=journal
+StandardError=journal
+
+# It reads one key, writes one directory and reloads one service.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# ProtectHome HIDES /root, which is why the pinned host key lives in the
+# certificate directory and not in root's known_hosts. A pull configured the
+# other way round never succeeds, and fails only at its first unattended
+# firing - long after a converge that ran the same script unsandboxed.
+ProtectHome=true
+ReadWritePaths=/etc/ssl/%i
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+MemoryDenyWriteExecute=true

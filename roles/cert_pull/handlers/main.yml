@@ -1,0 +1,6 @@
+---
+# Fires when the instantiated unit files change, so systemd reads them before
+# the timer is enabled.
+- name: "Reload systemd for cert-pull"
+  ansible.builtin.systemd_service:
+    daemon_reload: true

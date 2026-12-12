@@ -1,0 +1,35 @@
+---
+# Certificates this host fetches from the host that renews them. One entry per
+# name:
+#
+#   - domain: "forgejo.bobbalisa.org"
+#     remote: "forgejo-cert-pull@10.0.0.1"
+#     key: "/etc/ssl/forgejo.bobbalisa.org/pull_ed25519"
+#     reload: "nginx"          # optional, defaults to nginx
+#
+# Each lands in /etc/ssl/<domain>/{fullchain.pem,privkey.pem} and gets its own
+# instantiated timer, cert-pull@<domain>.timer.
+#
+# THE PRIVATE KEY IS NOT GENERATED HERE ON PURPOSE. Its public half has to be
+# installed on the renewing host, pinned to that name's exporter by command=,
+# before the pull can work - so the role reports a missing key and what to do
+# about it rather than quietly making one that authorises nothing.
+# Named cert_pull_certificates and not cert_pull, because ansible-lint's
+# var-naming[no-role-prefix] requires a role's variables to carry the role
+# name AND a separator - the bare role name does not satisfy it.
+cert_pull_certificates: []
+cert_pull_on_calendar: "daily"
+
+# Turn off certbot's nightly renewal on a host where every certificate is
+# pulled, and set it only on such a host.
+#
+# MASKED RATHER THAN UNINSTALLED, because certbot is not optional here:
+# python3-certbot-nginx sits in the "common" package group and is the entry
+# that pulls nginx in, so removing it would take nginx off every host in the
+# estate. Masking is also what survives the package being reinstalled or
+# upgraded, which disabling alone does not.
+#
+# Only the TIMER is masked. certbot itself stays usable by hand, which is what
+# you want at three in the morning when the renewing host is the thing that
+# broke.
+cert_pull_mask_certbot_timer: false

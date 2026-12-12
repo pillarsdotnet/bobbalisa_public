@@ -54,4 +54,4 @@
 
     - name: "Configure certificate renewal"
       ansible.builtin.import_tasks: "acme.yml"
-      when: "openwrt_router_acme_tsig_key | length > 0"
+      when: "openwrt_router_acme_tsig_keys | length > 0"
