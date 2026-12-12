@@ -1,0 +1,30 @@
+---
+# The symmetric removal. A host that stops taking snapshots would otherwise
+# keep an hourly timer running against a policy file naming a database that
+# may no longer be there, writing failures into the journal forever.
+#
+# THE SNAPSHOTS THEMSELVES ARE LEFT, and so is the directory. They are the
+# last copy of a database on a host that has just stopped making them, which
+# is the worst possible moment to delete a backup.
+- name: "Check whether the timer is installed"
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/forgejo-db-snapshot.timer"
+  register: "forgejo_db_snapshot_leftover"
+
+- name: "Stop and disable it"
+  ansible.builtin.systemd_service:
+    enabled: false
+    name: "forgejo-db-snapshot.timer"
+    state: "stopped"
+  when: "forgejo_db_snapshot_leftover.stat.exists"
+
+- name: "Remove its units, its policy and its script"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: "absent"
+  loop:
+    - "/etc/systemd/system/forgejo-db-snapshot.timer"
+    - "/etc/systemd/system/forgejo-db-snapshot.service"
+    - "/etc/forgejo-db-snapshot.conf"
+    - "/usr/local/sbin/forgejo-db-snapshot"
+  notify: "Reload systemd for Forgejo"

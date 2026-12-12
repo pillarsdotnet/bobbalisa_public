@@ -1,0 +1,13 @@
+# Managed by Ansible (roles/forgejo). Do not edit by hand.
+[Unit]
+Description=Periodic snapshot of the forge database
+
+[Timer]
+OnCalendar={{ forgejo_db_snapshot_calendar }}
+# Persistent, so a host that was off over the scheduled time takes one at the
+# next boot rather than waiting for the following period.
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

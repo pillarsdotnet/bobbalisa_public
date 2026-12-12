@@ -45,7 +45,7 @@
 
     logging = systemd
     log level = 1
-{% for share in fileserver_shares %}
+{% for share in fileserver_shares if share.export | default(true) %}
 
 [{{ share.name }}]
 {% if share.comment is defined %}

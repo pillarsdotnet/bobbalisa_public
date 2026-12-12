@@ -1,0 +1,99 @@
+#!/bin/bash
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+#
+# Keep one consistent, verified copy of the forge's database outside the live
+# data directory, for a backup host to pull.
+#
+# WHY NOT JUST RSYNC THE DATABASE. Because it would not work, and it would
+# not look like it was not working. The forge runs SQLite in WAL mode: at any
+# instant the committed state is spread across forgejo.db and forgejo.db-wal,
+# and a file-by-file copy reads them at different moments. The result opens,
+# serves, and is missing or duplicating whatever was in flight - a backup that
+# restores cleanly into a subtly wrong forge. Measured on this estate: the
+# write-ahead log stood at 7.1 MiB beside a 68 MiB database, and was still
+# 7.1 MiB after a clean stop.
+#
+# VACUUM INTO is the answer rather than a file copy or a stop. It runs against
+# the live database, takes SQLite's own read snapshot, and writes a single
+# self-contained file with the WAL already folded in - so the forge never goes
+# down and the output is consistent by construction rather than by timing.
+# It also compacts, which a copy does not.
+#
+# Three interlocks:
+#
+#   - The output is verified before it replaces the previous one. An unverified
+#     backup is worse than none, because it is believed. PRAGMA integrity_check
+#     must say "ok" and the user table must be non-empty: a structurally valid
+#     but empty database passes the first check and fails the second, and that
+#     is exactly what a mid-restore read would produce.
+#
+#   - The rename is last, so the published file is only ever a complete,
+#     verified snapshot. An interrupted run leaves a dot-prefixed temporary
+#     that the next run removes, and the previous good snapshot stays in place.
+#
+#   - Anything but SQLite is refused outright rather than half-handled.
+#     VACUUM INTO is a SQLite statement; on Postgres this script would exit 0
+#     having done nothing, which is the failure mode worth avoiding most.
+set -euo pipefail
+
+conf="/etc/forgejo-db-snapshot.conf"
+APP_INI="/etc/forgejo/app.ini"
+OUT_DIR="/var/backups/forgejo"
+OUT_NAME="forgejo.db"
+OUT_GROUP="backup"
+OUT_MODE="0640"
+# shellcheck source=/dev/null
+[ -r "$conf" ] && . "$conf"
+
+log() {
+  logger -t forgejo-db-snapshot -- "$*" || true
+  printf 'forgejo-db-snapshot: %s\n' "$*"
+}
+
+die() { log "ERROR: $*"; exit 1; }
+
+[ -r "$APP_INI" ] || die "$APP_INI is not readable"
+
+# Read the [database] section rather than trusting a variable to have been
+# kept in step with it. The forge's own configuration is the only authority on
+# where its database is, and a restore from a dump brings its own app.ini.
+db_type="$(awk -F= '/^[[:space:]]*\[/{s=$0} s ~ /\[database\]/ && /^[[:space:]]*DB_TYPE[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' "$APP_INI")"
+db_path="$(awk -F= '/^[[:space:]]*\[/{s=$0} s ~ /\[database\]/ && /^[[:space:]]*PATH[[:space:]]*=/{sub(/^[^=]*=[[:space:]]*/,""); gsub(/[[:space:]]*$/,""); print; exit}' "$APP_INI")"
+
+[ -n "$db_type" ] || die "could not read DB_TYPE from $APP_INI"
+if [ "$db_type" != "sqlite3" ]; then
+  die "DB_TYPE is '$db_type', not sqlite3. VACUUM INTO is a SQLite statement; this host needs a dump tool for its engine instead, and doing nothing quietly would be worse than failing."
+fi
+[ -n "$db_path" ] || die "could not read PATH from $APP_INI"
+[ -r "$db_path" ] || die "$db_path is not readable"
+
+mkdir -p -- "$OUT_DIR"
+chgrp "$OUT_GROUP" "$OUT_DIR" 2>/dev/null || log "WARNING: group $OUT_GROUP does not exist; leaving $OUT_DIR group as is"
+chmod 0750 "$OUT_DIR"
+
+out="$OUT_DIR/$OUT_NAME"
+tmp="$OUT_DIR/.$OUT_NAME.partial"
+rm -f -- "$tmp"
+
+# VACUUM INTO refuses to overwrite, which is why the temporary is removed
+# first rather than truncated.
+sqlite3 "file:$db_path?mode=ro" "VACUUM INTO '$tmp'" \
+  || die "VACUUM INTO failed; leaving the previous snapshot in place"
+
+integrity="$(sqlite3 "$tmp" 'PRAGMA integrity_check;' 2>&1 | head -1)"
+if [ "$integrity" != "ok" ]; then
+  rm -f -- "$tmp"
+  die "the snapshot failed integrity_check ($integrity); previous snapshot left in place"
+fi
+
+users="$(sqlite3 "$tmp" 'SELECT count(*) FROM user;' 2>/dev/null || echo 0)"
+if ! [ "$users" -ge 1 ] 2>/dev/null; then
+  rm -f -- "$tmp"
+  die "the snapshot holds $users users, so it is structurally valid and empty; previous snapshot left in place"
+fi
+
+chgrp "$OUT_GROUP" "$tmp" 2>/dev/null || true
+chmod "$OUT_MODE" "$tmp"
+mv -- "$tmp" "$out"
+
+log "wrote $out ($(du -h "$out" | cut -f1), $users users, integrity ok) from $db_path ($(du -h "$db_path" | cut -f1))"

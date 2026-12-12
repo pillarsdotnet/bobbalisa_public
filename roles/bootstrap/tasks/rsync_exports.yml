@@ -1,0 +1,91 @@
+---
+# Serve one or more directories read-only to named keys, for a backup host to
+# pull from.
+#
+# PULL, NOT PUSH, and the direction is the point. The alternative - the host
+# holding the data pushing it to the backup host - needs a credential here
+# that can WRITE over there, so compromising this host would compromise its
+# own backups. Pulling inverts that: the backup host holds the credential,
+# this host holds nothing, and the worst a break-in here achieves is reading
+# files it already had. The backup host's snapshot history is out of reach
+# either way, because it is taken after the copy lands and on the far side.
+#
+# One account serves every export. It needs a real shell - a forced command
+# runs THROUGH the login shell, so nologin would silently defeat the whole
+# mechanism - and it is safe to give it one because every key that can
+# authenticate carries "restrict" and a forced command.
+- name: "Create the rsync export account"
+  ansible.builtin.user:
+    name: "{{ bootstrap_rsync_export_user }}"
+    system: true
+    create_home: true
+    home: "/var/lib/{{ bootstrap_rsync_export_user }}"
+    shell: "/bin/sh"
+    # Supplementary only: the account must not own any of the data it serves,
+    # so that a mistake in a forced command cannot become a write.
+    groups: "{{ bootstrap_rsync_export_groups }}"
+    append: false
+    # No password and no way to set one. The key lines are the only credential.
+    password: "!"
+    comment: "read-only rsync exports for backup pulls"
+  register: "bootstrap_rsync_export_account"
+
+- name: "Ensure rrsync is installed"
+  # dpkg owns it: "rsync: /usr/bin/rrsync". Asserting rather than installing,
+  # because rsync itself is a dependency of far too much to be missing, and a
+  # host where this path is absent is telling us something other than "install
+  # a package".
+  ansible.builtin.stat:
+    path: "/usr/bin/rrsync"
+  register: "bootstrap_rrsync"
+
+- name: "Fail when rrsync is not there to confine the exports"
+  ansible.builtin.assert:
+    that: "bootstrap_rrsync.stat.exists"
+    fail_msg: >-
+      bootstrap_rsync_exports is set but /usr/bin/rrsync does not exist, so
+      there is nothing to confine a pull to one directory. It ships with the
+      rsync package. Without it the forced command would have to be a bare
+      rsync, which places no restriction on the path at all.
+    success_msg: "rrsync is present to confine each export"
+
+- name: "Ensure the export account's .ssh directory exists"
+  ansible.builtin.file:
+    path: "/var/lib/{{ bootstrap_rsync_export_user }}/.ssh"
+    state: "directory"
+    owner: "{{ bootstrap_rsync_export_user }}"
+    group: "{{ bootstrap_rsync_export_account.group | default(omit) }}"
+    mode: "u=rwx,g=,o="
+
+- name: "Authorise each export to exactly one key and one tree"
+  ansible.builtin.template:
+    src: "rsync-export-authorized-keys.j2"
+    dest: "/var/lib/{{ bootstrap_rsync_export_user }}/.ssh/authorized_keys"
+    owner: "{{ bootstrap_rsync_export_user }}"
+    group: "{{ bootstrap_rsync_export_account.group | default(omit) }}"
+    mode: "u=rw,g=,o="
+
+# sshd's AllowUsers, where this estate sets one, would otherwise refuse this
+# account before it ever reached its forced command.
+- name: "Check whether sshd restricts which accounts may connect"
+  ansible.builtin.command:
+    cmd: "sshd -T"
+  changed_when: false
+  failed_when: false
+  register: "bootstrap_sshd_effective"
+
+- name: "Warn when sshd would refuse the export account"
+  ansible.builtin.assert:
+    that: >-
+      bootstrap_sshd_effective.stdout_lines
+      | select('match', '^allowusers ')
+      | list | length == 0
+      or bootstrap_sshd_effective.stdout_lines
+      | select('search', '(?i)^allowusers .*\b' + bootstrap_rsync_export_user + '\b')
+      | list | length > 0
+    fail_msg: >-
+      sshd on this host sets AllowUsers and does not list
+      {{ bootstrap_rsync_export_user }}, so every pull would be refused at
+      authentication with nothing in the backup host's log but "Permission
+      denied". Add the account to that list.
+    success_msg: "sshd will admit the export account"

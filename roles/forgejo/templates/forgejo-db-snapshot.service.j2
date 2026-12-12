@@ -1,0 +1,20 @@
+# Managed by Ansible (roles/forgejo). Do not edit by hand.
+[Unit]
+Description=Write a consistent, verified snapshot of the forge database
+Documentation=man:sqlite3(1)
+# Not After=forgejo.service: the snapshot is taken against the LIVE database
+# and needs no coordination with the forge, which is the whole advantage of
+# VACUUM INTO over stopping it.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/forgejo-db-snapshot
+# Root, to read the forge's data directory and to set the group on the output.
+# The snapshot itself is written 0640 to a group-readable directory, so being
+# root here does not make the result more exposed.
+User=root
+# A vacuum of a 68 MiB database takes seconds. An hour is for the pathological
+# case where the forge is under heavy write load, not for the normal one.
+TimeoutStartSec=1h
+Nice=10
+IOSchedulingClass=idle

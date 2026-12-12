@@ -1,0 +1,12 @@
+# Managed by Ansible (roles/forgejo). Do not edit by hand.
+# Sourced by /usr/local/sbin/forgejo-db-snapshot, so every line must be a
+# bare KEY=value that bash can read.
+APP_INI="{{ forgejo_config_dir }}/app.ini"
+OUT_DIR="{{ forgejo_db_snapshot_dir }}"
+OUT_NAME="{{ forgejo_db_snapshot_name }}"
+# The group that may READ the snapshot. The database carries every account's
+# address and password hash, so the file is 0640 and this group is the whole
+# of who can see it - which is why it is a group the pull account is in
+# rather than the forge's own.
+OUT_GROUP="{{ forgejo_db_snapshot_group }}"
+OUT_MODE="0640"

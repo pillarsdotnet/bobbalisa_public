@@ -41,6 +41,11 @@
   ansible.builtin.include_tasks: "ansible_user.yml"
 - name: "Set up sshd server"
   ansible.builtin.include_tasks: "sshd.yml"
+# After sshd.yml, because the account check reads sshd's effective
+# configuration and wants the current one rather than the previous run's.
+- name: "Serve directories read-only for a backup host to pull"
+  ansible.builtin.include_tasks: "rsync_exports.yml"
+  when: "bootstrap_rsync_exports | length > 0"
 - name: "Workaround systemd deprecation of /run/utmp"
   ansible.builtin.include_tasks: "deprecate_run_utmp.yml"
 - name: "Configure Bluetooth reconnect policy and power management"

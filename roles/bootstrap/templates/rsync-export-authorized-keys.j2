@@ -1,0 +1,19 @@
+# Managed by Ansible (roles/bootstrap). Do not edit by hand.
+#
+# One line per export. Each key may do exactly one thing: serve a read-only
+# rsync of the single tree its forced command names. The whole file is
+# templated rather than line-edited, so an export removed from
+# bootstrap_rsync_exports stops being authorised on the next run.
+{% for export in bootstrap_rsync_exports %}
+
+# {{ export.name }}: {{ export.comment | default('read-only pull of ' + export.path) }}
+#
+# "restrict" turns off everything ssh can otherwise be talked into -
+# forwarding of ports, agents and X11, pty allocation, ~/.ssh/rc - and
+# "command" then replaces whatever the client asked for. rrsync -ro refuses
+# any rsync that would write, and confines every path to the root below, so a
+# client that asks for /etc/shadow is answered with a path error rather than
+# a file. Both halves are needed: the forced command alone would still allow
+# port forwarding, and restrict alone would allow an ordinary shell.
+restrict,command="/usr/bin/rrsync -ro {{ export.path }}" {{ export.key | trim }}
+{% endfor %}

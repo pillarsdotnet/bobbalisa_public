@@ -1,0 +1,20 @@
+# Managed by Ansible (roles/fileserver). Do not edit by hand.
+# Sourced by /usr/local/sbin/fileserver-pull, so every line must be a bare
+# KEY=value that bash can read.
+
+# A job is refused below this much free space on the backup volume.
+MIN_FREE_GB={{ fileserver_pull_min_free_gb }}
+
+# Past this many deletions in one job, rsync stops and the job fails. A mirror
+# has to delete; it does not have to be allowed to empty itself.
+MAX_DELETE={{ fileserver_pull_max_delete }}
+
+SSH_PORT={{ fileserver_pull_ssh_port }}
+KNOWN_HOSTS={{ fileserver_pull_known_hosts }}
+
+# name|user@host|key|share root|destination|comma-separated excludes
+JOBS="
+{% for job in fileserver_pull %}
+{{ job.name }}|{{ job.source }}|{{ job.key }}|{{ (fileserver_shares | selectattr('name', 'equalto', job.share) | first).path | default(fileserver_root + '/' + job.share) }}|{{ (fileserver_shares | selectattr('name', 'equalto', job.share) | first).path | default(fileserver_root + '/' + job.share) }}{{ ('/' + job.subdir) if job.subdir is defined else '' }}|{{ job.exclude | default([]) | join(',') }}
+{% endfor %}
+"

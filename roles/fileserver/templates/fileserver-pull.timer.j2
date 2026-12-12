@@ -1,0 +1,15 @@
+# Managed by Ansible (roles/fileserver). Do not edit by hand.
+[Unit]
+Description=Periodic mirror of other hosts into the backup shares
+
+[Timer]
+OnCalendar={{ fileserver_pull_interval }}
+# Persistent, so a host that was off catches up at boot instead of waiting.
+Persistent=true
+# Spread, because the snapshot timer runs on the same calendar and a pull
+# landing mid-snapshot would be captured half-done. The snapshot is atomic so
+# it would still be consistent, just not complete.
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

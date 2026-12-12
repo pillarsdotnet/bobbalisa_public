@@ -1,0 +1,20 @@
+# Managed by Ansible (roles/fileserver). Do not edit by hand.
+[Unit]
+Description=Mirror directories from other hosts into the backup shares
+Documentation=man:rsync(1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/fileserver-pull
+# Root, so rsync -a can write the ownership the source had and so the private
+# keys can be 0600 root-owned. Nothing here is reachable from the network.
+User=root
+# A first run copies a whole library over the LAN. Later ones copy a delta.
+TimeoutStartSec=6h
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

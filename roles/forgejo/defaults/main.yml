@@ -1079,3 +1079,24 @@ forgejo_nginx_csp_report_only: >-
 # role it reached only the host running the forge, leaving the book library on
 # the other host still advertising "nginx/1.30.4 (Ubuntu)". It now lives in
 # roles/nginx, which runs on both. See nginx_server_tokens there.
+
+# ---------------------------------------------------------------------------
+# A consistent copy of the database, for a backup host to pull
+# ---------------------------------------------------------------------------
+#
+# Off by default. On, a timer writes a single verified file - WAL folded in,
+# integrity checked, compacted - outside the live data directory, and a backup
+# host pulls that file rather than reading the database the forge is using.
+#
+# This is deliberately NOT `forgejo dump`. A dump is the whole instance,
+# repositories and packages and all, and on this estate that is 3 GB a run
+# where the database alone is 68 MB. The repositories are git and exist as
+# clones elsewhere; the database is the part with no second copy anywhere -
+# issues, releases, package metadata, accounts, tokens.
+forgejo_db_snapshot_enabled: false
+forgejo_db_snapshot_dir: "/var/backups/forgejo"
+forgejo_db_snapshot_name: "forgejo.db"
+# The group allowed to READ the snapshot, which is how a pull account sees it
+# without being given the forge's own group. Must exist on the host.
+forgejo_db_snapshot_group: "backup"
+forgejo_db_snapshot_calendar: "hourly"

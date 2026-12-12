@@ -182,3 +182,17 @@ bootstrap_ubuntu_insights_disabled: true
 # setting is the wrong lever - it is global, so allowing one repository to
 # rename itself would allow every Ubuntu mirror to as well.
 bootstrap_apt_releaseinfo_allowed: []
+
+# Directories this host serves read-only over ssh, for a backup host to pull.
+# Empty means the account and its authorisations are never created at all.
+#
+# Each entry: name (a label, used in comments), path (the tree to serve), key
+# (one public key, the whole line), and optionally comment. The key is the
+# PULLER's key - generated on the backup host - and a public key is not a
+# secret, so it belongs in host_vars rather than the vault.
+bootstrap_rsync_exports: []
+bootstrap_rsync_export_user: "rsync-export"
+# Supplementary groups the export account needs to READ the trees above.
+# /srv/calibre is calibre:calibre 0750, so serving it needs group calibre;
+# a snapshot directory written root:backup 0750 needs group backup.
+bootstrap_rsync_export_groups: []

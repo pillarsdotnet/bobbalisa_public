@@ -25,15 +25,25 @@
           - "fileserver_shares | length > 0"
           - "fileserver_users | rejectattr('password', 'defined') | list | length == 0"
           - "fileserver_users | map(attribute='password') | select('equalto', '') | list | length == 0"
+          # rejectattr on export: a share with "export: false" is a managed
+          # subvolume that samba never sees, so it needs no accounts and
+          # naming one would be misleading. Without the reject, map() on
+          # 'users' fails undefined for exactly those entries.
           - >-
-            fileserver_shares | map(attribute='users') | flatten | unique
+            fileserver_shares | rejectattr('export', 'defined')
+            | map(attribute='users') | flatten | unique
             | difference(fileserver_users | map(attribute='name') | list)
             | length == 0
           - >-
-            fileserver_shares | selectattr('ro_users', 'defined')
+            fileserver_shares | rejectattr('export', 'defined')
+            | selectattr('ro_users', 'defined')
             | map(attribute='ro_users') | flatten | unique
             | difference(fileserver_users | map(attribute='name') | list)
             | length == 0
+          # An exported share must still name its accounts.
+          - >-
+            fileserver_shares | rejectattr('export', 'defined')
+            | selectattr('users', 'undefined') | list | length == 0
           # The outer parentheses matter: Jinja binds a filter tighter than
           # "+", so without them the concatenation swallows the comparison and
           # fails with "can only concatenate list (not int) to list".
@@ -195,7 +205,12 @@
         # The first account named by the share. With one account per machine
         # that is simply its owner; a share opened to several relies on the
         # group and the masks in smb.conf instead.
-        owner: "{{ item.users[0] }}"
+        #
+        # A non-exported subvolume has no accounts and is written by root
+        # over ssh rather than by anybody over SMB, so it is owned by root
+        # and read through the group. The directory is still created, which
+        # is the point: btrfs can only snapshot a subvolume.
+        owner: "{{ item.users[0] if item.export | default(true) else 'root' }}"
         group: "{{ fileserver_group }}"
         # Not world-readable: these are backups of somebody's whole machine.
         mode: "0770"
@@ -643,6 +658,195 @@
             enabled: true
             name: "fileserver-snapshot.timer"
             state: "started"
+    # The destination is a share on this host and the source is a tree another
+    # host serves read-only. See files/fileserver-pull for why this is a pull
+    # rather than the source pushing, and for the four interlocks.
+    #
+    # Ordered AFTER the snapshot section above on purpose, and this is not
+    # cosmetic. That section is what converts an empty share directory into a
+    # btrfs subvolume, and this script REFUSES to write into a destination
+    # whose share root is not one - that being the cheap test for "the backup
+    # volume is actually mounted". Run first, every pull on a newly added
+    # share is refused until a second converge.
+    - name: "Mirror directories from other hosts into the shares"
+      when: "fileserver_pull | length > 0"
+      block:
+        - name: "Refuse a pull that names a share this host does not have"
+          ansible.builtin.assert:
+            quiet: true
+            that:
+              - >-
+                fileserver_pull | map(attribute='share') | unique
+                | difference(fileserver_shares | map(attribute='name') | list)
+                | length == 0
+            fail_msg: >-
+              fileserver_pull names a share that is not in fileserver_shares,
+              so the destination directory would be created outside the backup
+              volume and fill the system disk. Add the share first; a share
+              that should not be reachable over SMB takes "export: false".
+            success_msg: "Every pull writes into a share this host manages"
+
+        # Generated HERE, because a pull key is this host's identity and the
+        # source only ever sees its public half. There is a deliberate
+        # chicken-and-egg: the first converge creates the key and then fails
+        # the final assert, because the source has not authorised it yet. The
+        # public keys printed below are what to paste into that host's
+        # bootstrap_rsync_exports. The second converge passes.
+        - name: "Create the directory the pull keys live in"
+          ansible.builtin.file:
+            path: "{{ fileserver_pull_key_dir }}"
+            state: "directory"
+            owner: "root"
+            group: "root"
+            mode: "0700"
+
+        - name: "Generate a key for each pull that has none"
+          ansible.builtin.command:
+            argv:
+              - "ssh-keygen"
+              - "-q"
+              - "-t"
+              - "ed25519"
+              - "-N"
+              - ""
+              - "-C"
+              - "fileserver-pull {{ item.name }}@{{ inventory_hostname }}"
+              - "-f"
+              - "{{ item.key }}"
+            creates: "{{ item.key }}"
+          loop: "{{ fileserver_pull }}"
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: "Read the public halves, to authorise on each source"
+          ansible.builtin.slurp:
+            src: "{{ item.key }}.pub"
+          loop: "{{ fileserver_pull }}"
+          loop_control:
+            label: "{{ item.name }}"
+          register: "fileserver_pull_pubkeys"
+
+        - name: "Show which key each source has to authorise"
+          ansible.builtin.debug:
+            msg: >-
+              {{ item.item.name }} pulls {{ item.item.source }} and presents:
+              {{ item.content | b64decode | trim }}
+          loop: "{{ fileserver_pull_pubkeys.results }}"
+          loop_control:
+            label: "{{ item.item.name }}"
+
+        - name: "Install the pull script"
+          ansible.builtin.copy:
+            src: "fileserver-pull"
+            dest: "/usr/local/sbin/fileserver-pull"
+            owner: "root"
+            group: "root"
+            mode: "0755"
+
+        # No handler: the script sources this on each run, so a changed job or
+        # threshold takes effect at the next firing without restarting anything.
+        - name: "Write the pull policy"
+          ansible.builtin.template:
+            src: "fileserver-pull.conf.j2"
+            dest: "/etc/fileserver-pull.conf"
+            owner: "root"
+            group: "root"
+            mode: "0644"
+
+        # force: false, because this file ACCUMULATES. The first pull pins each
+        # source's host key into it and every later one checks against what is
+        # pinned, so rewriting it each converge would throw that away and make
+        # accept-new mean "trust whatever answers today", every day.
+        - name: "Create the known_hosts the pulls pin their sources against"
+          ansible.builtin.copy:
+            content: >-
+              {{ '# Managed by Ansible (roles/fileserver), then appended to by
+              ssh as each source is first contacted. Do not edit by hand.' }}
+
+            dest: "{{ fileserver_pull_known_hosts }}"
+            force: false
+            owner: "root"
+            group: "root"
+            mode: "0644"
+
+        - name: "Install the pull units"
+          ansible.builtin.template:
+            src: "{{ item }}.j2"
+            dest: "/etc/systemd/system/{{ item }}"
+            owner: "root"
+            group: "root"
+            mode: "0644"
+          loop:
+            - "fileserver-pull.service"
+            - "fileserver-pull.timer"
+          notify: "Reload systemd timers"
+
+        - name: "Enable the pull timer"
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+            enabled: true
+            name: "fileserver-pull.timer"
+            state: "started"
+
+        # Run it here so a converge leaves a MIRROR rather than a schedule. A
+        # host converged and then lost before the first firing would otherwise
+        # have a timer, a key, and no copy of anything - and the configuration
+        # reads identically either way.
+        - name: "Pull once now, so the configuration is proven rather than assumed"
+          ansible.builtin.command:
+            cmd: "/usr/local/sbin/fileserver-pull"
+          changed_when: true
+          failed_when: false
+          register: "fileserver_pull_first"
+
+        - name: "Show what it mirrored"
+          ansible.builtin.debug:
+            msg: "{{ fileserver_pull_first.stdout_lines | default([]) }}"
+
+        - name: "Fail on a pull that could not reach or read its source"
+          ansible.builtin.assert:
+            quiet: true
+            that: "fileserver_pull_first.rc == 0"
+            fail_msg: >-
+              The first pull failed. The usual causes, in order: the source
+              host has not authorised this host's key yet (generate it here,
+              then add it to bootstrap_rsync_exports there), the key is not
+              readable by root, the source's forced command names a different
+              tree, or the backup volume is not mounted. The output above is
+              the script's own log.
+            success_msg: "Every configured pull reached its source and mirrored it"
+
+    # A host that has stopped pulling would otherwise keep an hourly timer
+    # running against a policy naming hosts it no longer backs up, failing into
+    # the journal. THE MIRRORS AND THEIR SNAPSHOTS ARE LEFT ALONE: they are
+    # data, and the moment somebody stops taking a backup is the worst moment
+    # to delete the one they have.
+    - name: "Remove the pull once it is no longer configured"
+      when: "fileserver_pull | length == 0"
+      block:
+        - name: "Check whether the pull timer is installed"
+          ansible.builtin.stat:
+            path: "/etc/systemd/system/fileserver-pull.timer"
+          register: "fileserver_pull_leftover"
+
+        - name: "Stop and disable it"
+          ansible.builtin.systemd_service:
+            enabled: false
+            name: "fileserver-pull.timer"
+            state: "stopped"
+          when: "fileserver_pull_leftover.stat.exists"
+
+        - name: "Remove its units, its policy and its script"
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: "absent"
+          loop:
+            - "/etc/systemd/system/fileserver-pull.timer"
+            - "/etc/systemd/system/fileserver-pull.service"
+            - "/etc/fileserver-pull.conf"
+            - "/usr/local/sbin/fileserver-pull"
+          notify: "Reload systemd timers"
+
 
     # Nothing here is installed on a host that did not ask for it, so the
     # script and its units are absent rather than present and inert.
@@ -706,7 +910,9 @@
         FILESERVER_PASSWORD: >-
           {{ (fileserver_users | selectattr('name', 'equalto', item.users[0])
               | first).password }}
-      loop: "{{ fileserver_shares }}"
+      # Exported shares only: there is no SMB share to list for a managed
+      # subvolume, and no account to list it as.
+      loop: "{{ fileserver_shares | rejectattr('export', 'defined') }}"
       loop_control:
         label: "{{ item.name }}"
       register: "fileserver_listing"

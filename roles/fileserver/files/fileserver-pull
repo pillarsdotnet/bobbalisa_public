@@ -1,0 +1,155 @@
+#!/bin/bash
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+#
+# Mirror a directory from another host into a share on this one.
+#
+# Read /etc/fileserver-pull.conf for the jobs and the thresholds. Each job
+# replaces the contents of its destination with the source as it is now. The
+# HISTORY is not this script's job: fileserver-snapshot takes a read-only
+# btrfs snapshot of the share afterwards, so every hourly snapshot is a
+# restore point and an unchanged file costs nothing because the snapshot
+# shares its extents.
+#
+# PULL, NOT PUSH, and that is a security property rather than a preference.
+# The source host holds no credential for this one. It serves a single tree
+# read-only through an ssh forced command and cannot write here, cannot list
+# anything else, and cannot reach the snapshots. So a break-in on the host
+# being backed up cannot destroy its own backups - which is most of what a
+# backup is for.
+#
+# What this does NOT buy is off-site redundancy. The mirror and its snapshots
+# live on one filesystem on one machine; a disk failure takes all of it. It
+# protects against the SOURCE losing its data, not against this host losing
+# its disk. btrfs send to another filesystem is the way out, and having the
+# share be a subvolume is the prerequisite.
+#
+# Four interlocks, each because the obvious version is wrong:
+#
+#   - The destination's share root must be a btrfs subvolume. That is the
+#     cheap test for "the backup volume is actually mounted": if it is not,
+#     the share path still exists as an ordinary directory on the root
+#     filesystem, and a mirror written there fills the system disk while
+#     looking like it worked. Checked by inode number, which is 256 for a
+#     subvolume root and anything else for a directory.
+#
+#   - A run that would breach the free-space floor is refused before it
+#     starts, not part way through.
+#
+#   - --delete is capped. A mirror must delete, or it is not a mirror, but an
+#     unbounded --delete turns "the source was empty this once" into "the
+#     mirror is now empty too". Past MAX_DELETE removals rsync stops and exits
+#     25, leaving the rest of the mirror alone and the failure loud. The
+#     snapshots are read-only and are not reachable by it in any case.
+#
+#   - Each job's exit status is reported, and one failure does not stop the
+#     others. A backup run that abandons three jobs because the first host is
+#     off is worse than one that does what it can and says so.
+set -euo pipefail
+
+conf="/etc/fileserver-pull.conf"
+MIN_FREE_GB=100
+MAX_DELETE=100
+SSH_PORT=65432
+KNOWN_HOSTS="/etc/fileserver-pull.known_hosts"
+JOBS=""
+# shellcheck source=/dev/null
+[ -r "$conf" ] && . "$conf"
+
+log() {
+  logger -t fileserver-pull -- "$*" || true
+  printf 'fileserver-pull: %s\n' "$*"
+}
+
+failures=0
+
+free_gb() {
+  local path="$1" avail
+  avail="$(df --output=avail "$path" | tail -1 | tr -d ' ')"
+  printf '%s' "$((avail / 1024 / 1024))"
+}
+
+# 256 is the inode of a btrfs subvolume root. An ordinary directory never has
+# it, so this distinguishes "the volume is mounted and this is the share" from
+# "the mount is missing and this is a stray directory on /".
+is_subvolume() {
+  [ "$(stat -c %i -- "$1" 2>/dev/null || echo 0)" = "256" ]
+}
+
+pull() {
+  local name="$1" target="$2" key="$3" share="$4" dest="$5" excludes="${6:-}"
+
+  if [ ! -r "$key" ]; then
+    log "WARNING: $name: key $key is not readable; skipping"
+    return 0
+  fi
+  if ! is_subvolume "$share"; then
+    log "REFUSING: $name: $share is not a btrfs subvolume, so the backup volume is probably not mounted. Writing here would fill the system disk."
+    return 1
+  fi
+
+  local avail
+  avail="$(free_gb "$share")"
+  if [ "$avail" -lt "$MIN_FREE_GB" ]; then
+    log "REFUSING: $name: $share has ${avail} GiB free, below the ${MIN_FREE_GB} GiB floor"
+    return 1
+  fi
+
+  mkdir -p -- "$dest"
+
+  # Excludes matter for more than space, and this is the trap they exist for.
+  # A directory the far side cannot read makes rsync report an IO error and
+  # then "skipping file deletion" - so --delete is quietly abandoned and the
+  # mirror stops pruning while still reporting everything it copied. It looks
+  # like a working backup that has simply stopped noticing removals.
+  # Measured 2026-12-12: four directories calibre keeps at 0700 did exactly
+  # that. Excluding them is right on its own merits too: they are a
+  # regenerable cache and re-downloadable plugins.
+  local excl_args=()
+  if [ -n "$excludes" ]; then
+    local IFS=','
+    for pattern in $excludes; do
+      [ -n "${pattern// /}" ] || continue
+      excl_args+=("--exclude=${pattern// /}")
+    done
+  fi
+
+  local rc=0
+  # The source path is "/" because the far side runs "rrsync -ro <root>",
+  # which interprets every path relative to that root. There is nothing else
+  # this key can ask for.
+  rsync -a --delete --partial --stats \
+    --max-delete="$MAX_DELETE" "${excl_args[@]+"${excl_args[@]}"}" \
+    -e "ssh -i $key -p $SSH_PORT -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$KNOWN_HOSTS -o ConnectTimeout=20" \
+    -- "$target:/" "$dest/" > /tmp/.fileserver-pull.$$ 2>&1 || rc=$?
+
+  if [ "$rc" -eq 25 ]; then
+    log "ERROR: $name: more than $MAX_DELETE files would have been deleted, so rsync stopped. The mirror is partly updated and the snapshots are untouched. Look at the source before raising MAX_DELETE."
+    rm -f /tmp/.fileserver-pull.$$
+    return 1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    log "ERROR: $name: rsync exited $rc"
+    sed -n '1,12p' /tmp/.fileserver-pull.$$ | while read -r line; do log "  $name: $line"; done
+    rm -f /tmp/.fileserver-pull.$$
+    return 1
+  fi
+
+  local moved total
+  moved="$(awk -F': *' '/^Number of regular files transferred:/ {print $2}' /tmp/.fileserver-pull.$$ | tr -d ',')"
+  total="$(awk -F': *' '/^Total transferred file size:/ {print $2}' /tmp/.fileserver-pull.$$ | tr -d ',' | awk '{print $1}')"
+  rm -f /tmp/.fileserver-pull.$$
+  log "$name: $target -> $dest (${moved:-0} files, ${total:-0} bytes, $(du -sh "$dest" 2>/dev/null | cut -f1) on disk)"
+}
+
+[ -n "$JOBS" ] || { log "no jobs configured in $conf; nothing to do"; exit 0; }
+
+while read -r line; do
+  line="${line%%#*}"
+  [ -n "${line// /}" ] || continue
+  IFS='|' read -r j_name j_target j_key j_share j_dest j_excl <<< "$line"
+  pull "${j_name// /}" "${j_target// /}" "${j_key// /}" "${j_share// /}" \
+       "${j_dest// /}" "${j_excl:-}" \
+    || failures=$((failures + 1))
+done <<< "$JOBS"
+
+[ "$failures" -eq 0 ] || { log "$failures job(s) failed"; exit 1; }

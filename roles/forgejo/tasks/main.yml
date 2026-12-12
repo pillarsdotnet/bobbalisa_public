@@ -563,3 +563,13 @@
 - name: "Run an Actions runner"
   when: "forgejo_runner_enabled | bool"
   ansible.builtin.import_tasks: "runner.yml"
+
+# Gated on forgejo_enabled as well as its own variable: a snapshot is of THIS
+# host's database, so a runner-only host has nothing to snapshot.
+- name: "Keep a consistent copy of the database for a backup host to pull"
+  when: "forgejo_enabled | bool and forgejo_db_snapshot_enabled | bool"
+  ansible.builtin.import_tasks: "db-snapshot.yml"
+
+- name: "Stop snapshotting the database where that has been turned off"
+  when: "not (forgejo_enabled | bool and forgejo_db_snapshot_enabled | bool)"
+  ansible.builtin.import_tasks: "db-snapshot-absent.yml"

@@ -324,3 +324,32 @@ fileserver_dedupe_blocksize: "128K"
 # noticed - instead of two runs overlapping on one hashfile, which the lock
 # in the script refuses anyway.
 fileserver_dedupe_timeout: "6h"
+
+# Directories mirrored IN from other hosts, each into a share here.
+#
+# Each entry: name (a label), source ("user@host", whose forced command
+# decides which tree), key (the private key on THIS host), share (a name from
+# fileserver_shares), and optionally subdir (a directory under the share, so
+# one share can hold several sources) and exclude (rsync patterns to skip).
+#
+# exclude is not only about space. A directory the SOURCE cannot read makes
+# rsync report an IO error and then skip file deletion entirely, so --delete
+# is abandoned and the mirror silently stops pruning. Anything the export
+# account cannot read has to be excluded or the mirror quietly rots.
+#
+# A share that exists only to receive a mirror takes "export: false" in
+# fileserver_shares: it is still created as a subvolume and still snapshotted,
+# but samba never sees it and it needs no accounts.
+fileserver_pull: []
+fileserver_pull_interval: "hourly"
+fileserver_pull_ssh_port: 65432
+fileserver_pull_min_free_gb: 100
+# Past this many deletions in one job rsync stops and the job fails loudly.
+# A mirror must delete; it must not be able to empty itself because a source
+# was briefly empty.
+fileserver_pull_max_delete: 100
+# Appended to by ssh as each source is first contacted, then checked against.
+fileserver_pull_known_hosts: "/etc/fileserver-pull.known_hosts"
+# Where generated pull keys are kept. 0700 root: the private halves are this
+# host's read access to the hosts it backs up.
+fileserver_pull_key_dir: "/etc/fileserver-pull.d"

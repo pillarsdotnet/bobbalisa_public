@@ -1,0 +1,64 @@
+---
+# A consistent copy of the forge's database, written beside it on a timer, for
+# a backup host to pull. See files/forgejo-db-snapshot for why this is not an
+# rsync of forgejo.db.
+- name: "Install the database snapshot script"
+  ansible.builtin.copy:
+    src: "forgejo-db-snapshot"
+    dest: "/usr/local/sbin/forgejo-db-snapshot"
+    owner: "root"
+    group: "root"
+    mode: "0755"
+
+# No handler: the script sources this on each run, so a changed path takes
+# effect at the next firing without restarting anything.
+- name: "Write the snapshot policy"
+  ansible.builtin.template:
+    src: "forgejo-db-snapshot.conf.j2"
+    dest: "/etc/forgejo-db-snapshot.conf"
+    owner: "root"
+    group: "root"
+    mode: "0644"
+
+- name: "Create the snapshot directory"
+  ansible.builtin.file:
+    path: "{{ forgejo_db_snapshot_dir }}"
+    state: "directory"
+    owner: "root"
+    group: "{{ forgejo_db_snapshot_group }}"
+    # 0750, not 0755. The database holds every account's address and password
+    # hash, so "who is in this group" is the whole of who can read it.
+    mode: "0750"
+
+- name: "Install the snapshot units"
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: "root"
+    group: "root"
+    mode: "0644"
+  loop:
+    - "forgejo-db-snapshot.service"
+    - "forgejo-db-snapshot.timer"
+
+- name: "Enable the snapshot timer"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    enabled: true
+    name: "forgejo-db-snapshot.timer"
+    state: "started"
+
+# Run it once here so a converge leaves a snapshot ON DISK rather than merely
+# scheduled. Without this, a host converged and then lost before the first
+# firing has a timer, a script, and no backup - and the configuration looks
+# complete either way. It also surfaces a broken snapshot now, at a converge
+# somebody is watching, rather than at 03:00 into the journal.
+- name: "Take one now, so the configuration is proven rather than assumed"
+  ansible.builtin.command:
+    cmd: "/usr/local/sbin/forgejo-db-snapshot"
+  changed_when: true
+  register: "forgejo_db_snapshot_first"
+
+- name: "Show what it wrote"
+  ansible.builtin.debug:
+    msg: "{{ forgejo_db_snapshot_first.stdout_lines }}"

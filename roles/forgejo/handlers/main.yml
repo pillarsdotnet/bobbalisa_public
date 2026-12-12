@@ -31,3 +31,9 @@
     daemon_reload: true
     name: "forgejo-tarpit-nft"
     state: "restarted"
+
+# Fires when the database snapshot's units are removed, so that systemd stops
+# listing a timer whose files are gone.
+- name: "Reload systemd for Forgejo"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
