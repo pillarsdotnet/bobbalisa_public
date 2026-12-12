@@ -216,6 +216,30 @@
         src: "forgejo.service.j2"
       notify: "Restart Forgejo"
 
+    # AFTER the unit above, for the same reason and in the same order as the
+    # runner equivalent in runner.yml - read the comment there, which explains
+    # what removing one of these before its unit was rewritten cost on
+    # 2026-12-03. Only the runner half existed until 2026-12-12; this is the
+    # missing symmetric half.
+    #
+    # The hand-installed download that the package replaced wrote
+    # /usr/local/bin/forgejo, which the package does not own and apt will
+    # therefore never remove. Measured on racknerd on 2026-12-12, while it was
+    # serving: "which -a forgejo" resolved to a 119 MB 17.0.0 binary WITHOUT
+    # the mldsa patch, ahead of the package's 17.0.2+mldsa at /usr/bin. The
+    # service was unaffected, because the unit's ExecStart is absolute - the
+    # exposure is a person at a shell, and "forgejo dump" during a migration
+    # is exactly the command that gets typed without a path.
+    #
+    # Guarded rather than unconditional, unlike the runner's: forgejo_binary
+    # is a variable, and if anybody ever points it back at /usr/local/bin then
+    # this task would delete the binary the unit just named.
+    - name: "Remove the forge binary the download left in /usr/local/bin"
+      when: "forgejo_binary != '/usr/local/bin/forgejo'"
+      ansible.builtin.file:
+        path: "/usr/local/bin/forgejo"
+        state: "absent"
+
     - name: "Enable Forgejo"
       ansible.builtin.systemd_service:
         daemon_reload: true
