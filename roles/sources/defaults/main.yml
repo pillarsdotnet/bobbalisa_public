@@ -493,9 +493,13 @@ sources_auth_required_packages:
 # and this entry matches nothing there.
 #
 # Note the override rule above: a host that sets sources_apt_conf in host_vars
-# replaces this default rather than adding to it. One host does, for a Forgejo
-# ownership hook, so it does not pick this entry up from here - and it needs
-# the corrected origin string copied across by hand.
+# replaces this default rather than adding to it, because hash_behaviour is
+# "replace". NO HOST OVERRIDES IT as of 2026-12-12, so every host receives
+# this entry - but the trap is worth leaving described, because it cost
+# something real. homelab overrode this dict from 2026-10-21 with a single
+# Forgejo ownership hook and therefore silently went without this entry for
+# seven weeks. A host that needs its own apt.conf.d file has to restate this
+# one alongside it, or lose it.
 sources_apt_conf:
   51unattended-upgrades-forgejo: |
     Unattended-Upgrade::Allowed-Origins {
