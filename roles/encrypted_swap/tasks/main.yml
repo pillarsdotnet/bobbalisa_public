@@ -85,6 +85,23 @@
     # to match or - worse - still match and swap on the PLAINTEXT partition
     # beside the encrypted one. Both of those are removed by PARTUUID lookup
     # rather than by a guessed UUID.
+    # The exact size, so that the overwrite below can be given a block count
+    # instead of running until the device fills. dd that fills a device exits
+    # 1 with "No space left on device", which is its SUCCESS case here, and
+    # telling that apart from a real failure cost a run on 2026-12-13: in a
+    # looped task failed_when could not see rc at all on ansible-core 2.22.0b2
+    # ("'rc' is undefined"), even though the item result carried rc: 1.
+    - name: "Measure each backing partition"
+      ansible.builtin.command:
+        argv: ["blockdev", "--getsize64", "/dev/disk/by-partuuid/{{ item.partuuid }}"]
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      loop: "{{ encrypted_swap_devices }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: "encrypted_swap_sizes"
+
     - name: "Find the filesystem UUID behind each partition"
       ansible.builtin.command:
         argv: ["blkid", "-s", "UUID", "-o", "value", "/dev/disk/by-partuuid/{{ item.partuuid }}"]
@@ -102,6 +119,28 @@
         regexp: "^UUID={{ item.stdout | trim }}\\s+none\\s+swap"
         state: "absent"
       loop: "{{ encrypted_swap_uuids.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: "item.stdout | default('') | trim | length > 0"
+
+    # AND THE OTHER TWO SPELLINGS, because an fstab swap line can name its
+    # device by filesystem UUID, by PARTUUID, or by path, and only the first
+    # was handled until 2026-12-13. homelab's three all read "UUID=... none
+    # swap swap", so the gap stayed hidden until racknerd turned out to say
+    # "/dev/vda3 none swap sw 0 0" - the path form, which is what Ubuntu's
+    # curtin installer writes. Left in place, that line survives beside the
+    # managed block below and the next boot swaps onto the RAW PARTITION as
+    # well as the encrypted device: the one outcome this role exists to
+    # prevent, on a host chosen to hold the seal. Caught by reading a --check
+    # diff rather than by running anything.
+    - name: "Take a plaintext swap entry named by path or PARTUUID out of fstab"
+      ansible.builtin.lineinfile:
+        path: "/etc/fstab"
+        regexp: >-
+          ^({{ item.stdout | trim | regex_escape }}|PARTUUID={{
+          item.item.partuuid | regex_escape }})\s+none\s+swap
+        state: "absent"
+      loop: "{{ encrypted_swap_backing.results }}"
       loop_control:
         label: "{{ item.item.name }}"
       when: "item.stdout | default('') | trim | length > 0"
@@ -147,6 +186,24 @@
       loop_control:
         label: "{{ item.name }}"
       register: "encrypted_swap_discarded"
+
+    # BEFORE THE WIPE, because a partition held by swapon cannot be written to
+    # at all: the kernel answers ETXTBSY, which dd reports as "IO error: Text
+    # file busy". blkdiscard --force hides this - that is what --force means -
+    # so on a disk that can discard the ordering never mattered, and on
+    # racknerd, which cannot, the overwrite failed on a live swap device.
+    # Measured 2026-12-13.
+    - name: "Stop swapping onto the plaintext partitions"
+      ansible.builtin.command:
+        argv: ["swapoff", "{{ item.stdout | trim }}"]
+      loop: "{{ encrypted_swap_backing.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when:
+        - "encrypted_swap_activate | bool"
+        - "item.stdout | default('') | trim | length > 0"
+        - "item.stdout | trim in encrypted_swap_active.stdout_lines | default([]) | map('trim') | list"
+      changed_when: true
 
     - name: "Name what is about to be discarded"
       ansible.builtin.debug:
@@ -199,6 +256,48 @@
         - "encrypted_swap_wipe_backing | bool"
         - "not item.stat.exists"
       changed_when: true
+      # Not fatal any more, because not every disk can do it - see the task
+      # below, which finishes the job the slow way when this fails.
+      failed_when: false
+      register: "encrypted_swap_discard"
+
+    # NOT EVERY DISK CAN DISCARD, and treating that as fatal left the plaintext
+    # in place. racknerd is a VPS on virtio whose host does not pass TRIM
+    # through: blkdiscard returns "BLKDISCARD ioctl failed: Operation not
+    # supported" and the run stopped there on 2026-12-13, with the partition
+    # still carrying everything it had held as swap in the clear. The
+    # assertion at the end caught it and refused to call the host converted.
+    #
+    # Overwriting reaches the same end - the old contents are gone - and 2.5
+    # GiB of sequential writes takes seconds. ZEROS RATHER THAN RANDOM: every
+    # byte written here afterwards is encrypted under a key that never leaves
+    # memory, so random filler would buy nothing and cost time. On a disk that
+    # can discard, this task never runs.
+    #
+    # The three levels of "item" are this loop's result, the blkdiscard
+    # result it wraps, and the marker stat under that, whose own item is the
+    # device: hence item.item.item.partuuid.
+    - name: "Overwrite the partition where the disk cannot discard"
+      ansible.builtin.command:
+        argv:
+          - "dd"
+          - "if=/dev/zero"
+          - "of=/dev/disk/by-partuuid/{{ item.item.item.partuuid }}"
+          - "bs=4096"
+          - >-
+            count={{ (encrypted_swap_sizes.results
+            | selectattr('item.partuuid', 'equalto', item.item.item.partuuid)
+            | map(attribute='stdout') | first | int) // 4096 }}
+          - "conv=fsync"
+          - "status=none"
+      loop: "{{ encrypted_swap_discard.results }}"
+      loop_control:
+        label: "{{ item.item.item.name }}"
+      when:
+        - "encrypted_swap_wipe_backing | bool"
+        - "not item.skipped | default(false)"
+        - "item.rc | default(0) != 0"
+      changed_when: true
 
     - name: "Record the discard so it does not repeat"
       # Written only after blkdiscard has returned, so an interrupted run
@@ -247,18 +346,14 @@
     # pulls in the cryptsetup unit, formats the mapped device and swaps it on
     # - one command instead of three, and the same path systemd takes at boot,
     # so what is proven here is what will happen then.
-    - name: "Stop swapping onto the plaintext partitions"
-      ansible.builtin.command:
-        argv: ["swapoff", "{{ item.stdout | trim }}"]
-      loop: "{{ encrypted_swap_backing.results }}"
-      loop_control:
-        label: "{{ item.item.name }}"
-      when:
-        - "encrypted_swap_activate | bool"
-        - "item.stdout | default('') | trim | length > 0"
-        - "item.stdout | trim in encrypted_swap_active.stdout_lines | default([]) | map('trim') | list"
-      changed_when: true
-
+    # NOT IN CHECK MODE, and the reason is not timidity. The .swap unit is
+    # generated by systemd from the fstab line this role writes, so under
+    # --check, where nothing is written, the unit does not exist and starting
+    # it fails with "Could not find the requested service". That made a dry run
+    # against an unconverted host report a failure instead of a preview -
+    # measured on racknerd on 2026-12-13, where every earlier task was right
+    # and only this one could not work. A preview that cannot be run is a
+    # preview nobody runs.
     - name: "Swap onto the encrypted devices"
       ansible.builtin.systemd_service:
         name: "dev-mapper-{{ item.name }}.swap"
@@ -266,7 +361,9 @@
       loop: "{{ encrypted_swap_devices }}"
       loop_control:
         label: "{{ item.name }}"
-      when: "encrypted_swap_activate | bool"
+      when:
+        - "encrypted_swap_activate | bool"
+        - "not ansible_check_mode"
 
     # swapon reports the KERNEL name of a device, /dev/dm-1 and not the
     # /dev/mapper symlink, which is what made the first version of the
@@ -306,4 +403,10 @@
           Every swap device is encrypted:
           {{ encrypted_swap_kernel_names.results | map(attribute="stdout") | list }}
         quiet: true
-      when: "encrypted_swap_activate | bool"
+      when:
+        - "encrypted_swap_activate | bool"
+        # Check mode activated nothing, so there is nothing here to confirm:
+        # on an unconverted host swapon still reports the raw partition and
+        # this would fail a dry run for telling the truth. The real run
+        # asserts, and that is the run whose answer means anything.
+        - "not ansible_check_mode"
