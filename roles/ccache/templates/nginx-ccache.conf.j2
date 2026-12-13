@@ -66,12 +66,16 @@ server {
         # without holding a forge token at rest.
         #
         # WHY AN ADDRESS IS THE RIGHT ANSWER FOR A WORKSTATION and not for a
-        # job container. ccache has no environment variable for the token: it
-        # is an attribute of the storage URL, so on a workstation it would sit
-        # in /etc/profile.d, readable by every process of every user that logs
-        # in - and a forge token cannot be revoked through the API, only by a
-        # person in the web UI. A CI job gets a fresh token per run that dies
-        # with the run, which is the opposite trade.
+        # job container. ccache has no variable of its own for the token -
+        # it is an attribute of the storage URL,
+        # "<url>|@bearer-token=<tok>", which is how every CI job here sends
+        # it - so on a workstation it would sit in /etc/profile.d, readable by
+        # every process of every user that logs in. A CI job gets a fresh
+        # token per run that dies with the run, which is the opposite trade.
+        # Revocation does not enter into it, whatever this comment said before
+        # 2026-12-13: a forge token goes away through DELETE
+        # /api/v1/admin/users/{user}/tokens/{name} with an admin token, just
+        # not through the user-scoped route.
         #
         # Deliberately NOT the same list as the server-level one above. That
         # one is the perimeter: who may speak to this port at all. This one is

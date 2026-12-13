@@ -52,10 +52,12 @@ server {
         # WHY AN ADDRESS IS THE RIGHT ANSWER FOR A WORKSTATION and not for a
         # job container. The endpoint reaches a workstation through
         # /etc/profile.d, so a token would have to sit beside it there,
-        # readable by every process of every user who logs in - and a forge
-        # token cannot be revoked through the API, only by a person in the web
-        # UI. A CI job gets a fresh token per run that dies with the run,
-        # which is the opposite trade.
+        # readable by every process of every user who logs in. A CI job gets
+        # a fresh token per run that dies with the run, which is the opposite
+        # trade. Revocation does not enter into it, whatever this comment said
+        # before 2026-12-13: a forge token goes away through DELETE
+        # /api/v1/admin/users/{user}/tokens/{name} with an admin token, just
+        # not through the user-scoped route.
         #
         # Deliberately NOT the same list as the server-level one above. That
         # one is the perimeter: who may speak to this port at all. This one is
