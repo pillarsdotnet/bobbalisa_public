@@ -59,6 +59,24 @@
     - role: "cert_pull"
       tags: ["cert_pull", "certs"]
 
+    # BEFORE openbao, which refuses to serve on a host whose swap is a
+    # plaintext partition - OpenBao 2.7 dropped mlock, so the host is the only
+    # thing left that can keep an unsealed master key off disk. Off everywhere
+    # but the hosts that name their partitions; see
+    # roles/encrypted_swap/defaults/main.yml.
+    - role: "encrypted_swap"
+      tags: ["encrypted_swap", "swap", "secrets"]
+
+    # AFTER cert_pull, because a listener on anything but loopback is refused
+    # without the certificate that role places, and BEFORE every role that
+    # will eventually read a credential out of it rather than out of
+    # ansible-vault. Off everywhere until a host asks for it; see
+    # roles/openbao/defaults/main.yml, and note that the role converges a
+    # sealed, UNINITIALIZED instance on purpose - "bao operator init" is a
+    # manual step whose output belongs in 1Password.
+    - role: "openbao"
+      tags: ["openbao", "secrets"]
+
     - role: "forgejo"
       tags: ["forgejo"]
     # Tagged for the same reason as fileserver below: moving the printer to

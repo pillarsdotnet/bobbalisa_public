@@ -1,0 +1,140 @@
+---
+# A secrets manager for this estate: OpenBao, the Linux Foundation's MPL-2.0
+# fork of Vault, serving short-lived credentials in place of the long-lived
+# tokens that currently live in /etc/profile.d, in ansible-vault and in
+# 1Password.
+#
+# OFF EVERYWHERE until a host asks for it. An OpenBao that answers on a routable
+# address before it has TLS, an audit device and a seal is worse than no
+# OpenBao, because every secret in the estate ends up behind it.
+#
+# WHAT THIS ROLE WILL NOT DO IS INITIALIZE. "bao operator init" prints the
+# unseal or recovery keys and the initial root token exactly once, and those
+# belong in 1Password, typed in by a person. Putting them anywhere ansible can
+# see means they land in a registered variable, a log, a retry file and the
+# terminal scrollback, which is four copies of the one secret that unlocks
+# every other secret. So the role converges the package, the configuration,
+# the unit and the firewall, and then stops at a sealed, uninitialized
+# instance and tells you the command to run by hand.
+#
+# THE API IS VAULT-COMPATIBLE, which is what makes this worth adopting here:
+# measured 2026-12-13 against OpenBao 2.7.3, Debian's python3-hvac 2.4.0 and
+# community.hashi_vault 7.1.0 read and write KV v2, authenticate by token and
+# by AppRole, and a read-only policy refuses a write. The one incompatibility
+# is the environment: the "bao" CLI reads BAO_ADDR and BAO_TOKEN, while the
+# ansible collection reads VAULT_ADDR and VAULT_TOKEN and nothing else - a run
+# with only BAO_* set fails with "Required option url was not set".
+openbao_enabled: false
+
+# The package comes from this estate's own Debian registry, which carries a
+# mirror of the upstream release. Upstream publishes a .deb on each GitHub
+# release but runs no apt repository, so the alternatives were a tarball into
+# /usr/local - a root-owned tree no package manager owns, which is the exact
+# thing this estate migrates rather than tolerates - or a snap. roles/sources
+# configures the registry as an apt source and this role runs after it.
+openbao_package: "openbao"
+
+# The deb creates both; they are named here because the configuration and the
+# data directory have to be owned by whatever the unit runs as, and a silent
+# disagreement shows up as a service that starts and cannot read its own
+# storage.
+openbao_user: "openbao"
+openbao_group: "openbao"
+
+openbao_config_dir: "/etc/openbao"
+openbao_data_dir: "/opt/openbao/data"
+
+# raft, NOT the pebbledb the upstream deb ships as its default. Both are
+# single-node here, but "bao operator raft snapshot save" is a raft command,
+# and a consistent online snapshot is the whole backup story for a host that
+# holds every credential in the estate. Changing this after initialization
+# means an export and import, not an edit.
+openbao_storage: "raft"
+openbao_node_id: "{{ inventory_hostname }}"
+
+# LOOPBACK UNTIL THERE IS TLS. The assertions below refuse any other address
+# without a certificate and key, because a bearer token is the credential this
+# service hands out and in cleartext it is a credential anybody on the segment
+# can replay.
+openbao_listen_address: "127.0.0.1:8200"
+openbao_tls_cert_file: ""
+openbao_tls_key_file: ""
+
+# What clients and the cluster should call this node. Empty means the
+# listener's address is used, which is right for a loopback-only instance and
+# wrong for every other case.
+openbao_api_addr: ""
+openbao_cluster_addr: ""
+
+openbao_ui: false
+
+# HOW THE INSTANCE UNSEALS, and the one setting here that is close to
+# irreversible: once initialized against an auto-unseal mechanism, OpenBao
+# cannot be returned to Shamir keys by removing the configuration. Options:
+#
+#   shamir  - a person pastes key shares after every restart. Correct for a
+#             host that restarts rarely, which on this estate is racknerd
+#             (10 weeks of uptime on 2026-12-13) and is not homelab.
+#   transit - the seal key is wrapped by another OpenBao. This is how homelab
+#             comes back from a power cut unattended, with racknerd holding
+#             one transit key and nothing else.
+#   pkcs11  - an HSM. Available since 2.6.0 as an external plugin, and so more
+#             open than Vault, where it is an Enterprise feature. homelab has
+#             a TPM 2.0 at /dev/tpm0 and tpm2-pkcs11 would in principle front
+#             it, but upstream documents SoftHSM, Nitrokey, Utimaco, DuoKey
+#             and Securosys and not the TPM, and the key must exist on the
+#             token before init. Not a first move.
+openbao_seal: "shamir"
+
+# Only read when openbao_seal is "transit". The token is NOT written into the
+# HCL: the configuration file is world-readable so that a diff of it is
+# reviewable, and the token goes in the environment file at mode 0600 instead.
+# Supply it from ansible-vault, or once this role is serving, from the
+# instance that is already up.
+openbao_transit_address: ""
+openbao_transit_mount_path: "transit"
+openbao_transit_key_name: ""
+openbao_transit_token: ""
+openbao_transit_tls_skip_verify: false
+
+# SWAP, BECAUSE MLOCK IS NO LONGER AN OPTION. OpenBao 2.7 dropped mlock
+# support outright: a configuration carrying "disable_mlock = false" is
+# refused at parse time with "OpenBao has dropped support for mlock ... disable
+# or encrypt swap instead", and "= true" is accepted only as an unknown field.
+# Measured against 2.7.3 on 2026-12-13. So the master key can be paged to disk
+# and the kernel is the only thing deciding whether it is, which makes swap the
+# control.
+#
+# homelab has 59 GiB of it across three NVMe partitions, none encrypted, so
+# that host needs swapoff or a dm-crypt swap with a random key BEFORE it holds
+# the estate's secrets. The assertion below refuses to serve on a host with
+# plaintext swap unless the decision is written down here.
+openbao_allow_unencrypted_swap: false
+
+# Validates the rendered configuration with "bao server -test-verify-only"
+# before it is put in place, which is the only command that parses the file
+# and nothing else - "operator diagnose" also checks storage and listeners and
+# exits non-zero on a healthy host. Worth knowing before turning it off: with
+# a transit seal this may also reach the seal server, so an unreachable
+# racknerd could block a converge on homelab. Untested as of 2026-12-13.
+openbao_validate_config: true
+
+# AN AUDIT DEVICE THAT CANNOT WRITE STOPS THE SERVICE. That is OpenBao
+# behaving correctly - an unauditable secret read is worse than a refused one
+# - but it means a full disk is an outage, so the log is rotated from the day
+# it is enabled rather than the day it fills. The device itself is enabled
+# through the API after init, not here; these settings prepare the path.
+openbao_audit_dir: "/var/log/openbao"
+openbao_audit_file: "/var/log/openbao/audit.log"
+openbao_audit_logrotate_count: 14
+openbao_audit_logrotate_size: "64M"
+
+# Who may reach the API port at all, as a ufw source list. Empty leaves the
+# firewall alone, which is right while the listener is on loopback.
+openbao_ufw_from: []
+
+# Written once, after the service first comes up, and compared on every run
+# afterwards. Its only job is to catch an edit to openbao_seal on an instance
+# that is already initialized - a change that cannot be applied by restarting
+# and leaves the data unreadable if it is applied by reinitializing.
+openbao_seal_marker: "/etc/openbao/.seal-type"

@@ -1,0 +1,257 @@
+---
+# See defaults/main.yml for what this serves, why it refuses to initialize
+# itself, and why the seal is the one setting that cannot be taken back.
+- name: "Serve the estate's secrets"
+  when: "openbao_enabled | bool"
+  block:
+
+    - name: "Reject a seal this role does not know how to write"
+      ansible.builtin.assert:
+        that:
+          - "openbao_seal in ['shamir', 'transit']"
+        fail_msg: >-
+          openbao_seal is "{{ openbao_seal }}". The role renders shamir and
+          transit; pkcs11 is described in defaults/main.yml but deliberately
+          not rendered, because its key has to exist on the token before
+          initialization and the wrong order leaves storage nothing can
+          unseal. A typo here would otherwise render a configuration with no
+          seal stanza at all, which initializes as shamir and cannot then be
+          changed.
+        quiet: true
+
+    - name: "Require everything a transit seal cannot unseal without"
+      ansible.builtin.assert:
+        that:
+          - "openbao_transit_address | length > 0"
+          - "openbao_transit_key_name | length > 0"
+          - "openbao_transit_token | length > 0"
+        fail_msg: >-
+          openbao_seal is "transit" but the address, key name or token is
+          unset. All three are site wiring, so they belong in a host_vars
+          file - the token under ansible-vault - and not in this role.
+        quiet: true
+      when: "openbao_seal == 'transit'"
+
+    - name: "Refuse to answer on a routable address without TLS"
+      # The credential this service issues is a bearer token. In cleartext it
+      # is replayable by anybody between the client and the port, which on a
+      # LAN means every host on the segment, so the check is on the address
+      # rather than on an opinion about how trusted the network is.
+      ansible.builtin.assert:
+        that:
+          - "openbao_tls_cert_file | length > 0"
+          - "openbao_tls_key_file | length > 0"
+        fail_msg: >-
+          openbao_listen_address is "{{ openbao_listen_address }}", which is
+          not loopback, but openbao_tls_cert_file or openbao_tls_key_file is
+          unset. roles/cert_pull places a certificate for this host; name it
+          here.
+        quiet: true
+      when: "not openbao_listen_address.startswith('127.0.0.1:')"
+
+    - name: "Read what kind of device this host swaps onto"
+      # ASKING lsblk WHAT THE DEVICE IS, not matching its name. swapon reports
+      # the kernel name - /dev/dm-1, never the /dev/mapper symlink - so a test
+      # for "/dev/mapper/" matches nothing even on a correctly encrypted host,
+      # and a test for "/dev/dm-" would accept a plain LVM volume. The type is
+      # "crypt" for a dm-crypt device and "part" for a raw partition.
+      #
+      # check_mode false because this reads and changes nothing, and because
+      # without it the assertion below is skipped on a --check run: a command
+      # task does not execute in check mode, so the register is empty and the
+      # guard silently evaluates to "no swap". Measured 2026-12-13 - the
+      # assertion looked present and was doing nothing.
+      ansible.builtin.shell:
+        cmd: "set -o pipefail; swapon --show=NAME --noheadings | xargs -r lsblk -nro TYPE | sort -u"
+        executable: "/bin/bash"
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      register: "openbao_swap_types"
+
+    - name: "Refuse to leave the master key pageable to plaintext disk"
+      # OpenBao 2.7 dropped mlock, so there is no in-process mitigation left:
+      # either every swap device this host uses is encrypted or it is a place
+      # the unsealed master key can land and outlive the process, the reboot
+      # and the disk's time in this machine.
+      ansible.builtin.assert:
+        that:
+          - "openbao_allow_unencrypted_swap | bool"
+        fail_msg: >-
+          This host swaps onto a device of type
+          "{{ openbao_swap_types.stdout_lines | join(', ') }}" rather than
+          "crypt". Run swapoff, or hand the host to roles/encrypted_swap,
+          before it holds the estate's secrets - or set
+          openbao_allow_unencrypted_swap true here to record that the risk is
+          accepted.
+        quiet: true
+      when:
+        - "openbao_swap_types.stdout | default('') | trim | length > 0"
+        - "openbao_swap_types.stdout_lines | map('trim') | reject('equalto', 'crypt') | list | length > 0"
+
+    # More than one apt source could offer this package, and only the
+    # registry's is the version this estate tested. Read before the install
+    # rather than after, as roles/forgejo does for the same reason.
+    - name: "Report which apt source would supply OpenBao"
+      ansible.builtin.command:
+        argv: ["apt-cache", "policy", "{{ openbao_package }}"]
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      register: "openbao_apt_policy"
+
+    - name: "Show the candidate"
+      ansible.builtin.debug:
+        msg: >-
+          {{ openbao_apt_policy.stdout_lines
+             | select('search', 'Candidate:|http')
+             | list }}
+      when: "openbao_apt_policy.rc == 0"
+
+    - name: "Install OpenBao"
+      ansible.builtin.apt:
+        name: "{{ openbao_package }}"
+        state: "present"
+
+    - name: "Own the storage directory"
+      # Mode 0700: the raft store is the sealed ciphertext of every secret in
+      # the estate. It is useless without the unseal path, and there is no
+      # reason for anything but the service to read it.
+      ansible.builtin.file:
+        path: "{{ openbao_data_dir }}"
+        state: "directory"
+        owner: "{{ openbao_user }}"
+        group: "{{ openbao_group }}"
+        mode: "0700"
+
+    - name: "Own the audit directory"
+      ansible.builtin.file:
+        path: "{{ openbao_audit_dir }}"
+        state: "directory"
+        owner: "{{ openbao_user }}"
+        group: "{{ openbao_group }}"
+        mode: "0750"
+
+    - name: "Write the environment file"
+      # 0600 and owned by the service account, because for a transit seal this
+      # carries the token that unwraps the master key. It is a separate file
+      # from the configuration so that the configuration stays readable and
+      # reviewable without exposing a credential in a diff.
+      ansible.builtin.template:
+        src: "openbao.env.j2"
+        dest: "{{ openbao_config_dir }}/openbao.env"
+        owner: "{{ openbao_user }}"
+        group: "{{ openbao_group }}"
+        mode: "0600"
+      no_log: true
+      notify: "Restart OpenBao"
+
+    - name: "Write the server configuration"
+      ansible.builtin.template:
+        src: "openbao.hcl.j2"
+        dest: "{{ openbao_config_dir }}/openbao.hcl"
+        owner: "root"
+        group: "{{ openbao_group }}"
+        mode: "0640"
+        validate: "{{ '/usr/bin/bao server -config=%s -test-verify-only' if openbao_validate_config | bool else omit }}"
+      notify: "Restart OpenBao"
+
+    - name: "Open the API port to the hosts named"
+      community.general.ufw:
+        rule: "allow"
+        port: "{{ openbao_listen_address.split(':') | last }}"
+        proto: "tcp"
+        from_ip: "{{ item }}"
+      loop: "{{ openbao_ufw_from }}"
+      when: "openbao_ufw_from | length > 0"
+
+    - name: "Start OpenBao at boot"
+      ansible.builtin.systemd_service:
+        name: "openbao"
+        enabled: true
+        state: "started"
+
+    # Before the probe: a restart seals a Shamir instance, and the probe below
+    # is what reports that, so the handler must have run by now.
+    - name: "Flush the restart before asking the instance how it is"
+      ansible.builtin.meta: "flush_handlers"
+
+    - name: "Ask the instance whether it is initialized and sealed"
+      # EVERY ONE OF THESE CODES IS A HEALTHY ANSWER. 200 unsealed and active,
+      # 429 unsealed standby, 472 and 473 replication standbys, 501 not yet
+      # initialized, 503 sealed. Treating anything but 200 as a failure would
+      # make the first converge of a new instance fail by design.
+      ansible.builtin.uri:
+        url: >-
+          {{ 'https' if openbao_tls_cert_file | length > 0 else 'http' }}://{{ openbao_listen_address }}/v1/sys/health
+        method: "GET"
+        status_code: [200, 429, 472, 473, 501, 503]
+        validate_certs: false
+      register: "openbao_health"
+      retries: 5
+      delay: 2
+      until: "openbao_health.status is defined"
+
+    - name: "Record the seal this instance was built with"
+      # Only once, and only after the service has actually come up: the marker
+      # is what the assertion above compares on later runs.
+      ansible.builtin.copy:
+        content: "{{ openbao_seal }}\n"
+        dest: "{{ openbao_seal_marker }}"
+        owner: "root"
+        group: "root"
+        mode: "0644"
+      when: "openbao_recorded_seal.content is not defined"
+
+    - name: "Say what has to happen by hand"
+      # The role stops here on purpose; see defaults/main.yml.
+      ansible.builtin.debug:
+        msg: >-
+          OpenBao is running and NOT initialized. Initialize it by hand, put
+          the keys in 1Password, and nowhere else:
+          "sudo -u {{ openbao_user }} BAO_ADDR=http://{{ openbao_listen_address }}
+          bao operator init -key-shares=5 -key-threshold=3". Then enable the
+          audit device at {{ openbao_audit_file }} before storing a secret,
+          because a read that is not audited is worse than a read refused.
+      when: "openbao_health.status == 501"
+
+    - name: "Say that it came back sealed"
+      ansible.builtin.debug:
+        msg: >-
+          OpenBao restarted and is SEALED. With openbao_seal "shamir" that is
+          expected after every restart and needs "bao operator unseal" with
+          the threshold of key shares. If this host is meant to come back on
+          its own, it wants the transit seal; see defaults/main.yml.
+      when: "openbao_health.status == 503"
+
+# Teardown. It stops and forgets the service and leaves the storage where it
+# is: a host that has been handed openbao_enabled false has not been told its
+# secrets are expendable, and the sealed store is worthless to anyone without
+# the unseal path anyway.
+- name: "Stop serving secrets from this host"
+  when: "not openbao_enabled | bool"
+  block:
+
+    - name: "Find out whether OpenBao was ever installed here"
+      ansible.builtin.stat:
+        path: "{{ openbao_config_dir }}/openbao.hcl"
+      register: "openbao_installed"
+
+    - name: "Stop and disable the service"
+      ansible.builtin.systemd_service:
+        name: "openbao"
+        enabled: false
+        state: "stopped"
+      when: "openbao_installed.stat.exists"
+
+    - name: "Leave a note beside the storage this role did not delete"
+      ansible.builtin.copy:
+        content: >
+          openbao_enabled was set false for this host on {{ ansible_date_time.date }}.
+          The service is stopped and the sealed storage below is untouched.
+          Deleting it is a deliberate act and this role will not do it.
+        dest: "{{ openbao_data_dir | dirname }}/DISABLED-BY-ANSIBLE"
+        owner: "root"
+        group: "root"
+        mode: "0644"
+      when: "openbao_installed.stat.exists"

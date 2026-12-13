@@ -1,0 +1,16 @@
+---
+# A RESTART SEALS A SHAMIR INSTANCE. That is not a reason to avoid restarting
+# - a configuration change has to be applied - but it is the reason the role
+# flushes handlers before its health probe and then reports the sealed state,
+# so a run that has just cost a manual unseal says so rather than ending
+# silently green.
+- name: "Restart OpenBao"
+  ansible.builtin.systemd_service:
+    name: "openbao"
+    state: "restarted"
+
+# Removing or adding a unit drop-in leaves systemd running the old unit until
+# it is told to look again.
+- name: "Let systemd reread the OpenBao units"
+  ansible.builtin.systemd_service:
+    daemon_reload: true

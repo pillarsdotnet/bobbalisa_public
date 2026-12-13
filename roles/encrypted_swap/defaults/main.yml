@@ -1,0 +1,69 @@
+---
+# Swap encrypted with a key read from /dev/urandom at every boot and never
+# written down.
+#
+# WHY A RANDOM KEY RATHER THAN A PASSPHRASE: nothing is supposed to survive a
+# reboot here. Swap holds whatever the kernel decided to page out, which on a
+# host running a secrets manager includes an unsealed master key, and on any
+# host includes process memory nobody audited. A key that exists only in RAM
+# means the partition is unreadable the moment the power goes, which is the
+# property wanted - and it costs nothing, because a swap device has no content
+# worth keeping across a boot.
+#
+# THE REASON THIS ROLE EXISTS: OpenBao 2.7 dropped mlock support. A
+# configuration carrying "disable_mlock = false" is refused at parse time with
+# "OpenBao has dropped support for mlock ... disable or encrypt swap instead".
+# There is no longer an in-process mitigation, so the host has to provide one,
+# and roles/openbao asserts on it - a host with plaintext swap is refused.
+#
+# INCOMPATIBLE WITH HIBERNATION, and that is checked rather than documented.
+# Resume reads the hibernation image back from swap with a key the kernel does
+# not have yet; a random key makes the image unreadable by construction. A
+# host that hibernates needs a persistent key and a passphrase prompt at boot,
+# which is a different role.
+encrypted_swap_enabled: false
+
+# Each entry is a mapper name and the PARTUUID of the partition behind it.
+# PARTUUID and not UUID: the filesystem UUID is inside the partition and is
+# overwritten the first time the encrypted device is formatted, so a fstab or
+# crypttab entry keyed on it stops matching after one boot. The partition
+# table entry is outside and survives.
+#
+#   encrypted_swap_devices:
+#     - name: "cryptswap0"
+#       partuuid: "ab6087cf-0d2f-41b6-b77f-0452cc3a55e9"
+encrypted_swap_devices: []
+
+# AES-256 in XTS mode. XTS consumes two keys, so 512 bits of key material is
+# AES-256 and 256 bits would be AES-128 - which is what Ubuntu's own
+# ecryptfs-setup-swap writes, and is the reason this is stated here rather
+# than left to the default.
+encrypted_swap_cipher: "aes-xts-plain64"
+encrypted_swap_key_size: 512
+
+# nofail on BOTH the crypttab entry and the fstab entry. A swap device that
+# fails to appear must not hold up a boot: this host serves the forge, and an
+# hour of downtime over a swap partition would be a worse outcome than running
+# without one.
+encrypted_swap_nofail: true
+
+# Whether to make the switch live rather than only writing the configuration.
+# Deliberate because it swaps off the running devices first: safe when swap is
+# empty, which it is on a 124 GiB host, and not something to do silently on a
+# host that is actually paging.
+encrypted_swap_activate: true
+
+# Discard the backing partition's blocks when a plaintext signature is still
+# found on it. dm-crypt encrypts what is written, not what is already there,
+# so converting a partition leaves every block past the new header holding the
+# plaintext it held before - on a host that has been swapping in the clear,
+# that is months of paged-out memory. Each discard is recorded under
+# encrypted_swap_marker_dir, so this is a one-time action per partition rather
+# than something that repeats on every converge.
+encrypted_swap_wipe_backing: true
+
+# One file per PARTUUID, written after that partition's blocks were discarded.
+# A marker and not a signature probe: a partition can carry its whole history
+# and still answer nothing to "blkid -p", which is exactly what happened to one
+# of homelab's three on 2026-12-13.
+encrypted_swap_marker_dir: "/var/lib/encrypted-swap"

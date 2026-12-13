@@ -1,0 +1,309 @@
+---
+# See defaults/main.yml for why the key is random, why PARTUUID rather than
+# UUID, and why this is incompatible with hibernation.
+- name: "Encrypt this host's swap with a key that never reaches disk"
+  when: "encrypted_swap_enabled | bool"
+  block:
+
+    - name: "Require the partitions this role cannot guess"
+      ansible.builtin.assert:
+        that:
+          - "encrypted_swap_devices | length > 0"
+          - "encrypted_swap_devices | map(attribute='name') | list | unique | length == encrypted_swap_devices | length"
+          - "encrypted_swap_devices | map(attribute='partuuid') | list | unique | length == encrypted_swap_devices | length"
+        fail_msg: >-
+          encrypted_swap_enabled is true but encrypted_swap_devices is empty,
+          or two entries share a name or a PARTUUID. Read the values from the
+          host with "blkid -s PARTUUID -o value <partition>"; they are host
+          wiring and belong in a host_vars file.
+        quiet: true
+
+    - name: "Refuse to make a hibernating host unable to resume"
+      # Not a style check. Resume reads the image back before any key exists,
+      # so a random key does not break hibernation loudly - it breaks it as a
+      # host that powers on to a cold boot and silently discards the session.
+      ansible.builtin.assert:
+        that:
+          - "hibernation_uuid is not defined or hibernation_uuid | length != 36"
+        fail_msg: >-
+          hibernation_uuid names a partition on this host, so it hibernates.
+          Encrypting swap with a key read from /dev/urandom makes the
+          hibernation image unreadable. Encrypt swap here only with a
+          persistent key and a boot-time passphrase, which this role does not
+          write.
+        quiet: true
+
+    - name: "Install cryptsetup"
+      ansible.builtin.apt:
+        name:
+          - "cryptsetup"
+          # Without this the initramfs carries no cryptsetup at all, which is
+          # harmless for swap and matters the day a root device needs it.
+          - "cryptsetup-initramfs"
+        state: "present"
+
+    - name: "Write the crypttab entries"
+      ansible.builtin.template:
+        src: "crypttab.j2"
+        dest: "/etc/crypttab"
+        owner: "root"
+        group: "root"
+        mode: "0644"
+      notify:
+        - "Rebuild the initramfs"
+        - "Let systemd reread the generated crypt and swap units"
+
+    - name: "Read what this host swaps onto now"
+      ansible.builtin.command:
+        argv: ["swapon", "--show=NAME", "--noheadings"]
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      register: "encrypted_swap_active"
+
+    - name: "Resolve the kernel name of each backing partition"
+      # swapon reports kernel names, so a membership test against
+      # /dev/disk/by-partuuid/... or /dev/mapper/... matches nothing. This is
+      # the third place in this role where that distinction mattered: the
+      # first version of the swapoff below tested a /dev/mapper name, so its
+      # condition was true on every converge and it ran swapoff against a
+      # partition that was no longer swap - harmless, because the call simply
+      # failed, but it reported "changed" forever and would have swapped off
+      # the encrypted device the day the test matched.
+      ansible.builtin.command:
+        argv: ["readlink", "-f", "/dev/disk/by-partuuid/{{ item.partuuid }}"]
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      loop: "{{ encrypted_swap_devices }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: "encrypted_swap_backing"
+
+    # The raw partitions are about to stop being swap devices, and an fstab
+    # entry keyed on the filesystem UUID inside one of them would either fail
+    # to match or - worse - still match and swap on the PLAINTEXT partition
+    # beside the encrypted one. Both of those are removed by PARTUUID lookup
+    # rather than by a guessed UUID.
+    - name: "Find the filesystem UUID behind each partition"
+      ansible.builtin.command:
+        argv: ["blkid", "-s", "UUID", "-o", "value", "/dev/disk/by-partuuid/{{ item.partuuid }}"]
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      loop: "{{ encrypted_swap_devices }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: "encrypted_swap_uuids"
+
+    - name: "Take the plaintext swap entries out of fstab"
+      ansible.builtin.lineinfile:
+        path: "/etc/fstab"
+        regexp: "^UUID={{ item.stdout | trim }}\\s+none\\s+swap"
+        state: "absent"
+      loop: "{{ encrypted_swap_uuids.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: "item.stdout | default('') | trim | length > 0"
+
+    - name: "Put the encrypted swap entries in fstab"
+      ansible.builtin.blockinfile:
+        path: "/etc/fstab"
+        marker: "# {mark} ANSIBLE MANAGED: encrypted swap (roles/encrypted_swap)"
+        block: |
+          {% for device in encrypted_swap_devices %}
+          /dev/mapper/{{ device.name }} none swap sw{{ ',nofail' if encrypted_swap_nofail | bool else '' }} 0 0
+          {% endfor %}
+      notify: "Let systemd reread the generated crypt and swap units"
+
+    - name: "Apply the unit changes before using them"
+      ansible.builtin.meta: "flush_handlers"
+
+    # THE BACKING PARTITION STILL HOLDS PLAINTEXT, and encrypting from here
+    # does not change that. dm-crypt encrypts sectors as they are WRITTEN;
+    # mkswap writes one header page, so every block past it is the bytes that
+    # were there before - on a host that has been swapping in the clear, that
+    # is months of paged-out memory sitting on the flash.
+    #
+    # GATED ON A MARKER, NOT ON A SIGNATURE PROBE, and that distinction cost a
+    # pass on homelab 2026-12-13. Probing the raw device with "blkid -p" found
+    # a stale swap signature on two partitions of three and nothing on the
+    # third - whose old header had happened to sit exactly where the new one
+    # landed. Acting only on the two left the third carrying its full history
+    # while reporting success. Absence of a signature is not absence of data,
+    # so what is recorded is the discard itself.
+    - name: "Keep the record of which partitions have been discarded"
+      ansible.builtin.file:
+        path: "{{ encrypted_swap_marker_dir }}"
+        state: "directory"
+        owner: "root"
+        group: "root"
+        mode: "0755"
+
+    - name: "Look for a discard already recorded for each partition"
+      ansible.builtin.stat:
+        path: "{{ encrypted_swap_marker_dir }}/{{ item.partuuid }}"
+      loop: "{{ encrypted_swap_devices }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: "encrypted_swap_discarded"
+
+    - name: "Name what is about to be discarded"
+      ansible.builtin.debug:
+        msg: >-
+          {{ encrypted_swap_discarded.results
+             | rejectattr('stat.exists')
+             | map(attribute='item.name') | list }}
+      when: "encrypted_swap_wipe_backing | bool"
+
+    - name: "Stop swapping onto a device whose backing blocks are about to go"
+      ansible.builtin.systemd_service:
+        name: "dev-mapper-{{ item.item.name }}.swap"
+        state: "stopped"
+      loop: "{{ encrypted_swap_discarded.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when:
+        - "encrypted_swap_wipe_backing | bool"
+        - "not item.stat.exists"
+      failed_when: false
+
+    - name: "Close the mapping over a partition about to be discarded"
+      # Through the UNIT, not "cryptsetup close". Closing the mapping directly
+      # leaves systemd-cryptsetup@<name>.service sitting at "active (exited)"
+      # with no device under it, and systemd will not re-run a service it
+      # believes already succeeded - so the next start of the .swap unit waits
+      # 90 seconds for a device nothing is going to create and fails with "A
+      # dependency job ... failed". Measured on homelab 2026-12-13, twice.
+      ansible.builtin.systemd_service:
+        name: "systemd-cryptsetup@{{ item.item.name }}.service"
+        state: "stopped"
+      loop: "{{ encrypted_swap_discarded.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when:
+        - "encrypted_swap_wipe_backing | bool"
+        - "not item.stat.exists"
+      failed_when: false
+
+    - name: "Discard every block of the backing partition"
+      # blkdiscard rather than overwriting: on NVMe it is near instant and the
+      # controller stops returning the old contents, where a 20 GiB random
+      # overwrite would take minutes and wear the flash for no better result.
+      ansible.builtin.command:
+        argv: ["blkdiscard", "--force", "/dev/disk/by-partuuid/{{ item.item.partuuid }}"]
+      loop: "{{ encrypted_swap_discarded.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when:
+        - "encrypted_swap_wipe_backing | bool"
+        - "not item.stat.exists"
+      changed_when: true
+
+    - name: "Record the discard so it does not repeat"
+      # Written only after blkdiscard has returned, so an interrupted run
+      # leaves no marker and the discard is retried rather than assumed.
+      ansible.builtin.copy:
+        content: >
+          Discarded by roles/encrypted_swap before this partition was first
+          used as encrypted swap. The plaintext this partition held while it
+          was swap in the clear is gone. Deleting this file makes the role
+          discard it again, which destroys nothing a swap device needs.
+        dest: "{{ encrypted_swap_marker_dir }}/{{ item.item.partuuid }}"
+        owner: "root"
+        group: "root"
+        mode: "0644"
+      loop: "{{ encrypted_swap_discarded.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when:
+        - "encrypted_swap_wipe_backing | bool"
+        - "not item.stat.exists"
+
+    - name: "Look for a mapper device systemd thinks it created"
+      ansible.builtin.stat:
+        path: "/dev/mapper/{{ item.name }}"
+      loop: "{{ encrypted_swap_devices }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: "encrypted_swap_mapper"
+
+    - name: "Clear a cryptsetup unit whose device has gone"
+      # The same trap as above, arrived at from any direction: a mapping
+      # closed by hand, a device removed, anything that leaves the unit
+      # "active (exited)" over nothing. Stopping it is what lets the next
+      # start actually run cryptsetup again.
+      ansible.builtin.systemd_service:
+        name: "systemd-cryptsetup@{{ item.item.name }}.service"
+        state: "stopped"
+      loop: "{{ encrypted_swap_mapper.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: "not item.stat.exists"
+      failed_when: false
+
+    # ACTIVATION, and the order matters. The partition has to stop being swap
+    # before cryptsetup will take it, and starting the .swap unit is what
+    # pulls in the cryptsetup unit, formats the mapped device and swaps it on
+    # - one command instead of three, and the same path systemd takes at boot,
+    # so what is proven here is what will happen then.
+    - name: "Stop swapping onto the plaintext partitions"
+      ansible.builtin.command:
+        argv: ["swapoff", "{{ item.stdout | trim }}"]
+      loop: "{{ encrypted_swap_backing.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when:
+        - "encrypted_swap_activate | bool"
+        - "item.stdout | default('') | trim | length > 0"
+        - "item.stdout | trim in encrypted_swap_active.stdout_lines | default([]) | map('trim') | list"
+      changed_when: true
+
+    - name: "Swap onto the encrypted devices"
+      ansible.builtin.systemd_service:
+        name: "dev-mapper-{{ item.name }}.swap"
+        state: "started"
+      loop: "{{ encrypted_swap_devices }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: "encrypted_swap_activate | bool"
+
+    # swapon reports the KERNEL name of a device, /dev/dm-1 and not the
+    # /dev/mapper symlink, which is what made the first version of the
+    # assertion below fail on a conversion that had actually worked. Resolve
+    # the symlinks and compare those.
+    - name: "Resolve what each encrypted device is called in the kernel"
+      ansible.builtin.command:
+        argv: ["readlink", "-f", "/dev/mapper/{{ item.name }}"]
+      changed_when: false
+      check_mode: false
+      loop: "{{ encrypted_swap_devices }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: "encrypted_swap_kernel_names"
+      when: "encrypted_swap_activate | bool"
+
+    - name: "Read back what is swapping now"
+      ansible.builtin.command:
+        argv: ["swapon", "--show=NAME", "--noheadings"]
+      changed_when: false
+      check_mode: false
+      register: "encrypted_swap_after"
+
+    - name: "Confirm nothing is paging to a plaintext partition"
+      ansible.builtin.assert:
+        that:
+          - "encrypted_swap_after.stdout_lines | map('trim') | select('match', '/dev/(nvme|sd|vd|hd)') | list | length == 0"
+          - >-
+            encrypted_swap_kernel_names.results | map(attribute='stdout') | map('trim') | list
+            | difference(encrypted_swap_after.stdout_lines | map('trim') | list) | length == 0
+        fail_msg: >-
+          Swap is {{ encrypted_swap_after.stdout_lines }}, which still names a
+          raw partition or is missing one of the encrypted devices. Nothing
+          has been lost - swap holds no state - but this host must not be
+          given secrets until every entry is an encrypted device.
+        success_msg: >-
+          Every swap device is encrypted:
+          {{ encrypted_swap_kernel_names.results | map(attribute="stdout") | list }}
+        quiet: true
+      when: "encrypted_swap_activate | bool"

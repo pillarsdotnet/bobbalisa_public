@@ -1,0 +1,64 @@
+# Managed by ansible (roles/openbao).
+#
+# This file is deliberately readable: every value in it is reviewable in a
+# diff, and the one credential a seal needs is in openbao.env at mode 0600
+# instead. See roles/openbao/defaults/main.yml for the reasoning behind the
+# seal, the storage backend and the listener address.
+#
+# NO disable_mlock LINE, AND THAT IS NOT AN OVERSIGHT. OpenBao 2.7 dropped
+# mlock support: "disable_mlock = false" is refused at parse time and "= true"
+# is accepted only as an unknown field. Swap is the control that remains, and
+# the role asserts on it.
+{% set openbao_scheme = 'https' if openbao_tls_cert_file | length > 0 else 'http' %}
+{% set openbao_host = openbao_listen_address.split(':') | first %}
+{% set openbao_port = openbao_listen_address.split(':') | last | int %}
+
+ui = {{ openbao_ui | bool | lower }}
+
+# What a client should be told to come back to, and what a future second node
+# would dial. raft storage REFUSES TO START without the cluster address -
+# measured against 2.7.3, which exits with "cluster address must be set when
+# using raft storage" - so it is derived here rather than left to a variable
+# somebody forgets.
+api_addr     = "{{ openbao_api_addr if openbao_api_addr | length > 0 else openbao_scheme ~ '://' ~ openbao_listen_address }}"
+cluster_addr = "{{ openbao_cluster_addr if openbao_cluster_addr | length > 0 else openbao_scheme ~ '://' ~ openbao_host ~ ':' ~ (openbao_port + 1) }}"
+
+{% if openbao_storage == 'raft' %}
+# One node. retry_join is absent on purpose: a two-node raft cluster has a
+# quorum of two, so losing either node takes the whole cluster down, which is
+# strictly worse availability than the single node this is.
+storage "raft" {
+  path    = "{{ openbao_data_dir }}"
+  node_id = "{{ openbao_node_id }}"
+}
+{% else %}
+storage "{{ openbao_storage }}" {
+  path = "{{ openbao_data_dir }}"
+}
+{% endif %}
+
+listener "tcp" {
+  address = "{{ openbao_listen_address }}"
+{% if openbao_tls_cert_file | length > 0 %}
+  tls_cert_file = "{{ openbao_tls_cert_file }}"
+  tls_key_file  = "{{ openbao_tls_key_file }}"
+  tls_min_version = "tls12"
+{% else %}
+  # Loopback only; the role refuses any other address without a certificate.
+  tls_disable = 1
+{% endif %}
+}
+
+{% if openbao_seal == 'transit' %}
+# The seal key is wrapped by another OpenBao, which is how a host that
+# restarts often comes back without a person pasting key shares. The token is
+# NOT here: it is VAULT_TRANSIT_SEAL_TOKEN in openbao.env. 2.7.3 carries only
+# the VAULT_-prefixed transit seal variables, the same compatibility surface
+# that lets the ansible collection talk to this server at all.
+seal "transit" {
+  address         = "{{ openbao_transit_address }}"
+  key_name        = "{{ openbao_transit_key_name }}"
+  mount_path      = "{{ openbao_transit_mount_path }}"
+  tls_skip_verify = {{ openbao_transit_tls_skip_verify | bool | lower }}
+}
+{% endif %}

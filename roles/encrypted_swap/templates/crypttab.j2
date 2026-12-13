@@ -1,0 +1,14 @@
+# Managed by ansible (roles/encrypted_swap).
+#
+# One line per swap partition. The key comes from /dev/urandom at activation
+# and is never stored, so the contents of these devices are unreadable after a
+# power cut by construction - see roles/encrypted_swap/defaults/main.yml.
+#
+# The "swap" option is what makes cryptsetup run mkswap on the mapped device
+# after it opens. It also refuses to proceed if the underlying partition holds
+# a filesystem signature that is not swap, which is the guard against pointing
+# one of these lines at the wrong partition.
+# <target name> <source device> <key file> <options>
+{% for device in encrypted_swap_devices %}
+{{ device.name }} PARTUUID={{ device.partuuid }} /dev/urandom swap,cipher={{ encrypted_swap_cipher }},size={{ encrypted_swap_key_size }}{{ ',nofail' if encrypted_swap_nofail | bool else '' }}
+{% endfor %}
