@@ -1,0 +1,123 @@
+---
+# The symmetric removal. Until 2026-12-13 forgejo_runner_enabled: false only
+# stopped the role from installing a runner, so a host that had been one kept
+# the package, the unit, the state directory and the account indefinitely, and
+# nothing said so. racknerd carried all four for eight days after its runner
+# was switched off - including a .runner holding the registration token for a
+# runner the forge still listed - and they came off by hand on 2026-12-13.
+#
+# THE FORGE-SIDE REGISTRATION IS NOT TOUCHED HERE, and the last task says so
+# rather than leaving it to be discovered. DELETE /api/v1/admin/actions/
+# runners/{id} exists and would do it, but it needs an admin-scoped token:
+# every token this estate keeps is package-scoped on purpose, and an untested
+# branch gated on a credential nothing sets would be worse than a sentence
+# telling the operator where to click. A registration with no host behind it
+# cannot take work - it simply shows offline - but it stays in the admin list.
+#
+# ORDER MATTERS. The service stops before its unit file goes, because systemd
+# cannot stop a unit it can no longer read: removing the file first leaves the
+# process running with no way to address it but the pid.
+- name: "Check whether a runner was ever installed here"
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/forgejo-runner.service"
+  register: "forgejo_runner_leftover_unit"
+
+- name: "Check whether its state directory is still here"
+  ansible.builtin.stat:
+    path: "{{ forgejo_runner_home }}"
+  register: "forgejo_runner_leftover_home"
+
+- name: "Read the package list, to catch a half-removed host"
+  ansible.builtin.package_facts:
+    manager: "apt"
+
+- name: "Look for the runner's account"
+  ansible.builtin.getent:
+    database: "passwd"
+    fail_key: false
+    key: "{{ forgejo_runner_user }}"
+
+# Any one of the four is enough. A host cleaned by hand down to just the
+# account, or just the package, is still finished off rather than left in a
+# state no converge will ever touch again.
+#
+# THE ACCOUNT IS TESTED BY VALUE, NOT BY KEY. getent with fail_key: false
+# returns the key it was asked for WITH A NULL VALUE when the account does not
+# exist - {"forgejo-runner": null} - so "in ansible_facts['getent_passwd']" is
+# true on every host in the fleet. Written that way on 2026-12-13 it made this
+# fact always true, and the reminder at the end printed on hosts that have
+# never had a runner. The idempotence run caught it; reading the file did not.
+- name: "Decide whether there is anything here to take away"
+  ansible.builtin.set_fact:
+    forgejo_runner_leftovers: >-
+      {{ forgejo_runner_leftover_unit.stat.exists
+         or forgejo_runner_leftover_home.stat.exists
+         or 'forgejo-runner' in ansible_facts['packages']
+         or ansible_facts['getent_passwd'].get(forgejo_runner_user)
+            is not none }}
+
+- name: "Stop and disable it"
+  ansible.builtin.systemd_service:
+    enabled: false
+    name: "forgejo-runner.service"
+    state: "stopped"
+  when: "forgejo_runner_leftover_unit.stat.exists"
+
+# The unit is ansible's alone: the package ships none, which is why purging
+# the package below leaves this behind. Measured on 2026-12-13 with dpkg -L.
+- name: "Remove its unit and any drop-in"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: "absent"
+  loop:
+    - "/etc/systemd/system/forgejo-runner.service"
+    - "/etc/systemd/system/forgejo-runner.service.d"
+  notify: "Reload systemd for Forgejo"
+
+- name: "Purge the package"
+  ansible.builtin.apt:
+    autoremove: false
+    name: "forgejo-runner"
+    purge: true
+    state: "absent"
+  when: "forgejo_runner_leftovers | bool"
+
+# THE REGISTRATION TOKEN LIVES IN HERE, in .runner, and it is a credential for
+# a runner that is going away. A dead credential on disk is the thing that
+# cost an hour of diagnosis elsewhere in this estate on 2026-12-13, so it goes
+# with the rest rather than being left for later.
+- name: "Remove the state directory, registration token and all"
+  ansible.builtin.file:
+    path: "{{ forgejo_runner_home }}"
+    state: "absent"
+  when: "forgejo_runner_leftovers | bool"
+
+# remove: false because the home directory is the state directory above, which
+# has already gone. Letting userdel --remove do it would mean this task's
+# behaviour depended on which of the two ran first.
+- name: "Remove the runner's account"
+  ansible.builtin.user:
+    force: false
+    name: "{{ forgejo_runner_user }}"
+    remove: false
+    state: "absent"
+  when:
+    - "forgejo_runner_leftovers | bool"
+    - >-
+      ansible_facts['getent_passwd'].get(forgejo_runner_user) is not none
+
+- name: "Remove the runner's group"
+  ansible.builtin.group:
+    name: "{{ forgejo_runner_user }}"
+    state: "absent"
+  when: "forgejo_runner_leftovers | bool"
+
+- name: "Say what is left to do on the forge"
+  ansible.builtin.debug:
+    msg: >-
+      The runner is gone from this host, but its registration is still listed
+      on the forge and will show offline. Remove it under
+      {{ forgejo_root_url | default('', true) | regex_replace('/$', '') }}/admin/actions/runners,
+      or with DELETE /api/v1/admin/actions/runners/<id> and an admin token.
+      This role cannot: every token this estate keeps is package-scoped.
+  when: "forgejo_runner_leftovers | bool"

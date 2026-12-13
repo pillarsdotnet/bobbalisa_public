@@ -564,6 +564,14 @@
   when: "forgejo_runner_enabled | bool"
   ansible.builtin.import_tasks: "runner.yml"
 
+# And take one away. Setting forgejo_runner_enabled false used to mean only
+# "do not install", which left a retired runner's package, unit, state
+# directory and account in place for as long as the host lived. See the head
+# of runner-absent.yml for what that cost on racknerd.
+- name: "Take an Actions runner away"
+  when: "not forgejo_runner_enabled | bool"
+  ansible.builtin.import_tasks: "runner-absent.yml"
+
 # Gated on forgejo_enabled as well as its own variable: a snapshot is of THIS
 # host's database, so a runner-only host has nothing to snapshot.
 - name: "Keep a consistent copy of the database for a backup host to pull"
