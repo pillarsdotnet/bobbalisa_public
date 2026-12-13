@@ -517,6 +517,15 @@ forgejo_runner_labels:
   # was node:24-bookworm
   - "docker:docker://node@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624"
 
+# Labels this host offers on top of the shared list above, for a job that has
+# to run on one named host rather than wherever a runner answers first.
+# Separate from the list rather than an override of it, because a host_vars
+# copy of the four entries above would keep whatever digests it was written
+# with: a bump here would reach every host except the one that cared enough
+# to have its own label. Empty on every host but homelab, which carries a
+# "homelab:" label for deb-mirror's nightly publish.
+forgejo_runner_extra_labels: []
+
 # The instance the runner registers against. Empty follows forgejo_root_url,
 # which is right whenever the runner and the forge are the same host.
 forgejo_runner_instance_url: ""

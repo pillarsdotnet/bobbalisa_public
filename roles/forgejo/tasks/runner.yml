@@ -291,7 +291,9 @@
           - "--name"
           - "{{ ansible_facts['hostname'] }}"
           - "--labels"
-          - "{{ forgejo_runner_labels | join(',') }}"
+          - >-
+            {{ (forgejo_runner_labels + forgejo_runner_extra_labels)
+               | join(',') }}
           - "--config"
           - "{{ forgejo_runner_home }}/config.yml"
       args:
@@ -344,7 +346,9 @@
   ansible.builtin.copy:
     content: >-
       {{ forgejo_runner_registration_content.content | b64decode | from_json
-         | combine({'labels': forgejo_runner_labels}) | to_nice_json }}
+         | combine({'labels': forgejo_runner_labels
+                             + forgejo_runner_extra_labels})
+         | to_nice_json }}
     dest: "{{ forgejo_runner_home }}/.runner"
     group: "{{ forgejo_runner_user }}"
     mode: "u=rw,g=,o="
@@ -356,7 +360,8 @@
     - "forgejo_runner_registration.stat.exists"
     - >-
       (forgejo_runner_registration_content.content | b64decode
-       | from_json).get('labels', []) | sort != forgejo_runner_labels | sort
+       | from_json).get('labels', []) | sort
+      != (forgejo_runner_labels + forgejo_runner_extra_labels) | sort
 
 - name: "Install the runner unit"
   ansible.builtin.template:
