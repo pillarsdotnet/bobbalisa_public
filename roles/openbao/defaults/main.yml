@@ -119,6 +119,17 @@ openbao_allow_unencrypted_swap: false
 # racknerd could block a converge on homelab. Untested as of 2026-12-13.
 openbao_validate_config: true
 
+# Where the configuration is checked. IT CANNOT BE CHECKED IN PLACE: "bao
+# server -test-verify-only" does not merely parse the file, it opens the
+# storage backend named in it, and the running service holds that bolt file's
+# lock - so validating the real configuration against a live instance fails
+# with "failed to open bolt file: timeout" and the role can never converge
+# twice - and once the storage is moved it fails again on "bind: address
+# already in use", because it binds the listener as well. The check therefore
+# renders the same template with the storage pointed at a throwaway directory
+# under /run and the listener pointed at port 0.
+openbao_validate_dir: "/run/openbao-validate"
+
 # AN AUDIT DEVICE THAT CANNOT WRITE STOPS THE SERVICE. That is OpenBao
 # behaving correctly - an unauditable secret read is worse than a refused one
 # - but it means a full disk is an outage, so the log is rotated from the day

@@ -124,6 +124,21 @@
         group: "{{ openbao_group }}"
         mode: "0700"
 
+    # OWNERSHIP OF THE CONTENTS TOO, and no mode with it: a recursive mode
+    # would put an executable bit on a 16MB database. This heals a host where
+    # the configuration check ran as root against the real storage path and
+    # left vault.db and a raft directory owned root:root - which happened
+    # here on 2026-12-14, after which the service failed with "failed to open
+    # bolt file: permission denied" and said nothing about who owned it. New
+    # hosts cannot hit it now that the check writes to /run instead.
+    - name: "Own what the storage directory already holds"
+      ansible.builtin.file:
+        path: "{{ openbao_data_dir }}"
+        state: "directory"
+        owner: "{{ openbao_user }}"
+        group: "{{ openbao_group }}"
+        recurse: true
+
     - name: "Own the audit directory"
       ansible.builtin.file:
         path: "{{ openbao_audit_dir }}"
@@ -146,6 +161,51 @@
       no_log: true
       notify: "Restart OpenBao"
 
+    # Checked before it is installed, and against storage that is not the live
+    # store. See openbao_validate_dir in defaults for why checking the real
+    # file cannot work while the service is running.
+    - name: "Check the configuration against throwaway storage"
+      when: "openbao_validate_config | bool"
+      block:
+        - name: "Make somewhere to check it"
+          ansible.builtin.file:
+            mode: "u=rwx,g=,o="
+            owner: "root"
+            path: "{{ openbao_validate_dir }}"
+            state: "directory"
+          changed_when: false
+
+        # BOTH the storage and the listener, because -test-verify-only opens
+        # the one and binds the other: against the live values it fails with
+        # "failed to open bolt file: timeout" and then, once the storage is
+        # moved, with "bind: address already in use". Port 0 asks the kernel
+        # for any free port, so the check cannot collide with anything either.
+        - name: "Render the same configuration with storage and port moved aside"
+          ansible.builtin.template:
+            dest: "{{ openbao_validate_dir }}/openbao.hcl"
+            mode: "u=rw,g=,o="
+            owner: "root"
+            src: "openbao.hcl.j2"
+          vars:
+            openbao_data_dir: "{{ openbao_validate_dir }}/data"
+            openbao_listen_address: "127.0.0.1:0"
+          changed_when: false
+
+        - name: "Let OpenBao judge it"
+          ansible.builtin.command:
+            argv:
+              - "/usr/bin/bao"
+              - "server"
+              - "-config={{ openbao_validate_dir }}/openbao.hcl"
+              - "-test-verify-only"
+          changed_when: false
+      always:
+        - name: "Take the check directory away again"
+          ansible.builtin.file:
+            path: "{{ openbao_validate_dir }}"
+            state: "absent"
+          changed_when: false
+
     - name: "Write the server configuration"
       ansible.builtin.template:
         src: "openbao.hcl.j2"
@@ -153,7 +213,6 @@
         owner: "root"
         group: "{{ openbao_group }}"
         mode: "0640"
-        validate: "{{ '/usr/bin/bao server -config=%s -test-verify-only' if openbao_validate_config | bool else omit }}"
       notify: "Restart OpenBao"
 
     - name: "Open the API port to the hosts named"
