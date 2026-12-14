@@ -1,0 +1,221 @@
+---
+
+# The control server for the estate's private network. One host runs this and
+# every other host runs the tailscale client against it; see
+# roles/sources for the client's vendor repository, and defaults/main.yml here
+# for why the two names involved have to differ.
+#
+# THIS ROLE NEVER REGISTERS A NODE. Registration needs a pre-authentication key,
+# which is a credential with a lifetime, and minting one per converge would
+# leave a trail of valid keys behind. The last task prints the command.
+- name: "Serve the estate's private network"
+  when: "headscale_enabled | bool"
+  become: true
+  block:
+    # Upstream refuses this combination at start-up with a validation error
+    # that names neither variable, so it is caught here instead, where the
+    # message can say which one to change. config-example.yaml for v0.29.8:
+    # "This domain _must_ be different from the server_url domain."
+    - name: "Refuse a MagicDNS suffix that contains the server's own name"
+      ansible.builtin.assert:
+        fail_msg: >-
+          headscale_base_domain is {{ headscale_base_domain }} and the server
+          answers as {{ headscale_server_name }}, which sits inside it.
+          Upstream rejects that. Choose a suffix that is a sibling of the
+          server's name rather than a parent of it.
+        quiet: true
+        that:
+          - "headscale_base_domain != headscale_server_name"
+          - "not headscale_server_name.endswith('.' ~ headscale_base_domain)"
+
+    - name: "Install headscale"
+      ansible.builtin.apt:
+        name: "headscale"
+        state: "present"
+
+    # RECURSIVE, AND THAT IS THE POINT. The service runs as the headscale user
+    # and reads the noise key and the database from here, but anything that
+    # ran the CLI as root has already created those files root-owned - which
+    # is exactly what happened on racknerd on 2026-12-13, when a by-hand
+    # "headscale configtest" made the noise key before the service had ever
+    # started. The service then crash-looped nineteen times on "reading
+    # private key file: permission denied", with no clue in the message that
+    # the file it could not read was one root had made for it.
+    - name: "Own the state directory and everything in it"
+      ansible.builtin.file:
+        group: "{{ headscale_user }}"
+        owner: "{{ headscale_user }}"
+        path: "{{ headscale_data_dir }}"
+        recurse: true
+        state: "directory"
+
+    # Separately, because recurse applies the file mode to directories too and
+    # these files are not executable.
+    - name: "Keep the state directory private"
+      ansible.builtin.file:
+        mode: "u=rwx,g=rx,o="
+        path: "{{ headscale_data_dir }}"
+        state: "directory"
+
+    # VALIDATED, AND THE VALIDATOR IS NOT READ-ONLY: "headscale configtest"
+    # creates the noise private key and the database if they are missing, as
+    # it did on racknerd on 2026-12-13 when it was run by hand against the
+    # stock config. That is harmless - the key is the server's identity and
+    # survives any config change - but it means this task can create state on
+    # a host where headscale has never run, including under --check, where
+    # ansible validates the rendered temp file.
+    - name: "Write the configuration"
+      ansible.builtin.template:
+        dest: "{{ headscale_config_file }}"
+        group: "{{ headscale_user }}"
+        mode: "u=rw,g=r,o="
+        owner: "root"
+        src: "config.yaml.j2"
+        validate: "/usr/bin/headscale -c %s configtest"
+      notify: "Restart headscale"
+
+    - name: "Start headscale at boot"
+      ansible.builtin.systemd_service:
+        enabled: true
+        name: "headscale.service"
+        state: "started"
+
+    # The proxy only goes in once the certificate exists. nginx refuses to
+    # start at all when ssl_certificate names a missing file, and this host
+    # serves five other names from the same daemon, so writing the vhost first
+    # would take them down with it.
+    - name: "Look for the certificate the proxy needs"
+      ansible.builtin.stat:
+        path: "{{ headscale_tls_dir }}/fullchain.pem"
+      register: "headscale_cert"
+
+    - name: "Put the control server behind nginx"
+      when:
+        - "headscale_nginx_enabled | bool"
+        - "headscale_cert.stat.exists"
+      block:
+        - name: "Define the websocket upgrade map"
+          ansible.builtin.template:
+            dest: "/etc/nginx/conf.d/headscale-websocket-upgrade.conf"
+            group: "root"
+            mode: "u=rw,g=r,o=r"
+            owner: "root"
+            src: "nginx-websocket-upgrade.conf.j2"
+          notify: "Reload nginx for headscale"
+
+        - name: "Write the vhost"
+          ansible.builtin.template:
+            dest: "/etc/nginx/sites-available/headscale.conf"
+            group: "root"
+            mode: "u=rw,g=r,o=r"
+            owner: "root"
+            src: "nginx-headscale.conf.j2"
+          notify: "Reload nginx for headscale"
+
+        - name: "Enable the vhost"
+          ansible.builtin.file:
+            dest: "/etc/nginx/sites-enabled/headscale.conf"
+            src: "/etc/nginx/sites-available/headscale.conf"
+            state: "link"
+          notify: "Reload nginx for headscale"
+
+        # Before the reload rather than after it: a reload of a broken
+        # configuration is refused by nginx and leaves the running daemon
+        # alone, but the handler would still report success.
+        - name: "Prove the nginx configuration parses"
+          ansible.builtin.command:
+            argv: ["nginx", "-t"]
+          changed_when: false
+
+    - name: "Say what the proxy is still waiting for"
+      ansible.builtin.debug:
+        msg: >-
+          headscale is running on {{ headscale_listen_address }} but nothing
+          proxies to it: {{ headscale_tls_dir }}/fullchain.pem does not exist.
+          Point {{ headscale_server_name }} at this host in DNS, then run
+          "certbot certonly --webroot -w {{ headscale_acme_webroot }}
+          -d {{ headscale_server_name }}" and converge again.
+      when:
+        - "headscale_nginx_enabled | bool"
+        - "not headscale_cert.stat.exists"
+
+    - name: "Apply the restart before asking the server how it is"
+      ansible.builtin.meta: "flush_handlers"
+
+    - name: "Ask the server whether it is healthy"
+      ansible.builtin.command:
+        argv: ["/usr/bin/headscale", "health"]
+      changed_when: false
+      check_mode: false
+      register: "headscale_health"
+      # The CLI reaches the server over its unix socket, so this fails for as
+      # long as the server is not running - which is the point. Long enough
+      # for a cold start that has database migrations to run through first.
+      retries: 10
+      delay: 3
+      until: "headscale_health.rc == 0"
+      when: "not ansible_check_mode"
+
+    - name: "Read the users that exist"
+      ansible.builtin.command:
+        argv: ["/usr/bin/headscale", "users", "list", "--output", "json"]
+      changed_when: false
+      check_mode: false
+      register: "headscale_user_list"
+      when: "not ansible_check_mode"
+
+    # A node is scoped to a user, and a pre-authentication key is minted per
+    # user, so these are owners rather than machines. Created only when absent:
+    # "users create" on a name that exists is an error, not a no-op.
+    - name: "Create the users nodes register under"
+      ansible.builtin.command:
+        argv: ["/usr/bin/headscale", "users", "create", "{{ item }}"]
+      changed_when: true
+      loop: "{{ headscale_users }}"
+      when:
+        - "not ansible_check_mode"
+        - >-
+          item not in (headscale_user_list.stdout | default('[]') | from_json
+          | map(attribute='name') | list)
+
+    - name: "Say how a node joins"
+      ansible.builtin.debug:
+        msg: >-
+          To add a node, mint a key here with "headscale preauthkeys create
+          --user {{ headscale_users | first }} --expiration 1h", then on the
+          node run "tailscale up --login-server {{ headscale_server_url }}
+          --auth-key <key>". Keys are credentials with a lifetime; this role
+          does not keep any.
+      when: "headscale_cert.stat.exists"
+
+# The symmetric removal, for a host that stops being the control server. The
+# DATABASE AND THE NOISE KEY ARE LEFT: every node that ever registered has
+# pinned that key, and the database is the only record of which addresses were
+# handed to which machines. Deleting them is a decision about the whole tailnet
+# rather than about this host, so it stays a decision somebody makes by hand.
+- name: "Stop serving the private network"
+  when: "not headscale_enabled | bool"
+  become: true
+  block:
+    - name: "Find out whether headscale was ever installed here"
+      ansible.builtin.stat:
+        path: "/usr/lib/systemd/system/headscale.service"
+      register: "headscale_leftover"
+
+    - name: "Stop and disable the service"
+      ansible.builtin.systemd_service:
+        enabled: false
+        name: "headscale.service"
+        state: "stopped"
+      when: "headscale_leftover.stat.exists"
+
+    - name: "Take the proxy away"
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: "absent"
+      loop:
+        - "/etc/nginx/sites-enabled/headscale.conf"
+        - "/etc/nginx/sites-available/headscale.conf"
+        - "/etc/nginx/conf.d/headscale-websocket-upgrade.conf"
+      notify: "Reload nginx for headscale"
+      when: "headscale_leftover.stat.exists"

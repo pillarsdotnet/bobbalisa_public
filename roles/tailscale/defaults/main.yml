@@ -1,0 +1,39 @@
+---
+
+# A node on the estate's private network. The client is stock tailscale from
+# the vendor repository in roles/sources; only the login server differs from a
+# default install, which is the whole point of headscale.
+#
+# OFF EVERYWHERE BY DEFAULT, because joining a network is a decision per host
+# rather than a property of being in the inventory.
+tailscale_enabled: false
+
+# Where to register. This has to match the name the control server answers on
+# exactly: a node pins it, and a later change means re-registering every node.
+tailscale_login_server: "https://vpn.bobbalisa.org"
+
+# The inventory host running the control server, and the headscale user to
+# register under. Keys are minted there, by delegation, and used immediately.
+tailscale_control_host: "racknerd"
+tailscale_owner: "bob"
+
+# How long a minted key stays usable. Short, because the only thing that has
+# to happen inside the window is one "tailscale up" on the host being
+# converged; a key that outlives the play is a credential nobody is watching.
+tailscale_key_expiration: "10m"
+
+# The name this node answers as on the tailnet. MagicDNS appends the control
+# server's base_domain, so homelab becomes homelab.lan.bobbalisa.org.
+tailscale_hostname: "{{ inventory_hostname }}"
+
+# Accept the DNS configuration the control server pushes. This is what makes
+# the names resolve; without it a node reaches the tailnet by address only.
+tailscale_accept_dns: true
+
+# Routes to and from the LAN. Both off: every host here has its own path to
+# the home network already, and a subnet router that nobody needs is a way to
+# send traffic somewhere surprising. Set tailscale_advertise_routes on a host
+# that should offer its LAN to the tailnet, and tailscale_accept_routes on the
+# hosts that should take it up.
+tailscale_accept_routes: false
+tailscale_advertise_routes: []

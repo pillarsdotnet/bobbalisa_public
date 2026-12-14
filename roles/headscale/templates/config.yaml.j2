@@ -1,0 +1,88 @@
+# Managed by ansible (roles/headscale).
+#
+# The package ships its own config.yaml as a dpkg conffile and this replaces it
+# wholesale, because headscale reads one file and has no drop-in directory. An
+# upgrade will therefore offer the maintainer's version; keep the local one.
+---
+server_url: {{ headscale_server_url }}
+listen_addr: {{ headscale_listen_address }}
+metrics_listen_addr: {{ headscale_metrics_listen_address }}
+grpc_listen_addr: {{ headscale_grpc_listen_address }}
+grpc_allow_insecure: {{ headscale_grpc_allow_insecure | bool | lower }}
+
+trusted_proxies:
+{% for proxy in headscale_trusted_proxies %}
+  - {{ proxy }}
+{% endfor %}
+
+# The server's own identity, and not derived from anything in this file: it is
+# generated on first start and must then be left alone, because every node that
+# has registered has pinned it. "headscale configtest" creates it too, which is
+# worth knowing - the validator is not read-only, and it will also create the
+# database below.
+noise:
+  private_key_path: {{ headscale_noise_key_path }}
+
+prefixes:
+  v4: {{ headscale_prefix_v4 }}
+  v6: {{ headscale_prefix_v6 }}
+  allocation: sequential
+
+derp:
+  server:
+    enabled: {{ headscale_derp_server_enabled | bool | lower }}
+  urls:
+{% for url in headscale_derp_urls %}
+    - {{ url }}
+{% endfor %}
+  paths: []
+  auto_update_enabled: true
+  update_frequency: 24h
+
+# Upstream's defaults, and the nesting matters: "node.ephemeral" replaced the
+# top-level "ephemeral_node_inactivity_timeout" key, which 0.29 has REMOVED
+# rather than deprecated. The flat key does not stop "headscale configtest"
+# from exiting 0 - it only produces a warning at start-up - so the validator
+# is weaker than it looks and a config can pass it and still be wrong.
+#
+# An expiry of 0 means node keys never expire. That is upstream's default and
+# the right one for machines that are all the same person's: key rotation
+# here would mean re-authenticating a laptop on a schedule for no gain.
+node:
+  expiry: 0
+  ephemeral:
+    inactivity_timeout: 30m
+
+database:
+  type: sqlite
+  sqlite:
+    path: {{ headscale_database_path }}
+    write_ahead_log: true
+
+log:
+  level: {{ headscale_log_level }}
+  format: text
+
+# No access control policy. Every node may reach every other node, which is
+# what a private network between one person's own machines is for. A policy
+# belongs here the day something joins that should not see everything - a guest
+# device, or a service that only needs to reach one port on one host.
+policy:
+  mode: database
+
+dns:
+  magic_dns: {{ headscale_magic_dns | bool | lower }}
+  base_domain: {{ headscale_base_domain }}
+  nameservers:
+    global:
+{% for server in headscale_nameservers %}
+      - {{ server }}
+{% endfor %}
+    split: {}
+  search_domains: []
+  extra_records: []
+
+# The CLI talks to the running server over this socket rather than over gRPC,
+# which is why the gRPC listener above can stay shut.
+unix_socket: /var/run/headscale/headscale.sock
+unix_socket_permission: "0770"

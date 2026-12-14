@@ -1,0 +1,109 @@
+---
+
+# The control server for the estate's own private network: headscale speaks the
+# tailscale control protocol, so stock tailscale clients join it with nothing
+# more than a login-server flag. One host runs this; every other host runs the
+# client from the vendor repository in roles/sources.
+#
+# OFF EVERYWHERE BY DEFAULT. Exactly one host should answer as the control
+# server - two would hand out overlapping addresses from the same prefix and
+# neither would know about the other's nodes.
+headscale_enabled: false
+
+# The URL clients are told to come back to, and the name the reverse proxy
+# answers on. These are the same thing and are kept as one variable so they
+# cannot drift: a client that registers against a name the proxy does not
+# serve fails at its next key exchange rather than at registration, which is a
+# confusing place to learn about a typo.
+headscale_server_name: "vpn.bobbalisa.org"
+headscale_server_url: "https://{{ headscale_server_name }}"
+
+# THE MagicDNS SUFFIX MUST NOT CONTAIN THE SERVER'S OWN NAME. Upstream's
+# config-example.yaml says it plainly - "This domain _must_ be different from
+# the server_url domain" - and the assertion in tasks/main.yml enforces it,
+# because the failure otherwise arrives at start-up as a validation error with
+# no hint about which of the two names to change. vpn.bobbalisa.org serving a
+# tailnet suffixed lan.bobbalisa.org satisfies it; a suffix of bobbalisa.org
+# would not, since the server's own name sits inside it.
+#
+# This suffix needs no DNS records anywhere. MagicDNS is answered by the
+# tailscale client on each node from the map the control server pushes, so
+# "homelab.lan.bobbalisa.org" resolves on the tailnet and nowhere else.
+headscale_base_domain: "lan.bobbalisa.org"
+headscale_magic_dns: true
+
+# What nodes are told to use for everything the tailnet does not answer. Public
+# resolvers rather than the estate's own: a laptop on a hotel network has to
+# resolve something before it can reach the tailnet at all, and the estate's
+# resolver lives at an address that is only reachable through it.
+headscale_nameservers:
+  - "1.1.1.1"
+  - "9.9.9.9"
+
+# Loopback only, with nginx in front terminating TLS. racknerd already runs
+# nginx with certbot for five other names, so a second ACME client competing
+# for port 80 would be the only new failure mode in an otherwise solved
+# problem. headscale can terminate TLS itself (tls_letsencrypt_hostname) and
+# that is the right choice on a host with no proxy; it is the wrong one here.
+headscale_listen_address: "127.0.0.1:8080"
+headscale_metrics_listen_address: "127.0.0.1:9090"
+# The gRPC endpoint exists so the CLI can be run from somewhere other than the
+# server. Nothing here does that - every headscale command in this estate runs
+# on the server itself over its unix socket - so it stays on loopback and
+# insecure gRPC stays off.
+headscale_grpc_listen_address: "127.0.0.1:50443"
+headscale_grpc_allow_insecure: false
+
+# WHICH FRONT END MAY SPEAK FOR A CLIENT. nginx sets X-Real-IP and
+# X-Forwarded-For on every proxied request, and headscale IGNORES BOTH unless
+# the sender is listed here - upstream's own warning is that trusting them
+# without a proxy in front lets a client choose the address it is logged as.
+# Loopback only, because that is where the proxy is. An empty list is the safe
+# default on a host with no proxy and the wrong one here: every node would
+# appear in the logs as 127.0.0.1.
+headscale_trusted_proxies:
+  - "127.0.0.1/32"
+
+# The tailnet's address space. These are upstream's defaults and there is no
+# reason to move them: 100.64.0.0/10 is the shared address space set aside by
+# RFC 6598 for exactly this, and the IPv6 range is inside fd00::/8.
+headscale_prefix_v4: "100.64.0.0/10"
+headscale_prefix_v6: "fd7a:115c:a1e0::/48"
+
+# Relays for traffic that cannot find a direct path. UPSTREAM'S PUBLIC DERP MAP
+# IS USED, which is a deliberate exception to this estate's preference for
+# self-hosting, and a cheap one: a relay forwards WireGuard frames it cannot
+# read, since the keys never leave the nodes. The alternative is headscale's
+# embedded DERP server, which would need UDP 3478 opened on this host and a
+# region of its own in the map; worth doing if the public relays ever become a
+# dependency worth removing, and not before.
+headscale_derp_urls:
+  - "https://controlplane.tailscale.com/derpmap/default"
+headscale_derp_server_enabled: false
+
+# Paths the package already owns. Named here so the tasks and the template
+# cannot disagree about them.
+headscale_config_dir: "/etc/headscale"
+headscale_config_file: "/etc/headscale/config.yaml"
+headscale_data_dir: "/var/lib/headscale"
+headscale_database_path: "/var/lib/headscale/db.sqlite"
+headscale_noise_key_path: "/var/lib/headscale/noise_private.key"
+headscale_user: "headscale"
+headscale_log_level: "info"
+
+# The users nodes are registered under. headscale scopes a node to a user, and
+# a pre-authentication key is minted per user, so this is the list of owners
+# rather than of machines.
+headscale_users:
+  - "bob"
+
+# The reverse proxy. Off means headscale still runs, on loopback, reachable by
+# nothing - which is the right state for a host whose certificate has not been
+# issued yet.
+headscale_nginx_enabled: true
+# Which address the TLS server binds. Empty means every address; racknerd sets
+# its public address explicitly, because nginx there also listens on a private
+# bridge address that has no business serving this.
+headscale_nginx_listen_address: ""
+headscale_tls_dir: "/etc/letsencrypt/live/{{ headscale_server_name }}"
+headscale_acme_webroot: "/var/www/html"

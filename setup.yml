@@ -162,6 +162,20 @@
     # git, mail and a game.
     - role: "nginx"
       tags: ["nginx"]
+    # The control server for the estate's private network, AFTER nginx so that
+    # the daemon and its shared configuration exist before a vhost is written
+    # into them - this role's vhost is refused by nginx -t if the websocket
+    # map beside it has not loaded. Off everywhere but the one host that
+    # answers as the control server; see roles/headscale/defaults/main.yml.
+    - role: "headscale"
+      tags: ["headscale", "vpn"]
+    # The other half: a node on the network the role above serves. After it,
+    # so that a single full converge of the control server host both starts
+    # the server and joins it as a node. Off everywhere until the control
+    # server answers on a name with a certificate - a node registers over
+    # HTTPS, so there is nothing to join before then.
+    - role: "tailscale"
+      tags: ["tailscale", "vpn"]
     - "terminal"
   post_tasks:
     # Package installation can add or enable units after bootstrap has run.

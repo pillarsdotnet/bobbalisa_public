@@ -1,0 +1,11 @@
+---
+
+- name: "Restart headscale"
+  ansible.builtin.systemd_service:
+    name: "headscale.service"
+    state: "restarted"
+
+- name: "Reload nginx for headscale"
+  ansible.builtin.systemd_service:
+    name: "nginx.service"
+    state: "reloaded"

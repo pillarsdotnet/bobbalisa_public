@@ -1,0 +1,12 @@
+# Managed by ansible (roles/headscale). Do not edit by hand.
+#
+# A client's control connection to /ts2021 is a WebSocket held open for as long
+# as the node is up, and nginx will not forward an upgrade without being told
+# to. The variable is named for this role rather than the bare
+# $connection_upgrade so that a host which already defines one of its own does
+# not fail to load on a duplicate map - this host already carries
+# $foundry_connection_upgrade, which is where that lesson comes from.
+map $http_upgrade $headscale_connection_upgrade {
+    default upgrade;
+    ''      close;
+}

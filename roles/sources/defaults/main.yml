@@ -824,6 +824,29 @@ sources_repos:
       fingerprint: "af2410f8b34671dd8c331787a1fbdcecdc193ce1"
       server: "https://ppa.launchpadcontent.net/rust-toolchain/staging"
       suites: "resolute"
+    # The client half of the estate's private network; the headscale server it
+    # registers with is a package from the forgejo registry above. Upstream
+    # publishes NO release assets on GitHub at all - its debs exist only here -
+    # so deb-mirror cannot carry this one, and a vendor repository for the
+    # vendor's own software is what the policy at the top of this file allows
+    # in that case.
+    #
+    # THE KEY PATH CARRIES THE CODENAME, and so does the suite: upstream
+    # publishes one keyring and one suite per Ubuntu release. Both resolute and
+    # stonking were confirmed present on 2026-12-13, with InRelease files dated
+    # two days earlier and amd64 among their architectures - and a nonsense
+    # codename 404s, which is what makes that check worth anything.
+    #
+    # The ".gpg" form, not the ".noarmor.gpg" upstream's own instructions name:
+    # this role inlines the key into Signed-By, which needs ASCII armour. The
+    # noarmor file is binary and would render as mojibake inside a .sources
+    # file.
+    tailscale:
+      comment: "The tailscale client, for the estate's own headscale network"
+      server: "https://pkgs.tailscale.com"
+      signed_by: "/stable/ubuntu/{{ sources_ubuntu_release }}.gpg"
+      suites: "{{ sources_ubuntu_release }}"
+      uris: "/stable/ubuntu"
     toolchain:
       comment: "Tools to build Ubuntu packages from source"
       fingerprint: "c8ec952e2a0e1fbdc5090f6a2c277a0a352154e5"
@@ -1269,6 +1292,7 @@ sources_packages:
     - "sysstat"
     - "systemd-dev"
     - "systemd-resolved"
+    - "tailscale"
     - "task-english"
     - "tcpdump"
     - "tcptraceroute"

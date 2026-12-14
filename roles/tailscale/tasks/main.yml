@@ -1,0 +1,202 @@
+---
+
+# A node on the estate's private network. The client is stock tailscale; the
+# only thing that differs from a default install is which control server it
+# registers with, which is the whole reason headscale exists.
+#
+# KEYS ARE MINTED HERE AND SPENT IMMEDIATELY. A pre-authentication key is a
+# credential, so this role does not keep one: it asks the control server for a
+# single-use key with a short expiry, writes it to a file under /run that is
+# removed in the same play, and never writes it to a log. Nothing is left for
+# anybody to find afterwards, which is why a node can be re-registered by
+# simply converging it again.
+- name: "Join the estate's private network"
+  when: "tailscale_enabled | bool"
+  become: true
+  block:
+    # The client comes from pkgs.tailscale.com, which roles/sources writes.
+    # Checked rather than assumed because a tagged run - "--tags tailscale" -
+    # skips roles/sources entirely, and apt's own message for a package with
+    # no candidate says nothing about which role was missed.
+    - name: "Make sure the vendor repository is here"
+      ansible.builtin.stat:
+        path: "/etc/apt/sources.list.d/tailscale.sources"
+      register: "tailscale_apt_source"
+
+    - name: "Refuse to continue without the repository the client comes from"
+      ansible.builtin.assert:
+        fail_msg: >-
+          /etc/apt/sources.list.d/tailscale.sources does not exist, so there is
+          no tailscale package to install. Converge roles/sources on this host
+          first - "ansible-playbook setup.yml -l {{ inventory_hostname }}
+          --tags sources".
+        quiet: true
+        that: "tailscale_apt_source.stat.exists"
+
+    - name: "Install the tailscale client"
+      ansible.builtin.apt:
+        name: "tailscale"
+        state: "present"
+
+    - name: "Start tailscaled at boot"
+      ansible.builtin.systemd_service:
+        enabled: true
+        name: "tailscaled.service"
+        state: "started"
+
+    # "tailscale status" exits non-zero when the node is not registered, which
+    # is a state rather than a failure, so the return code is ignored and the
+    # answer is read out of the JSON instead.
+    - name: "Ask the client whether it is registered"
+      ansible.builtin.command:
+        argv: ["tailscale", "status", "--json"]
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      register: "tailscale_state"
+
+    - name: "Register this node with the control server"
+      when:
+        - "not ansible_check_mode"
+        - >-
+          (tailscale_state.stdout | default('{}') | from_json).BackendState
+          | default('NoState') != 'Running'
+      block:
+        # headscale's CLI is asymmetric about this and it is worth knowing:
+        # "users create" takes a NAME, while "preauthkeys create" takes a
+        # NUMERIC ID - "-u, --user uint". Passing a username is not an error
+        # that says so; the command simply writes nothing to stdout, which
+        # then fails to parse as JSON somewhere less obvious.
+        - name: "Read the control server's users"
+          ansible.builtin.command:
+            argv: ["/usr/bin/headscale", "users", "list", "--output", "json"]
+          changed_when: false
+          check_mode: false
+          delegate_to: "{{ tailscale_control_host }}"
+          register: "tailscale_owners"
+
+        - name: "Find the user this node registers under"
+          ansible.builtin.set_fact:
+            tailscale_owner_id: >-
+              {{ tailscale_owners.stdout | from_json
+                 | selectattr('name', 'equalto', tailscale_owner)
+                 | map(attribute='id') | first | default('') }}
+
+        - name: "Refuse to register under a user that does not exist"
+          ansible.builtin.assert:
+            fail_msg: >-
+              The control server has no user named {{ tailscale_owner }}.
+              Add it to headscale_users in that host's variables and converge
+              roles/headscale there.
+            quiet: true
+            that: "tailscale_owner_id | string | length > 0"
+
+        - name: "Mint a single-use key and spend it"
+          block:
+            # Single use: no --reusable, so the key is dead the moment this
+            # node has used it even if the expiry has not come round.
+            - name: "Mint a key on the control server"
+              ansible.builtin.command:
+                argv:
+                  - "/usr/bin/headscale"
+                  - "preauthkeys"
+                  - "create"
+                  - "--user"
+                  - "{{ tailscale_owner_id }}"
+                  - "--expiration"
+                  - "{{ tailscale_key_expiration }}"
+                  - "--output"
+                  - "json"
+              changed_when: true
+              delegate_to: "{{ tailscale_control_host }}"
+              no_log: true
+              register: "tailscale_key"
+
+            # Under /run, which is a tmpfs: a reboot in the middle of this
+            # play cannot leave the key on a disk. Upstream's own guidance is
+            # to keep a key out of the command line, and "--auth-key file:"
+            # is the documented way to do that; passed as an argument it would
+            # sit in /proc for every account on the host to read for as long
+            # as the command ran.
+            - name: "Put the key where the client can read it"
+              ansible.builtin.copy:
+                content: "{{ (tailscale_key.stdout | from_json).key }}"
+                dest: "/run/tailscale-authkey"
+                group: "root"
+                mode: "u=rw,g=,o="
+                owner: "root"
+              no_log: true
+
+            - name: "Register with the control server"
+              ansible.builtin.command:
+                argv: >-
+                  {{ ["tailscale", "up",
+                      "--login-server", tailscale_login_server,
+                      "--auth-key", "file:/run/tailscale-authkey",
+                      "--hostname", tailscale_hostname,
+                      "--accept-dns=" ~ (tailscale_accept_dns | bool | lower),
+                      "--accept-routes=" ~ (tailscale_accept_routes | bool
+                                            | lower)]
+                     + (["--advertise-routes",
+                         tailscale_advertise_routes | join(',')]
+                        if tailscale_advertise_routes else []) }}
+              changed_when: true
+          always:
+            # Even when the registration failed: a key that was written and
+            # not spent is still a key.
+            - name: "Take the key away again"
+              ansible.builtin.file:
+                path: "/run/tailscale-authkey"
+                state: "absent"
+
+    - name: "Ask again, now that it should be up"
+      ansible.builtin.command:
+        argv: ["tailscale", "status", "--json"]
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      register: "tailscale_final"
+      when: "not ansible_check_mode"
+
+    - name: "Prove the node reached the tailnet"
+      ansible.builtin.assert:
+        fail_msg: >-
+          tailscale is installed and running but the node is not on the
+          tailnet: its backend state is
+          {{ (tailscale_final.stdout | default('{}') | from_json).BackendState
+             | default('unreadable') }}.
+          "journalctl -u tailscaled" on this host says why.
+        quiet: true
+        that:
+          - >-
+            (tailscale_final.stdout | default('{}') | from_json).BackendState
+            | default('') == 'Running'
+      when: "not ansible_check_mode"
+
+# Leaving the network. The package stays: it is in the common package list, so
+# removing it here would put this role and roles/sources in a fight that apt
+# settles differently depending on which ran last. Logging out and stopping
+# the daemon is what "not on the network" means.
+- name: "Leave the estate's private network"
+  when: "not tailscale_enabled | bool"
+  become: true
+  block:
+    - name: "Find out whether the client is installed here"
+      ansible.builtin.stat:
+        path: "/usr/bin/tailscale"
+      register: "tailscale_leftover"
+
+    - name: "Log out and stop"
+      when: "tailscale_leftover.stat.exists"
+      block:
+        - name: "Hand the node's key back"
+          ansible.builtin.command:
+            argv: ["tailscale", "logout"]
+          changed_when: true
+          failed_when: false
+
+        - name: "Stop tailscaled"
+          ansible.builtin.systemd_service:
+            enabled: false
+            name: "tailscaled.service"
+            state: "stopped"

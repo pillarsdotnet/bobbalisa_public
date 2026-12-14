@@ -1,0 +1,49 @@
+# Managed by ansible (roles/headscale).
+#
+# TLS for the control server, which itself listens on loopback only. The
+# clients' long-poll connection to /ts2021 is a websocket upgrade held open
+# for as long as a node is up, so the proxy settings below are about keeping
+# that connection alive rather than about throughput: buffering off, upgrade
+# headers passed through, and a read timeout long enough that an idle node is
+# not disconnected every minute.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{ headscale_server_name }};
+
+    # Certificates here are issued by certbot's webroot authenticator, as
+    # every other name on this host is, which is why port 80 answers at all.
+    location /.well-known/acme-challenge/ {
+        root {{ headscale_acme_webroot }};
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen {{ headscale_nginx_listen_address + ':' if headscale_nginx_listen_address else '' }}443 ssl;
+    http2 on;
+    server_name {{ headscale_server_name }};
+
+    ssl_certificate {{ headscale_tls_dir }}/fullchain.pem;
+    ssl_certificate_key {{ headscale_tls_dir }}/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache   shared:SSL:2m;
+    ssl_session_timeout 1h;
+
+    location / {
+        proxy_pass http://{{ headscale_listen_address }};
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $headscale_connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_read_timeout 900s;
+    }
+}
