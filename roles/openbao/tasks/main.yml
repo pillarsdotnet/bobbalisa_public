@@ -147,6 +147,50 @@
         group: "{{ openbao_group }}"
         mode: "0750"
 
+    # BEFORE THE CONFIGURATION IS WRITTEN, because the configuration names
+    # these files and the check that validates it builds the listener for real.
+    - name: "Keep a copy of the certificate the service can read"
+      when: "openbao_tls_source_dir | length > 0"
+      block:
+        - name: "Make somewhere to keep it"
+          ansible.builtin.file:
+            group: "{{ openbao_group }}"
+            mode: "u=rx,g=,o="
+            owner: "{{ openbao_user }}"
+            path: "{{ openbao_tls_cert_file | dirname }}"
+            state: "directory"
+
+        - name: "Copy the certificate"
+          ansible.builtin.copy:
+            dest: "{{ openbao_tls_cert_file }}"
+            group: "{{ openbao_group }}"
+            mode: "u=r,g=,o="
+            owner: "{{ openbao_user }}"
+            remote_src: true
+            src: "{{ openbao_tls_source_dir }}/{{ openbao_tls_source_cert }}"
+          notify: "Reload OpenBao"
+
+        - name: "Copy the key"
+          ansible.builtin.copy:
+            dest: "{{ openbao_tls_key_file }}"
+            group: "{{ openbao_group }}"
+            mode: "u=r,g=,o="
+            owner: "{{ openbao_user }}"
+            remote_src: true
+            src: "{{ openbao_tls_source_dir }}/{{ openbao_tls_source_key }}"
+          notify: "Reload OpenBao"
+
+        # So a renewal reaches the service without a converge. certbot runs
+        # every hook in this directory after any renewal; the hook itself
+        # checks which lineage renewed.
+        - name: "Teach certbot to deliver the next one"
+          ansible.builtin.template:
+            dest: "/etc/letsencrypt/renewal-hooks/deploy/openbao-tls.sh"
+            mode: "u=rwx,g=rx,o=rx"
+            owner: "root"
+            src: "openbao-tls-deploy-hook.sh.j2"
+
+
     - name: "Write the environment file"
       # 0600 and owned by the service account, because for a transit seal this
       # carries the token that unwraps the master key. It is a separate file
@@ -268,7 +312,7 @@
         msg: >-
           OpenBao is running and NOT initialized. Initialize it by hand, put
           the keys in 1Password, and nowhere else:
-          "sudo -u {{ openbao_user }} BAO_ADDR=http://{{ openbao_listen_address }}
+          "sudo -u {{ openbao_user }} BAO_ADDR={{ openbao_cli_addr }}
           bao operator init -key-shares=5 -key-threshold=3". Then enable the
           audit device at {{ openbao_audit_file }} before storing a secret,
           because a read that is not audited is worse than a read refused.

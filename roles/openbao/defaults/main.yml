@@ -60,6 +60,15 @@ openbao_listen_address: "127.0.0.1:8200"
 openbao_tls_cert_file: ""
 openbao_tls_key_file: ""
 
+# Where to copy the certificate FROM, for the usual case where the files are
+# somewhere only root can read: /etc/letsencrypt/live is mode 0700 and this
+# service does not run as root. Empty means the files named above are already
+# readable by the service account and the role copies nothing. Naming it also
+# installs a certbot deploy hook, so a renewal lands without anybody noticing.
+openbao_tls_source_dir: ""
+openbao_tls_source_cert: "fullchain.pem"
+openbao_tls_source_key: "privkey.pem"
+
 # What clients and the cluster should call this node. Empty means the
 # listener's address is used, which is right for a loopback-only instance and
 # wrong for every other case.
@@ -149,3 +158,14 @@ openbao_ufw_from: []
 # that is already initialized - a change that cannot be applied by restarting
 # and leaves the data unreadable if it is applied by reinitializing.
 openbao_seal_marker: "/etc/openbao/.seal-type"
+
+# How the CLI on this host reaches the instance: by the advertised name when
+# there is one, because that is what the certificate attests and a client
+# pointed at the bare address cannot verify it; by scheme and address
+# otherwise.
+openbao_cli_addr: >-
+  {{
+    openbao_api_addr if openbao_api_addr | length > 0
+    else (("https" if openbao_tls_cert_file | length > 0 else "http")
+          ~ "://" ~ openbao_listen_address)
+  }}

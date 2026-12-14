@@ -1,0 +1,18 @@
+#!/bin/sh
+# Installed by roles/openbao. certbot runs every script in this directory after
+# any renewal, so the first thing to do is find out whether the certificate that
+# renewed is the one this service uses.
+set -eu
+
+[ "${RENEWED_LINEAGE:-}" = "{{ openbao_tls_source_dir }}" ] || exit 0
+
+install -o "{{ openbao_user }}" -g "{{ openbao_group }}" -m 0444 \
+    "$RENEWED_LINEAGE/{{ openbao_tls_source_cert }}" "{{ openbao_tls_cert_file }}"
+install -o "{{ openbao_user }}" -g "{{ openbao_group }}" -m 0400 \
+    "$RENEWED_LINEAGE/{{ openbao_tls_source_key }}" "{{ openbao_tls_key_file }}"
+
+# Reload rather than restart, and only if it is running: a restart would leave
+# the instance sealed, and a reload of a dead service would fail the renewal.
+if systemctl is-active --quiet openbao; then
+    systemctl reload openbao
+fi

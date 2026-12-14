@@ -14,3 +14,11 @@
 - name: "Let systemd reread the OpenBao units"
   ansible.builtin.systemd_service:
     daemon_reload: true
+
+# A HUP, NOT A RESTART. OpenBao rereads its certificates on SIGHUP and stays
+# unsealed; a restart would seal it, so a certificate renewing every sixty days
+# would mean somebody with the unseal shares attending to it every sixty days.
+- name: "Reload OpenBao"
+  ansible.builtin.systemd_service:
+    name: "openbao"
+    state: "reloaded"
