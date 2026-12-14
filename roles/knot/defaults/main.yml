@@ -45,3 +45,15 @@ knot_acme_soa_hostmaster: ""
 knot_acme_soa_refresh: 900
 knot_acme_soa_retry: 300
 knot_acme_soa_expire: 604800
+
+# Where certbot reads the TSIG credentials, one file per key, written from the
+# same vaulted secret the server itself is configured with. Before this the
+# files were made by hand, which meant every new challenge zone needed two
+# edits in two places and a secret copied between them.
+knot_acme_credentials_dir: "/etc/letsencrypt/secrets"
+
+# What goes in those files besides the key. The server is addressed over
+# loopback because certbot runs on the host that holds the zones.
+knot_acme_server: "127.0.0.1"
+knot_acme_port: 53
+knot_acme_algorithm: "HMAC-SHA256"

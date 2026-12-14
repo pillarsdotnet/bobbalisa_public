@@ -64,6 +64,30 @@
         mode: "0640"
       notify: "reload knot"
 
+    - name: "Keep certbot's credentials directory to root"
+      ansible.builtin.file:
+        path: "{{ knot_acme_credentials_dir }}"
+        state: "directory"
+        owner: "root"
+        group: "root"
+        mode: "0700"
+
+    # One file per key, named after the host so a renewal configuration can
+    # point at the key it is entitled to and no other. no_log because the
+    # secret is the whole content.
+    - name: "Write certbot's credentials for each challenge zone"
+      ansible.builtin.template:
+        src: "rfc2136-credentials.ini.j2"
+        dest: "{{ knot_acme_credentials_dir }}/rfc2136-{{ item.host | replace('.', '-') }}.ini"
+        owner: "root"
+        group: "root"
+        mode: "0600"
+      loop: "{{ knot_acme_zones }}"
+      loop_control:
+        label: "{{ item.host }}"
+      no_log: true
+
+
     - name: "Include the challenge zone configuration from knot.conf"
       # At EOF, not at the top: an include is textual, and a zone entry in it
       # relies on the "default" template declared partway down knot.conf.
