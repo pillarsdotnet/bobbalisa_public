@@ -98,12 +98,20 @@ openbao_seal: "shamir"
 # Only read when openbao_seal is "transit". The token is NOT written into the
 # HCL: the configuration file is world-readable so that a diff of it is
 # reviewable, and the token goes in the environment file at mode 0600 instead.
-# Supply it from ansible-vault, or once this role is serving, from the
-# instance that is already up.
+# The token is not among them; see openbao_transit_token_file below.
 openbao_transit_address: ""
 openbao_transit_mount_path: "transit"
 openbao_transit_key_name: ""
-openbao_transit_token: ""
+
+# WHERE THE SEAL TOKEN COMES FROM, which is not from here. roles/openbao_transit
+# mints it on the seal server and writes it to this file on the client, and the
+# unit reads it through a drop-in. It is deliberately absent from the repository:
+# a seal token can be reminted from the seal server at any time, so storing one
+# buys nothing and costs a credential in version control. The file need not exist
+# when this role runs - the drop-in's "-" prefix makes it optional - because the
+# client must have a configuration directory before anything can deliver a token
+# into it.
+openbao_transit_token_file: "/etc/openbao/transit-token.env"
 openbao_transit_tls_skip_verify: false
 
 # SWAP, BECAUSE MLOCK IS NO LONGER AN OPTION. OpenBao 2.7 dropped mlock

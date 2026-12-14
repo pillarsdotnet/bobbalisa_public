@@ -4,16 +4,21 @@
 # flushes handlers before its health probe and then reports the sealed state,
 # so a run that has just cost a manual unseal says so rather than ending
 # silently green.
-- name: "Restart OpenBao"
-  ansible.builtin.systemd_service:
-    name: "openbao"
-    state: "restarted"
-
+# FIRST, AND THAT MATTERS: handlers run in the order they are defined here,
+# not the order they were notified. A drop-in written in the same run as a
+# restart would otherwise be restarted into the OLD unit and take effect a
+# converge later.
+#
 # Removing or adding a unit drop-in leaves systemd running the old unit until
 # it is told to look again.
 - name: "Let systemd reread the OpenBao units"
   ansible.builtin.systemd_service:
     daemon_reload: true
+
+- name: "Restart OpenBao"
+  ansible.builtin.systemd_service:
+    name: "openbao"
+    state: "restarted"
 
 # A HUP, NOT A RESTART. OpenBao rereads its certificates on SIGHUP and stays
 # unsealed; a restart would seal it, so a certificate renewing every sixty days

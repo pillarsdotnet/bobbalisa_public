@@ -33,6 +33,18 @@ collections:
     version: "3.1.0"
   - name: "community.windows"
     version: "3.0.0"
+  # The OpenBao modules, for openbao.yml and roles/openbao_transit. It is the
+  # Vault collection and there is no OpenBao one: OpenBao answers the same API,
+  # which is also why the server's own seal stanza takes VAULT_-prefixed
+  # variables. 7.1.0 is both the latest on Galaxy and what apt ships here, so
+  # CI and a workstation resolve the same code.
+  #
+  # IT NEEDS A PYTHON LIBRARY AS WELL AS A COLLECTION. Every module here
+  # imports hvac on the CONTROL NODE, and a missing one fails at run time with
+  # "Failed to import the required Python library (hvac)" rather than at the
+  # syntax check. On a workstation that is python3-hvac from apt.
+  - name: "community.hashi_vault"
+    version: "7.1.0"
   # The OpenWrt modules, for router.yml and roles/openwrt_router. The router
   # carries no python3 and is not getting one: this collection's modules are
   # written in ucode, which OpenWrt already ships for netifd and rpcd, so

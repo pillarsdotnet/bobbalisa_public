@@ -1,0 +1,40 @@
+---
+# What runs against a LIVE secret store, as opposed to what installs one.
+# roles/openbao is in setup.yml and converges unattended; everything here needs
+# a privileged token, so it is deliberate and separate.
+#
+#   export VAULT_TOKEN=...                      see below
+#   ansible-playbook openbao.yml --check --diff  what would change
+#   ansible-playbook openbao.yml                 apply
+#
+# THE TOKEN IS YOURS TO MINT AND YOURS TO REVOKE. On the seal server:
+#
+#   bao operator generate-root -generate-otp     keep the OTP
+#   bao operator generate-root -init -otp="..."  note the nonce
+#   bao operator generate-root -nonce=...        three times, three shares
+#   bao operator generate-root -decode=... -otp="..."
+#
+# then export it here for the run and "bao token revoke -self" when the run is
+# done. Nothing in this repository stores a root token, and this play will not
+# write one anywhere.
+#
+# VAULT_TOKEN, NOT BAO_TOKEN. The CLI on the server reads the BAO_ prefix and
+# community.hashi_vault reads the VAULT_ one; a shell set up for "bao" commands
+# is not set up for this play. The collection's file fallback is ~/.vault-token
+# on the CONTROL NODE, which is not the ~/.bao-token the CLI writes on the
+# server.
+#
+# --check is honest here but thin: the read tasks run, and every write is
+# skipped, so a first run against an unconfigured server reports the mount it
+# would make and nothing that depends on it existing.
+
+- name: "Hand out transit seal keys"
+  # The seal server, not its clients. The clients appear through
+  # openbao_transit_clients, and the role reaches each one with delegate_to to
+  # drop off its token.
+  hosts: "racknerd"
+  gather_facts: false
+  become: true
+  roles:
+    - role: "openbao_transit"
+      tags: ["openbao", "transit", "secrets"]

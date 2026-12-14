@@ -1,0 +1,60 @@
+---
+# Hands out transit seal keys from the instance that holds them.
+#
+# This role configures the SEAL SERVER - the OpenBao that wraps another's
+# master key - and delivers each client a token scoped to its own key and
+# nothing else. roles/openbao installs and runs the service; this one talks to
+# it over the API, so the two never touch the same file.
+#
+# WHY A SEPARATE ROLE. Everything here needs a privileged token, and a token
+# that can mount a secrets engine is not something a nightly converge should
+# be carrying. setup.yml runs roles/openbao unattended; openbao.yml runs this
+# one deliberately, with a root token that exists for the length of the run.
+#
+# WHAT IT WILL NOT DO is mint a root token or store one. See the usage block
+# at the top of openbao.yml.
+openbao_transit_enabled: false
+
+# Where to reach the seal server's API. There is no sensible default: the
+# certificate attests a name, and a client pointed at a bare address cannot
+# verify it, so this is the advertised name or nothing.
+openbao_transit_url: "{{ openbao_api_addr | default('') }}"
+
+# The mount point of the transit engine on the seal server. Changing it after
+# a client is sealed against it makes that client's master key unreadable,
+# because the path is recorded in the client's own configuration.
+openbao_transit_mount: "transit"
+
+# aes256-gcm96 is the default and the right one: a seal only ever calls
+# encrypt and decrypt, so a signing or asymmetric type buys nothing and
+# convergent encryption would leak which hosts share a master key.
+openbao_transit_key_type: "aes256-gcm96"
+
+# How long a client's token lives between renewals. A PERIODIC token never
+# hits a max TTL, which is the only kind fit for a seal: an expiring token
+# means a host that cannot unseal itself after the one reboot nobody planned.
+openbao_transit_token_period: "768h"
+
+# Where the client keeps its token. Read by the unit through a drop-in, not
+# written into openbao.env, so that roles/openbao can keep rendering that file
+# from the repository while this role owns the one credential the repository
+# must never hold. See openbao_transit_token_file in roles/openbao.
+openbao_transit_token_file: "/etc/openbao/transit-token.env"
+
+# The hosts sealed against this server. One entry per client:
+#
+#   - name: "homelab"           the inventory hostname, which is where the
+#                               token file is written
+#     key: "unseal-homelab"     the transit key name, per client, so that
+#                               revoking one host's access cannot lock out
+#                               another
+#     policy: "transit-unseal-homelab"    optional; defaults to
+#                               "transit-unseal-<name>"
+openbao_transit_clients: []
+
+# Mint a client a new token even though it already has one. Off, because a
+# converge that re-mints on every run leaves a trail of valid tokens that
+# nothing revokes. Turn it on for a host whose token was exposed, and revoke
+# the old one afterwards - this role cannot, because it never learns the old
+# token's accessor.
+openbao_transit_remint: false

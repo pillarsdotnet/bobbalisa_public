@@ -1,0 +1,68 @@
+---
+# Every API task runs on the CONTROL NODE, not on the seal server. The modules
+# need python3-hvac, which is installed here and has no business on a host
+# whose only job is to answer the API.
+#
+# This role expects to be run against ONE host, the seal server. openbao.yml
+# selects it; nothing here loops over servers.
+
+- name: "Hand out transit seal keys"
+  when: "openbao_transit_enabled | bool"
+  module_defaults:
+    group/community.hashi_vault.vault:
+      url: "{{ openbao_transit_url }}"
+  block:
+
+    - name: "Require a token to work with"
+      # THE COLLECTION READS VAULT_TOKEN, NOT BAO_TOKEN. The CLI on the server
+      # uses the BAO_ prefix and this collection uses the VAULT_ one, so a
+      # shell set up for "bao" commands is not set up for this play. Its file
+      # fallback is ~/.vault-token, not the ~/.bao-token the CLI writes, so an
+      # interactive login on the server does nothing for a run from here.
+      ansible.builtin.assert:
+        that:
+          - "lookup('ansible.builtin.env', 'VAULT_TOKEN') | length > 0"
+        fail_msg: >-
+          VAULT_TOKEN is not set. Mint a root token on the seal server with
+          "bao operator generate-root" - three key shares, no existing token -
+          export it here as VAULT_TOKEN for this run only, and revoke it with
+          "bao token revoke -self" afterwards. It is not stored anywhere and
+          this play will not store it.
+
+    - name: "Require somewhere to send the request"
+      ansible.builtin.assert:
+        that:
+          - "openbao_transit_url | length > 0"
+        fail_msg: >-
+          openbao_transit_url is empty. It defaults to openbao_api_addr, which
+          the seal server's host_vars must set to the name its certificate
+          attests - an address cannot be verified against that certificate.
+
+    - name: "Read the mounts the seal server already has"
+      community.hashi_vault.vault_read:
+        path: "sys/mounts"
+      delegate_to: "localhost"
+      register: "openbao_transit_mounts"
+      changed_when: false
+
+    - name: "Mount the transit engine"
+      # Writing sys/mounts for a path already in use fails with "path is
+      # already in use", so this is guarded rather than left to be idempotent.
+      # The response nests the mount table under data on some versions and
+      # returns it flat on others, hence reading both shapes.
+      community.hashi_vault.vault_write:
+        path: "sys/mounts/{{ openbao_transit_mount }}"
+        data:
+          type: "transit"
+          description: "Wraps the master key of another OpenBao. Managed by roles/openbao_transit."
+      delegate_to: "localhost"
+      when: >-
+        openbao_transit_mount ~ '/' not in
+        (openbao_transit_mounts.data.data | default(openbao_transit_mounts.data, true))
+
+    - name: "Give each client a key, a policy and a token"
+      ansible.builtin.include_tasks: "client.yml"
+      loop: "{{ openbao_transit_clients }}"
+      loop_control:
+        label: "{{ item.name }}"
+        loop_var: "client"

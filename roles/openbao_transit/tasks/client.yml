@@ -1,0 +1,135 @@
+---
+# One client of the seal server: its own transit key, a policy that reaches
+# that key and nothing else, and a token carrying only that policy. Per client
+# throughout, so that revoking one host's access cannot lock out another.
+
+- name: "Settle the policy name for {{ client.name }}"
+  ansible.builtin.set_fact:
+    openbao_transit_policy_name: "{{ client.policy | default('transit-unseal-' ~ client.name) }}"
+    openbao_transit_policy_body: |
+      path "{{ openbao_transit_mount }}/encrypt/{{ client.key }}" {
+        capabilities = ["update"]
+      }
+      path "{{ openbao_transit_mount }}/decrypt/{{ client.key }}" {
+        capabilities = ["update"]
+      }
+
+- name: "Find out whether a key already exists for {{ client.name }}"
+  # Reading a key that does not exist answers 404, which the module reports as
+  # a failure rather than as an absence.
+  community.hashi_vault.vault_read:
+    path: "{{ openbao_transit_mount }}/keys/{{ client.key }}"
+  delegate_to: "localhost"
+  register: "openbao_transit_key"
+  changed_when: false
+  failed_when: false
+
+- name: "Create the transit key for {{ client.name }}"
+  # deletion_allowed false is the default and is left explicit: deleting the
+  # key makes that client's master key unrecoverable, and the client does not
+  # have to be running for the damage to be done.
+  community.hashi_vault.vault_write:
+    path: "{{ openbao_transit_mount }}/keys/{{ client.key }}"
+    data:
+      type: "{{ openbao_transit_key_type }}"
+      exportable: false
+      allow_plaintext_backup: false
+      deletion_allowed: false
+  delegate_to: "localhost"
+  when: "openbao_transit_key.data is not defined"
+
+- name: "Read the policy as it stands for {{ client.name }}"
+  community.hashi_vault.vault_read:
+    path: "sys/policies/acl/{{ openbao_transit_policy_name }}"
+  delegate_to: "localhost"
+  register: "openbao_transit_policy"
+  changed_when: false
+  failed_when: false
+
+- name: "Write a policy scoped to the key of {{ client.name }}"
+  # UPDATE ON ENCRYPT AND DECRYPT, NOTHING ELSE. A seal calls those two
+  # endpoints and no others. Read on the key would disclose its configuration,
+  # and update on transit/keys/<name> would let a host rotate or weaken the
+  # key that protects it. "update" rather than "create" because both endpoints
+  # are a POST to a path that already exists.
+  community.hashi_vault.vault_write:
+    path: "sys/policies/acl/{{ openbao_transit_policy_name }}"
+    data:
+      policy: "{{ openbao_transit_policy_body }}"
+  delegate_to: "localhost"
+  when: >-
+    (openbao_transit_policy.data.data.policy | default('')) != openbao_transit_policy_body
+
+- name: "Find out whether a token is already in place for {{ client.name }}"
+  # The token file goes next to the client's own configuration, so the client
+  # must already have run roles/openbao. Writing it first would leave a
+  # credential in a directory owned by nobody in particular.
+  ansible.builtin.stat:
+    path: "{{ openbao_transit_token_file }}"
+  delegate_to: "{{ client.name }}"
+  register: "openbao_transit_client_state"
+  changed_when: false
+
+- name: "Find out whether roles/openbao has run on {{ client.name }}"
+  ansible.builtin.stat:
+    path: "{{ openbao_transit_token_file | dirname }}"
+  delegate_to: "{{ client.name }}"
+  register: "openbao_transit_client_dir"
+  changed_when: false
+
+- name: "Say that no token can be delivered yet to {{ client.name }}"
+  ansible.builtin.debug:
+    msg: >-
+      {{ client.name }} has no {{ openbao_transit_token_file | dirname }}, so
+      it has not run roles/openbao yet. Its key and policy are in place. Run
+      setup.yml against it with openbao_enabled true, then this play again to
+      deliver the token.
+  when: "not openbao_transit_client_dir.stat.exists"
+
+- name: "Mint and deliver a token for {{ client.name }}"
+  when:
+    - "openbao_transit_client_dir.stat.exists"
+    - "not openbao_transit_client_state.stat.exists or openbao_transit_remint | bool"
+  block:
+
+    - name: "Mint a periodic token for {{ client.name }}"
+      # PERIODIC, ORPHAN, AND KEEPING THE DEFAULT POLICY. Periodic because a
+      # token with a max TTL means a host that cannot unseal itself after the
+      # one reboot nobody planned. Orphan because a child token dies with its
+      # parent, and the parent here is a root token that is revoked at the end
+      # of the run. The default policy stays attached because renew-self and
+      # lookup-self live in it, and a periodic token that cannot renew itself
+      # expires at the end of its first period.
+      community.hashi_vault.vault_token_create:
+        policies:
+          - "{{ openbao_transit_policy_name }}"
+        period: "{{ openbao_transit_token_period }}"
+        orphan: true
+        renewable: true
+        display_name: "transit-unseal-{{ client.name }}"
+      delegate_to: "localhost"
+      register: "openbao_transit_minted"
+      no_log: true
+
+    - name: "Write the token where the unit will read it on {{ client.name }}"
+      # 0600 and owned by the service account: this is the credential that
+      # unwraps the master key. It is deliberately NOT in the repository -
+      # a seal token is regenerable from the seal server at any time, so
+      # storing it buys nothing and costs a secret in version control.
+      ansible.builtin.copy:
+        content: "VAULT_TRANSIT_SEAL_TOKEN={{ openbao_transit_minted.login.auth.client_token }}\n"
+        dest: "{{ openbao_transit_token_file }}"
+        owner: "{{ openbao_user | default('openbao') }}"
+        group: "{{ openbao_group | default('openbao') }}"
+        mode: "0600"
+      delegate_to: "{{ client.name }}"
+      no_log: true
+
+    - name: "Say what still has to happen on {{ client.name }}"
+      ansible.builtin.debug:
+        msg: >-
+          {{ client.name }} now holds a transit seal token. It takes effect
+          when that host next writes its configuration with openbao_seal
+          "transit" and restarts - which this play does not do, because a
+          restart of a host that is still shamir-sealed needs a person with
+          key shares.

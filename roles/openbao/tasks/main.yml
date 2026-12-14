@@ -24,11 +24,12 @@
         that:
           - "openbao_transit_address | length > 0"
           - "openbao_transit_key_name | length > 0"
-          - "openbao_transit_token | length > 0"
         fail_msg: >-
-          openbao_seal is "transit" but the address, key name or token is
-          unset. All three are site wiring, so they belong in a host_vars
-          file - the token under ansible-vault - and not in this role.
+          openbao_seal is "transit" but the address or key name is unset. Both
+          are site wiring and belong in a host_vars file, not in this role. The
+          token is not checked here: roles/openbao_transit delivers it to
+          openbao_transit_token_file after this role has made the directory, so
+          requiring it would be a loop neither role could break.
         quiet: true
       when: "openbao_seal == 'transit'"
 
@@ -139,6 +140,15 @@
         group: "{{ openbao_group }}"
         recurse: true
 
+    - name: "Make somewhere for the unit drop-ins"
+      ansible.builtin.file:
+        path: "/etc/systemd/system/openbao.service.d"
+        state: "directory"
+        owner: "root"
+        group: "root"
+        mode: "0755"
+      when: "openbao_seal == 'transit'"
+
     - name: "Own the audit directory"
       ansible.builtin.file:
         path: "{{ openbao_audit_dir }}"
@@ -204,6 +214,27 @@
         mode: "0600"
       no_log: true
       notify: "Restart OpenBao"
+
+    - name: "Let the unit read the seal token from its own file"
+      # A SECOND EnvironmentFile, with the "-" prefix that makes a missing one
+      # not an error. openbao.env stays rendered from the repository and
+      # reviewable; the one credential that must not be in the repository lives
+      # beside it in a file this role creates no content for.
+      ansible.builtin.copy:
+        content: |
+          # Managed by ansible (roles/openbao).
+          #
+          # The seal token is written by roles/openbao_transit, not from here.
+          [Service]
+          EnvironmentFile=-{{ openbao_transit_token_file }}
+        dest: "/etc/systemd/system/openbao.service.d/transit-token.conf"
+        owner: "root"
+        group: "root"
+        mode: "0644"
+      when: "openbao_seal == 'transit'"
+      notify:
+        - "Let systemd reread the OpenBao units"
+        - "Restart OpenBao"
 
     - name: "Tell an interactive shell where the API is"
       # Not notified to anything: the running service takes its address from
