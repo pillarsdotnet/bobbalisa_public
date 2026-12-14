@@ -262,13 +262,23 @@
           changed_when: false
 
     - name: "Write the server configuration"
+      # RELOAD, NOT RESTART. A restart seals a shamir instance and takes every
+      # secret in the estate offline until a person arrives with three key
+      # shares, so it is not something a routine converge may decide to do.
+      # SIGHUP reprocesses the certificate paths, the log level and the audit
+      # stanza, which covers everything this role edits in normal operation.
+      #
+      # A change to listener, storage or seal needs a deliberate restart and an
+      # unseal after it. The listener case is caught rather than silent: the
+      # health probe below talks to openbao_listen_address, so an address a
+      # reload could not apply fails the converge there.
       ansible.builtin.template:
         src: "openbao.hcl.j2"
         dest: "{{ openbao_config_dir }}/openbao.hcl"
         owner: "root"
         group: "{{ openbao_group }}"
         mode: "0640"
-      notify: "Restart OpenBao"
+      notify: "Reload OpenBao"
 
     - name: "Open the API port to the hosts named"
       community.general.ufw:
@@ -287,7 +297,7 @@
 
     # Before the probe: a restart seals a Shamir instance, and the probe below
     # is what reports that, so the handler must have run by now.
-    - name: "Flush the restart before asking the instance how it is"
+    - name: "Flush the reload before asking the instance how it is"
       ansible.builtin.meta: "flush_handlers"
 
     - name: "Ask the instance whether it is initialized and sealed"

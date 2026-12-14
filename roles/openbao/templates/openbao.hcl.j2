@@ -49,6 +49,17 @@ listener "tcp" {
 {% endif %}
 }
 
+{% if openbao_audit_enabled %}
+# Reprocessed on SIGHUP as well as at boot, so the role can add or change this
+# without a restart. REMOVING IT DISABLES THE DEVICE, which is the one edit
+# here that silently widens what this host can do unaudited.
+audit "file" "{{ openbao_audit_mount_path }}" {
+  options = {
+    file_path = "{{ openbao_audit_file }}"
+  }
+}
+{% endif %}
+
 {% if openbao_seal == 'transit' %}
 # The seal key is wrapped by another OpenBao, which is how a host that
 # restarts often comes back without a person pasting key shares. The token is

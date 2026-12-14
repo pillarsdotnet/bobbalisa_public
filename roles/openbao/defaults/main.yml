@@ -142,8 +142,20 @@ openbao_validate_dir: "/run/openbao-validate"
 # AN AUDIT DEVICE THAT CANNOT WRITE STOPS THE SERVICE. That is OpenBao
 # behaving correctly - an unauditable secret read is worse than a refused one
 # - but it means a full disk is an outage, so the log is rotated from the day
-# it is enabled rather than the day it fills. The device itself is enabled
-# through the API after init, not here; these settings prepare the path.
+# it is enabled rather than the day it fills.
+#
+# DECLARED IN openbao.hcl, NOT THROUGH THE API. 2.7 refuses "bao audit enable"
+# outright - "cannot enable audit device via API; use declarative, config-based
+# audit device management instead" - because an API-created device can be
+# removed by anything holding a token that reaches sys/audit, which is what
+# CVE-2025-6000 and CVE-2025-54997 turned on. A stanza in the config can only
+# be removed by someone who can write the config and reload the service.
+#
+# The stanza takes TWO labels, type and mount path: audit "file" "file/".
+# One label fails to parse with "audit type must be specified". Verified
+# against 2.7.3 on 2026-12-14.
+openbao_audit_enabled: true
+openbao_audit_mount_path: "file/"
 openbao_audit_dir: "/var/log/openbao"
 openbao_audit_file: "/var/log/openbao/audit.log"
 openbao_audit_logrotate_count: 14
