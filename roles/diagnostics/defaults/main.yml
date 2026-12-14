@@ -169,8 +169,15 @@ diagnostics_max_freq_mhz: 0
 # at 93 W and 59 C with that ceiling in force.
 #
 # Only applied when true; false leaves the setting alone rather than forcing
-# turbo back on, so it cannot override a decision made in firmware or by
-# hand. To revert, set it false and reboot - no_turbo defaults to 0 at boot.
+# turbo back on, so it cannot override a decision made in firmware or by hand.
+#
+# SETTING IT FALSE NOW REMOVES THE UNIT, which it did not do before 2026-12-14.
+# The old note here said "set it false and reboot - no_turbo defaults to 0 at
+# boot", and that was wrong in the way that matters: the reboot does clear the
+# sysfs value, and the unit, still installed and still enabled because a gated
+# block had simply stopped managing it, set it again eight seconds later.
+# homelab ran nineteen days at 3200 MHz that way. The role now takes the unit
+# away and restores both levers in the same run.
 diagnostics_no_turbo: false
 
 # Reverse-tunnel this host's node-exporter to the named inventory host, which

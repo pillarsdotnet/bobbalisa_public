@@ -33,8 +33,13 @@
     - "docker"
     # - "kubernetes"
     # Off for every host but the one that asked for it; see
-    # roles/diagnostics/defaults/main.yml.
-    - "diagnostics"
+    # roles/diagnostics/defaults/main.yml. Tagged for the same reason
+    # fancontrol below is: it installs the units that hold a power or frequency
+    # cap across reboots, and removes them again when the cap is no longer
+    # wanted, which is worth being able to run without converging everything
+    # else on the host.
+    - role: "diagnostics"
+      tags: ["diagnostics"]
     # Off everywhere but the host whose board leaves a CPU fan at full
     # duty; see roles/fancontrol/defaults/main.yml. Tagged so it can be run
     # on its own: it builds an out-of-tree kernel module, which is worth

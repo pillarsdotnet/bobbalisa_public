@@ -397,6 +397,93 @@
             name: "diagnostics-freq-cap"
             state: "started"
 
+    # THE OTHER HALF OF BOTH BLOCKS ABOVE, and it was missing until
+    # 2026-12-14. A gated block stops MANAGING what it installed; it does not
+    # take it away. So setting diagnostics_no_turbo false and the RAPL watts to
+    # 0 - which homelab's host_vars did on 2026-11-25, deliberately, when the
+    # processor was replaced - left both units installed and ENABLED,
+    # reasserting their caps at every boot for nineteen days. The comment on
+    # diagnostics_no_turbo promised that a reboot would clear it. A reboot does
+    # clear the sysfs value; the unit then sets it again eight seconds later.
+    #
+    # Measured cost on homelab before this ran: every core pinned to 3200 MHz
+    # against a 5700 MHz hardware maximum, on the host that runs the estate's
+    # CI.
+    - name: "Take the power cap off where it is no longer wanted"
+      when:
+        - "diagnostics_rapl_pl1_watts | int == 0"
+        - "diagnostics_rapl_pl2_watts | int == 0"
+      block:
+        - name: "Stop reasserting the power cap at every boot"
+          # NOT followed by a revert. Unlike the frequency cap there is no safe
+          # value to write back: the firmware default is not readable once it
+          # has been overwritten, and guessing one is how a power limit ends up
+          # LOWER than stock. The live limit therefore stands until the next
+          # boot restores what the firmware asks for, which is correct because
+          # the cap is only ever a reduction.
+          ansible.builtin.systemd_service:
+            name: "diagnostics-power-cap"
+            enabled: false
+            state: "stopped"
+          failed_when: false
+
+        - name: "Remove the power cap unit"
+          ansible.builtin.file:
+            path: "/etc/systemd/system/diagnostics-power-cap.service"
+            state: "absent"
+          notify: "Reload the systemd manager configuration"
+
+    - name: "Take the frequency cap off where it is no longer wanted"
+      when:
+        - "diagnostics_max_freq_mhz | int == 0"
+        - "not diagnostics_no_turbo | bool"
+      block:
+        - name: "Stop reasserting the frequency cap at every boot"
+          ansible.builtin.systemd_service:
+            name: "diagnostics-freq-cap"
+            enabled: false
+            state: "stopped"
+          failed_when: false
+
+        - name: "Remove the frequency cap unit and its script"
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: "absent"
+          loop:
+            - "/etc/systemd/system/diagnostics-freq-cap.service"
+            - "/usr/local/sbin/diagnostics-freq-cap"
+          notify: "Reload the systemd manager configuration"
+
+        - name: "Give the frequency back without waiting for a reboot"
+          # Stopping the unit reverts nothing: it is Type=oneshot with
+          # RemainAfterExit and the script has no undo, so the sysfs writes
+          # outlive it. Both levers are restored from values the kernel still
+          # reports - no_turbo to 0, and each policy maximum to that core's own
+          # cpuinfo_max_freq - so nothing here has to know what the hardware
+          # maximum was supposed to be.
+          ansible.builtin.shell:
+            executable: "/bin/bash"
+            cmd: |
+              set -euo pipefail
+              changed=0
+              turbo=/sys/devices/system/cpu/intel_pstate/no_turbo
+              if [ -w "$turbo" ] && [ "$(cat "$turbo")" != "0" ]; then
+                  echo 0 > "$turbo"
+                  changed=1
+              fi
+              for policy in /sys/devices/system/cpu/cpu*/cpufreq; do
+                  [ -e "$policy/cpuinfo_max_freq" ] || continue
+                  hardware=$(cat "$policy/cpuinfo_max_freq")
+                  allowed=$(cat "$policy/scaling_max_freq")
+                  if [ "$allowed" -lt "$hardware" ]; then
+                      echo "$hardware" > "$policy/scaling_max_freq"
+                      changed=1
+                  fi
+              done
+              echo "restored=$changed"
+          register: "diagnostics_freq_restore"
+          changed_when: "'restored=1' in diagnostics_freq_restore.stdout"
+
     # The measured host dials out; see diagnostics_tunnel_target for why a
     # plain scrape cannot reach it.
     - name: "Tunnel node-exporter out to the scraper"
