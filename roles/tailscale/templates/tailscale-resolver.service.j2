@@ -1,0 +1,32 @@
+[Unit]
+# Managed by Ansible (roles/tailscale). Do not edit.
+#
+# PartOf NAMES BOTH SERVICES, and the second one is not decoration.
+# "resolvectl dns" and "resolvectl domain" set runtime state, which
+# systemd-resolved forgets when it restarts - so a resolved restart silently
+# drops the tailnet's domains and every .lan name starts resolving to a LAN
+# address instead. That happened on homelab on 2026-12-14, in the middle of
+# the run that was installing this, because roles/resolver restarts resolved
+# whenever resolved.conf changes. PartOf propagates the restart here, so the
+# pin is put back in the same breath.
+#
+# tailscaled is the other half: it recreates the interface, and a new link
+# carries none of these settings.
+Description=Point systemd-resolved at the tailnet for its own domains
+#
+# NetworkManager is the third, for the same reason by a different route:
+# "netplan apply" reconfigures the links through it, and the per-link runtime
+# settings go with them. Observed on homelab 2026-12-14 - tailscale0 came back
+# from a netplan apply with no domains at all, and every .lan name quietly
+# became a LAN address again.
+After=tailscaled.service systemd-resolved.service NetworkManager.service
+Requires=tailscaled.service
+PartOf=tailscaled.service systemd-resolved.service NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/tailscale-resolver
+
+[Install]
+WantedBy=multi-user.target

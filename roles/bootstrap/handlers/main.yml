@@ -76,7 +76,7 @@
 # See roles/bootstrap/tasks/ip_alias.yml. reapply rather than `connection up`:
 # it applies the new settings to the running device without deactivating it,
 # so established sockets - including Ansible's own - are not dropped.
-- name: "Reapply the network connection"
+- name: "Reapply the aliased network connection"
   ansible.builtin.command:
     argv:
       - "nmcli"

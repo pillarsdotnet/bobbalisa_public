@@ -1,0 +1,121 @@
+---
+
+# One NetworkManager connection's resolver settings. Included once per name in
+# resolver_nm_connection, which is why everything here is keyed off
+# resolver_nm_item rather than reading the variable directly.
+#
+# EVERY CONNECTION THAT CAN BE UP AT ONCE HAS TO BE SET, not just the one the
+# host normally uses. systemd-resolved collects search domains from every live
+# link, and a single-label name is qualified by all of them - so one profile
+# left behind puts its own domain back into the search path the moment that
+# interface comes up, and the name it captures is captured intermittently.
+# homelab is the case that proved it: wired and wireless are both up there,
+# and setting only the wired one left the wireless profile still offering
+# "lan".
+
+- name: "Find the device used by {{ resolver_nm_item }}"
+  ansible.builtin.command:
+    argv:
+      - "nmcli"
+      - "-t"
+      - "-f"
+      - "GENERAL.DEVICES"
+      - "connection"
+      - "show"
+      - "{{ resolver_nm_item }}"
+  changed_when: false
+  # Read-only, so it runs in check mode too. Without this, check mode skips it
+  # and everything that reads its result, and the run reports far less than
+  # the role would really change.
+  check_mode: false
+  register: "resolver_nm_device_raw"
+
+- name: "Name the device behind {{ resolver_nm_item }}"
+  ansible.builtin.set_fact:
+    resolver_nm_device: >-
+      {{ resolver_nm_device_raw.stdout | regex_replace('^[^:]*:', '') | trim }}
+
+- name: "Read the settings already on {{ resolver_nm_item }}"
+  ansible.builtin.command:
+    argv:
+      - "nmcli"
+      - "-t"
+      - "-f"
+      - "ipv4.dns,ipv4.dns-search,ipv4.ignore-auto-dns"
+      - "connection"
+      - "show"
+      - "{{ resolver_nm_item }}"
+  changed_when: false
+  check_mode: false
+  register: "resolver_nm_current"
+
+- name: "Set the nameservers on {{ resolver_nm_item }}"
+  ansible.builtin.command:
+    argv:
+      - "nmcli"
+      - "connection"
+      - "modify"
+      - "{{ resolver_nm_item }}"
+      - "ipv4.dns"
+      - "{{ resolver_servers | join(',') }}"
+  changed_when: true
+  register: "resolver_nm_dns"
+  when: >-
+    'ipv4.dns:' ~ (resolver_servers | join(','))
+    not in resolver_nm_current.stdout
+
+- name: "Set the search domains on {{ resolver_nm_item }}"
+  ansible.builtin.command:
+    argv:
+      - "nmcli"
+      - "connection"
+      - "modify"
+      - "{{ resolver_nm_item }}"
+      - "ipv4.dns-search"
+      - "{{ resolver_search_domains | join(',') }}"
+  changed_when: true
+  register: "resolver_nm_search"
+  when:
+    - "resolver_search_domains | length > 0"
+    - >-
+      'ipv4.dns-search:' ~ (resolver_search_domains | join(','))
+      not in resolver_nm_current.stdout
+
+# Without this the lease's own servers are merged in, which on a split-horizon
+# network may be the very upstream being avoided.
+- name: "Stop the lease adding its own nameservers to {{ resolver_nm_item }}"
+  ansible.builtin.command:
+    argv:
+      - "nmcli"
+      - "connection"
+      - "modify"
+      - "{{ resolver_nm_item }}"
+      - "ipv4.ignore-auto-dns"
+      - "yes"
+  changed_when: true
+  register: "resolver_nm_auto"
+  when: "'ipv4.ignore-auto-dns:yes' not in resolver_nm_current.stdout"
+
+# HERE RATHER THAN IN A HANDLER, and deliberately. A handler fires once at the
+# end of the play with whatever the last loop iteration left in
+# resolver_nm_device, so it would reapply one connection and silently skip the
+# rest. It also never runs at all when a later task in the same play fails,
+# which leaves the profile correct on disk and the live link still carrying
+# the old domains - a state that then looks converged, because the next run
+# finds the profile already right and changes nothing.
+#
+# reapply, not "connection up". Bringing a connection up deactivates and
+# reactivates it, which on a wireless link means reassociating and dropping
+# every established socket including the one this play runs over. reapply
+# pushes the changed settings onto the live device instead; measured on
+# homelab 2026-12-14, it moves ipv4.dns-search without an interruption.
+- name: "Push onto the live device behind {{ resolver_nm_item }}"
+  ansible.builtin.command:
+    argv: ["nmcli", "device", "reapply", "{{ resolver_nm_device }}"]
+  changed_when: true
+  when:
+    - "not ansible_check_mode"
+    - "resolver_nm_device | length > 0"
+    - >-
+      resolver_nm_dns is changed or resolver_nm_search is changed
+      or resolver_nm_auto is changed

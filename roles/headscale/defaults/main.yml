@@ -40,6 +40,29 @@ headscale_nameservers:
   - "1.1.1.1"
   - "9.9.9.9"
 
+# Names MagicDNS answers that are not node names, as a list of
+# {name, type, value}. Empty means MagicDNS answers only the tailnet.
+#
+#   headscale_extra_records:
+#     - name: "service.example"
+#       type: "A"
+#       value: "100.64.0.9"
+#
+# WHAT THIS IS FOR HERE, and it is not a convenience. A node has two addresses
+# that matter - one on the LAN and one on the tailnet - and only one name can
+# win for the short form. The estate gives the short name to the LAN, because
+# that is the fast path and the one that works for a device which is not a
+# tailnet member at all, and uses this list to give the tailnet address a name
+# of its own. See the client side in roles/tailscale: a node routes the
+# domains these records live under to MagicDNS and nothing else.
+#
+# THE ADDRESSES ARE WRITTEN OUT, which is the weak point and the reason to
+# check them when a node is re-registered. headscale allocates a tailnet
+# address when a node first joins and keeps it, but a node that is deleted and
+# re-added takes the next free one - and these records would then point at
+# whatever took its place, silently. "headscale nodes list" is the check.
+headscale_extra_records: []
+
 # Loopback only, with nginx in front terminating TLS. racknerd already runs
 # nginx with certbot for five other names, so a second ACME client competing
 # for port 80 would be the only new failure mode in an otherwise solved

@@ -68,88 +68,13 @@
     - name: "Pin the nameservers on the network connection too"
       when: "resolver_nm_connection | length > 0"
       block:
-        - name: "Find the device the connection is on"
-          ansible.builtin.command:
-            argv:
-              - "nmcli"
-              - "-t"
-              - "-f"
-              - "GENERAL.DEVICES"
-              - "connection"
-              - "show"
-              - "{{ resolver_nm_connection }}"
-          changed_when: false
-          # Read-only, so it runs in check mode too. Without this, check mode
-          # skips it and everything that reads its result, and the run reports
-          # far less than the role would really change.
-          check_mode: false
-          register: "resolver_nm_device_raw"
-
-        - name: "Name the device"
-          ansible.builtin.set_fact:
-            resolver_nm_device: >-
-              {{ resolver_nm_device_raw.stdout | regex_replace('^[^:]*:', '') | trim }}
-
-        - name: "Read what the connection currently uses"
-          ansible.builtin.command:
-            argv:
-              - "nmcli"
-              - "-t"
-              - "-f"
-              - "ipv4.dns,ipv4.dns-search,ipv4.ignore-auto-dns"
-              - "connection"
-              - "show"
-              - "{{ resolver_nm_connection }}"
-          changed_when: false
-          check_mode: false
-          register: "resolver_nm_current"
-
-        - name: "Set the nameservers on the connection"
-          ansible.builtin.command:
-            argv:
-              - "nmcli"
-              - "connection"
-              - "modify"
-              - "{{ resolver_nm_connection }}"
-              - "ipv4.dns"
-              - "{{ resolver_servers | join(',') }}"
-          changed_when: true
-          notify: "Reapply the network connection"
-          when: >-
-            'ipv4.dns:' ~ (resolver_servers | join(','))
-            not in resolver_nm_current.stdout
-
-        - name: "Set the search domains on the connection"
-          ansible.builtin.command:
-            argv:
-              - "nmcli"
-              - "connection"
-              - "modify"
-              - "{{ resolver_nm_connection }}"
-              - "ipv4.dns-search"
-              - "{{ resolver_search_domains | join(',') }}"
-          changed_when: true
-          notify: "Reapply the network connection"
-          when:
-            - "resolver_search_domains | length > 0"
-            - >-
-              'ipv4.dns-search:' ~ (resolver_search_domains | join(','))
-              not in resolver_nm_current.stdout
-
-        # Without this the lease's own servers are merged in, which on a
-        # split-horizon network may be the very upstream being avoided.
-        - name: "Stop the lease from adding its own nameservers"
-          ansible.builtin.command:
-            argv:
-              - "nmcli"
-              - "connection"
-              - "modify"
-              - "{{ resolver_nm_connection }}"
-              - "ipv4.ignore-auto-dns"
-              - "yes"
-          changed_when: true
-          notify: "Reapply the network connection"
-          when: "'ipv4.ignore-auto-dns:yes' not in resolver_nm_current.stdout"
+        - name: "Set each connection the host can come up on"
+          ansible.builtin.include_tasks: "nm_connection.yml"
+          loop: >-
+            {{ [resolver_nm_connection] if resolver_nm_connection is string
+               else resolver_nm_connection }}
+          loop_control:
+            loop_var: "resolver_nm_item"
 
     # Applied before /etc/hosts is reduced and before the names are checked,
     # so the check measures the configuration this role just installed rather
@@ -172,12 +97,46 @@
     # failing name, so the list should include at least one short name.
     - name: "Check that the names given still resolve"
       ansible.builtin.command:
-        argv: ["getent", "ahostsv4", "{{ item }}"]
+        argv:
+          - "getent"
+          - "ahostsv4"
+          - "{{ item.name | default(item) }}"
       changed_when: false
       # Runs in check mode too. A check run that skips the only task which
       # would notice a broken resolver reports success for the one outcome
       # worth checking.
       check_mode: false
       loop: "{{ resolver_verify_names }}"
+      loop_control:
+        label: "{{ item.name | default(item) }}"
       register: "resolver_verified"
       failed_when: "resolver_verified.rc != 0 or resolver_verified.stdout | length == 0"
+
+    # ANSWERING IS NOT THE SAME AS ANSWERING CORRECTLY, and the difference is
+    # not academic: on 2026-12-14 every name in this list resolved, and three
+    # of them resolved to the wrong address for two days. The check above
+    # passed throughout. An entry that gives "expect" is held to the address
+    # as well as to the fact of an answer.
+    - name: "Check that they resolve to the address expected"
+      ansible.builtin.assert:
+        fail_msg: >-
+          {{ item.item.name }} resolves to
+          {{ item.stdout_lines[0].split()[0] | default('nothing') }},
+          not the {{ item.item.expect }} this host expects. Something else on
+          this machine is answering first - "resolvectl domain" lists every
+          interface's domains, and a search domain on a second interface will
+          take a short name before these nameservers are asked.
+        quiet: true
+        that:
+          - "item.stdout_lines[0].split()[0] == item.item.expect"
+      loop: "{{ resolver_verified.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.name | default(item.item) }}"
+      when:
+        # NOT in check mode, unlike the task above. That one reports on the
+        # resolver as it stands, which is worth knowing either way; this one
+        # describes the resolver this run is about to create, so in a check
+        # run it would fail on precisely the drift the run exists to fix.
+        - "not ansible_check_mode"
+        - "item.item.expect is defined"
+        - "item.stdout_lines | default([]) | length > 0"

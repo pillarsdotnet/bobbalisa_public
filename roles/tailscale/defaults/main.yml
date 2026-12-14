@@ -26,9 +26,61 @@ tailscale_key_expiration: "10m"
 # server's base_domain, so homelab becomes homelab.lan.bobbalisa.org.
 tailscale_hostname: "{{ inventory_hostname }}"
 
-# Accept the DNS configuration the control server pushes. This is what makes
-# the names resolve; without it a node reaches the tailnet by address only.
+# Accept the DNS configuration the control server pushes.
+#
+# FALSE ON ANY NODE THAT IS ALSO ON THE HOME LAN, and the reason is specific.
+# With this true, tailscaled hands systemd-resolved the tailnet's base domain
+# as a SEARCH domain and, because the control server sets global nameservers,
+# a "~." route for everything else. A bare name is then qualified by two
+# search domains at once - "lan" from the router's connection and
+# "lan.bobbalisa.org" from this one - and the tailnet resolver, being local,
+# answers first every time. "homelab" means 100.64.0.3 rather than 10.0.0.2,
+# deterministically: measured 2026-12-14 as ten of ten lookups with the cache
+# flushed between each.
+#
+# That is not just the slower path. The LAN cache refuses an address outside
+# 10.0.0.0/27, sccache treats a store that refuses its startup probe as fatal,
+# and CC on a developer host is "sccache gcc" - so the whole toolchain stopped
+# working, from a DNS change nobody made deliberately.
+#
+# Turning this off leaves the node reaching the tailnet by address only, which
+# is why tailscale_resolver_servers below exists: it puts the tailnet's names
+# back, scoped to the domains they actually occupy, instead of letting them
+# take every name on the host.
+#
+# ENFORCED ON EVERY CONVERGE, not only at registration. "tailscale up" runs
+# once, when the node is not yet on the tailnet, so a change to this value
+# would otherwise sit in the inventory and never reach a node that had already
+# joined. The role compares it with the running preference and calls
+# "tailscale set" when they differ.
 tailscale_accept_dns: true
+
+# What to hand systemd-resolved for the tailnet interface when this node is
+# NOT accepting the pushed configuration. Empty leaves the interface alone.
+#
+#   tailscale_resolver_servers: ["100.100.100.100", "fd7a:115c:a1e0::53"]
+#   tailscale_resolver_domains: ["~lan", "~lan.bobbalisa.org"]
+#
+# 100.100.100.100 is tailscaled's own resolver on this machine, so it answers
+# wherever the node is - at home, or on a hotel network with no route to
+# anything here.
+#
+# EVERY DOMAIN TAKES A LEADING "~", because a routing domain directs queries
+# for that suffix here WITHOUT being appended to bare names. That distinction
+# is the whole fix: a search domain is what let the tailnet capture every
+# short name on the host. roles/resolver/defaults/main.yml explains the same
+# distinction from the other side.
+#
+# A ROUTING DOMAIN HAS TO BE ANSWERED BY SOMETHING. "~lan" sends every .lan
+# query to MagicDNS, so the records that make those names resolve have to
+# exist there - see headscale_extra_records. Route a domain here and leave it
+# unpopulated and the names simply stop resolving, with no error anywhere.
+tailscale_resolver_servers: []
+tailscale_resolver_domains: []
+
+# The interface tailscaled creates. Stock on every node here; it is a variable
+# only so the unit template has a single place to read it from.
+tailscale_resolver_interface: "tailscale0"
 
 # Routes to and from the LAN. Both off: every host here has its own path to
 # the home network already, and a subnet router that nobody needs is a way to

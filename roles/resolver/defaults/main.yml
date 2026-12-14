@@ -87,9 +87,21 @@ resolver_disable_public_fallback: true
 # resolver_nm_connection does - scoped to the network they describe.
 resolver_manage_global: true
 
-# A NetworkManager connection whose per-link DNS should also be pinned, by
-# name as `nmcli connection show` prints it. Empty leaves NetworkManager
-# alone.
+# The NetworkManager connections whose per-link DNS should also be pinned, by
+# name as `nmcli connection show` prints them. A single name may be given as a
+# string. Empty leaves NetworkManager alone.
+#
+#   resolver_nm_connection: "Home"
+#   resolver_nm_connection: ["Home wired", "Home"]
+#
+# LIST EVERY PROFILE THE HOST CAN COME UP ON, not only the one it usually
+# uses. systemd-resolved gathers search domains from every live link and
+# qualifies a single-label name with all of them, so one profile left behind
+# puts its domain back into the search path whenever its interface is up -
+# and then two answers race for the same short name. That is how homelab came
+# to answer "acermagic" with a tailnet address: its wired profile had been
+# corrected and its wireless one, up at the same time on the same LAN, had
+# not.
 #
 # Worth setting even when the global configuration is right, because the two
 # are separate and systemd-resolved prefers the per-link servers of the
@@ -117,10 +129,20 @@ resolver_hosts_extra: []
 # Names the role resolves after applying everything, failing if any of them
 # does not answer.
 #
-#   resolver_verify_names: ["short-name", "fully.qualified.example"]
+#   resolver_verify_names:
+#     - "short-name"
+#     - "fully.qualified.example"
+#     - {name: "short-name", expect: "192.0.2.10"}
 #
 # Include at least one single-label name and one fully qualified one. The
 # search-domain mistake described above passes a fully qualified test and
 # fails a bare one, so a test list containing only the former looks healthy
 # while short names are broken.
+#
+# GIVE "expect" WHERE THE ADDRESS MATTERS. A bare string checks only that the
+# name answers, and a name can answer perfectly while answering wrongly: on
+# 2026-12-14 three short names on this estate resolved to tailnet addresses
+# instead of LAN ones for two days, breaking the compiler cache and every
+# build that used it, and this check passed every time it ran. A name with
+# two plausible addresses should always name the one it is supposed to have.
 resolver_verify_names: []

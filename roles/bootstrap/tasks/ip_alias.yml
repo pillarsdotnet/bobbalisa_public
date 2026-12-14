@@ -112,7 +112,7 @@
           - "{{ item }}"
       changed_when: true
       loop: "{{ bootstrap_extra_addresses }}"
-      notify: "Reapply the network connection"
+      notify: "Reapply the aliased network connection"
       when: "item not in bootstrap_alias_existing.stdout"
 
     # Applied now rather than at the end of the play, because the verification

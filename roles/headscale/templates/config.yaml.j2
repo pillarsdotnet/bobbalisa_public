@@ -80,7 +80,16 @@ dns:
 {% endfor %}
     split: {}
   search_domains: []
+{% if headscale_extra_records | length > 0 %}
+  extra_records:
+{% for record in headscale_extra_records %}
+    - name: {{ record.name }}
+      type: {{ record.type | default('A') }}
+      value: {{ record.value }}
+{% endfor %}
+{% else %}
   extra_records: []
+{% endif %}
 
 # The CLI talks to the running server over this socket rather than over gRPC,
 # which is why the gRPC listener above can stay shut.

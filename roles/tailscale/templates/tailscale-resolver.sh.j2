@@ -1,0 +1,36 @@
+#!/bin/sh
+# Managed by Ansible (roles/tailscale). Do not edit.
+#
+# Tell systemd-resolved which names belong to the tailnet, on a node that does
+# NOT accept the configuration the control server pushes. See
+# tailscale_accept_dns in that role's defaults for why it does not.
+#
+# WAITING FOR THE INTERFACE IS THE WHOLE JOB. resolvectl fails on a link that
+# does not exist yet, and tailscaled creates tailscale0 some way into its own
+# startup, so ordering this unit after tailscaled.service is necessary and not
+# sufficient. Without the wait this runs once at boot, fails, and the host
+# comes up with no tailnet names and nothing in the journal that says why.
+set -eu
+
+iface="{{ tailscale_resolver_interface }}"
+
+i=0
+while [ "$i" -lt 60 ]; do
+    if [ -d "/sys/class/net/$iface" ]; then
+        break
+    fi
+    i=$((i + 1))
+    sleep 1
+done
+
+if [ ! -d "/sys/class/net/$iface" ]; then
+    echo "$iface did not appear within 60s; leaving resolved alone" >&2
+    exit 1
+fi
+
+resolvectl dns "$iface" {{ tailscale_resolver_servers | join(' ') }}
+resolvectl domain "$iface" {{ tailscale_resolver_domains | join(' ') }}
+
+# Report what was applied, so "systemctl status" answers the question rather
+# than only saying the unit succeeded.
+resolvectl domain "$iface"
