@@ -243,3 +243,39 @@ windows_print_default_printer: ""
 # cannot do harm.
 windows_print_remove_ports: []
 windows_print_remove_monitors: []
+
+# A node on the estate's private network, served by headscale on racknerd. Off
+# by default like every other feature of this role; see roles/headscale and
+# roles/tailscale for the Linux halves.
+#
+# THE MSI, NOT winget. The estate measured on 2026-11-30 that winget cannot be
+# driven from here at all: it is a per-user App Installer alias under
+# %LOCALAPPDATA%, and the ansible account has never signed in interactively, so
+# it has no such alias and cannot be given one. An MSI is installed
+# machine-wide by the installer service, which is why this one works where
+# NAPS2's Store package did not.
+windows_tailscale_enabled: false
+
+# Pinned, because "tailscale-setup-latest-amd64.msi" answers 302 and a moving
+# target is not a managed install. Keep this in step with the Linux clients -
+# they are at 1.106.5 from pkgs.tailscale.com.
+windows_tailscale_version: "1.106.5"
+
+# Upstream publishes this beside the MSI as <name>.msi.sha256. It is NOT an
+# independent trust anchor - same server, same compromise - and its job is to
+# make the artifact immutable from this role's point of view, so a rebuild
+# under the same version number fails the install rather than changing a
+# machine quietly. Provenance is Authenticode, which Windows checks itself.
+windows_tailscale_sha256: >-
+  d1ac89d55bbc069f17edc3b8f6cb5f22c279b91b39bec9b6c3bda0de9e9aeb9d
+windows_tailscale_url: >-
+  https://pkgs.tailscale.com/stable/tailscale-setup-{{
+  windows_tailscale_version }}-amd64.msi
+
+# Where the control server is, which user owns the node, and how long a minted
+# key stays usable. Same values as the Linux client role, for the same reasons.
+windows_tailscale_login_server: "https://vpn.bobbalisa.org"
+windows_tailscale_control_host: "racknerd"
+windows_tailscale_owner: "bob"
+windows_tailscale_key_expiration: "10m"
+windows_tailscale_hostname: "{{ inventory_hostname }}"

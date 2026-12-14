@@ -29,3 +29,7 @@
 - name: "Configure lid and sleep behaviour"
   ansible.builtin.import_tasks: "power.yml"
   when: windows_manage_power | bool
+
+- name: "Join the estate's private network"
+  ansible.builtin.import_tasks: "tailscale.yml"
+  when: windows_tailscale_enabled | bool

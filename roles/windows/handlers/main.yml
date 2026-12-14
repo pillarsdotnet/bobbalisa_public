@@ -17,3 +17,8 @@
   ansible.windows.win_service:
     name: "Spooler"
     state: "restarted"
+
+- name: "Restart the tailscale service"
+  ansible.windows.win_service:
+    name: "Tailscale"
+    state: "restarted"

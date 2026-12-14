@@ -1,0 +1,185 @@
+---
+
+# A node on the estate's private network. The client is stock tailscale from
+# upstream's MSI; only the login server differs from a default install.
+#
+# THE CLIENT ANSWERS TO ONE ACCOUNT, AND IT IS NOT THIS ONE. tailscaled runs
+# as a service, but its local API is bound to a user: while a GUI session holds
+# it, every other account gets "401 Unauthorized: Tailscale already in use by
+# <user>, pid <n>", and once unattended mode is on it becomes "Tailscale
+# running in server mode (<user>); connection from <this account> not allowed".
+# Both were measured on lisa-worktop on 2026-12-14, and NEITHER is fixed by
+# stopping the GUI or restarting the service - the second message is what you
+# get after doing both.
+#
+# SO EVERY CLIENT COMMAND HERE RUNS AS SYSTEM, which the daemon accepts
+# whoever owns the session: "tailscale status" as SYSTEM answered "Logged out."
+# - the ordinary not-registered reply - on the same host and in the same
+# minute that the ansible account was still being refused. That needs no
+# password, because this role already requires an administrator account.
+
+- name: "Install the tailscale client"
+  # creates_path rather than product_id: an MSI's ProductCode changes with
+  # every version, so pinning one would mean editing two variables to take an
+  # upgrade. TS_UNATTENDEDMODE is a documented MSI property, and giving it
+  # here is what makes a FRESH install right from its first second - the
+  # policy task below is for a host that already has the client.
+  ansible.windows.win_package:
+    arguments: "/quiet /norestart TS_UNATTENDEDMODE=always"
+    checksum: "{{ windows_tailscale_sha256 | trim }}"
+    checksum_algorithm: "sha256"
+    creates_path: 'C:\Program Files\Tailscale\tailscale.exe'
+    path: "{{ windows_tailscale_url | trim }}"
+    state: "present"
+
+# Upstream stores every MSI property under this key as REG_SZ, so writing it
+# directly is the same setting the installer would have written - which is
+# what lets an already-installed host converge without a reinstall. "always"
+# rather than "user-decides": the point of this node is to stay reachable, and
+# a preference somebody can turn off in a menu is not a property of the
+# estate's network.
+- name: "Keep the client connected when nobody is signed in"
+  ansible.windows.win_regedit:
+    data: "always"
+    name: "UnattendedMode"
+    path: 'HKLM:\SOFTWARE\Policies\Tailscale'
+    type: "string"
+  notify: "Restart the tailscale service"
+
+- name: "Start the tailscale service at boot"
+  ansible.windows.win_service:
+    name: "Tailscale"
+    start_mode: "auto"
+    state: "started"
+
+- name: "Apply any restart before asking the client anything"
+  ansible.builtin.meta: "flush_handlers"
+
+# Both questions in one call, because each needs the client and the client may
+# refuse: whether this account can drive it at all, and if so whether the node
+# is already on the tailnet.
+- name: "Ask the client whether this node is registered"
+  become: true
+  become_method: "ansible.builtin.runas"
+  become_user: "SYSTEM"
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = "Continue"
+    $out = & "C:\Program Files\Tailscale\tailscale.exe" status --json 2>&1 | Out-String
+    if ($out -match "already in use by") {
+        $owner = [regex]::Match($out, "already in use by ([^,]+)").Groups[1].Value
+        Write-Output "OWNED:$owner"
+    } elseif ($out -match "BackendState") {
+        $state = ($out | ConvertFrom-Json).BackendState
+        Write-Output "STATE:$state"
+    } else {
+        Write-Output "UNREADABLE"
+    }
+  changed_when: false
+  check_mode: false
+  register: "windows_tailscale_state"
+
+- name: "Register this node with the control server"
+  when:
+    - "not ansible_check_mode"
+    - "'STATE:Running' not in windows_tailscale_state.stdout"
+    - "'OWNED:' not in windows_tailscale_state.stdout"
+  block:
+    # The same asymmetry as the Linux role: "preauthkeys create" takes a
+    # numeric user id, while "users create" takes a name, and a name here
+    # writes nothing to stdout rather than reporting an error.
+    # Delegated to a Linux host, so sudo and not runas, and spelled out rather
+    # than inherited: this play deliberately sets no play-wide become, because
+    # it configures Windows hosts where the Linux default would mean nothing.
+    # Without it the CLI cannot read /var/run/headscale/headscale.sock, and
+    # says so only in a stderr that the recap does not show.
+    - name: "Read the control server's users"
+      become: true
+      become_method: "ansible.builtin.sudo"
+      ansible.builtin.command:
+        argv: ["/usr/bin/headscale", "users", "list", "--output", "json"]
+      changed_when: false
+      check_mode: false
+      delegate_to: "{{ windows_tailscale_control_host }}"
+      register: "windows_tailscale_owners"
+
+    - name: "Find the user this node registers under"
+      ansible.builtin.set_fact:
+        windows_tailscale_owner_id: >-
+          {{ windows_tailscale_owners.stdout | from_json
+             | selectattr('name', 'equalto', windows_tailscale_owner)
+             | map(attribute='id') | first | default('') }}
+
+    - name: "Refuse to register under a user that does not exist"
+      ansible.builtin.assert:
+        fail_msg: >-
+          The control server has no user named {{ windows_tailscale_owner }}.
+        quiet: true
+        that: "windows_tailscale_owner_id | string | length > 0"
+
+    - name: "Mint a single-use key and spend it"
+      block:
+        - name: "Mint a key on the control server"
+          become: true
+          become_method: "ansible.builtin.sudo"
+          ansible.builtin.command:
+            argv:
+              - "/usr/bin/headscale"
+              - "preauthkeys"
+              - "create"
+              - "--user"
+              - "{{ windows_tailscale_owner_id }}"
+              - "--expiration"
+              - "{{ windows_tailscale_key_expiration }}"
+              - "--output"
+              - "json"
+          changed_when: true
+          delegate_to: "{{ windows_tailscale_control_host }}"
+          no_log: true
+          register: "windows_tailscale_key"
+
+        # C:\Windows\Temp, which only administrators and SYSTEM may read. There
+        # is no tmpfs here as there is on the Linux side, so this key does
+        # touch a disk - which is why it is single-use, short-lived, and
+        # deleted in the always block below whatever happens.
+        - name: "Put the key where the client can read it"
+          ansible.windows.win_copy:
+            content: "{{ (windows_tailscale_key.stdout | from_json).key }}"
+            dest: 'C:\Windows\Temp\ts-authkey'
+          no_log: true
+
+        - name: "Register with the control server"
+          become: true
+          become_method: "ansible.builtin.runas"
+          become_user: "SYSTEM"
+          ansible.windows.win_command:
+            argv:
+              - 'C:\Program Files\Tailscale\tailscale.exe'
+              - "up"
+              - "--login-server"
+              - "{{ windows_tailscale_login_server }}"
+              - "--auth-key"
+              - 'file:C:\Windows\Temp\ts-authkey'
+              - "--hostname"
+              - "{{ windows_tailscale_hostname }}"
+              - "--unattended"
+          changed_when: true
+      always:
+        - name: "Take the key away again"
+          ansible.windows.win_file:
+            path: 'C:\Windows\Temp\ts-authkey'
+            state: "absent"
+
+# Reached only if SYSTEM is refused as well, which has not been seen here.
+- name: "Say which session is holding the client"
+  ansible.builtin.debug:
+    msg: >-
+      The client is installed and set to run unattended, but even SYSTEM is
+      refused: its local API is held by
+      {{ windows_tailscale_state.stdout | regex_replace('^OWNED:', '')
+         | trim }}.
+      Run this at the keyboard, elevated, with a key minted on
+      {{ windows_tailscale_control_host }}:
+      'tailscale up --login-server {{ windows_tailscale_login_server }}
+      --auth-key <key> --hostname {{ windows_tailscale_hostname }}
+      --unattended'.
+  when: "'OWNED:' in windows_tailscale_state.stdout"
