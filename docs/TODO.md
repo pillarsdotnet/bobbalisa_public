@@ -317,3 +317,116 @@ with a `series` file, a `DEP-3` header naming the upstream report, and the
 `CI` workflow there publishing the rebuilt package to the registry. Then
 `roles/printing` can drop `printing_airsane_limit_nofile` back to the
 package's own value, and `printing_airsane_restart` stays on its own merits.
+
+## Apply the LAN/tailnet name split to `acermagic`
+
+`bobse16` and `homelab` were converged onto it on 2026-12-14; `acermagic` was
+not, and still accepts the DNS configuration the control server pushes. On
+that host a bare `homelab` therefore still means `100.64.0.3` rather than
+`10.0.0.2`, which is the fault the split exists to fix - see
+`roles/tailscale/defaults/main.yml` for what it cost on `bobse16`.
+
+It was left out for a reason that has since gone away: `host_vars/acermagic.yml`
+in the inventory repository held uncommitted work at the time, and editing a
+file somebody is in the middle of is how that work gets committed by accident.
+That work is now understood to be moot - see the section below.
+
+What it needs, copied from `host_vars/bobse16.yml`:
+
+- `tailscale_accept_dns: false`, plus `tailscale_resolver_servers` and
+  `tailscale_resolver_domains`.
+- `resolver_enabled` and the rest of the resolver block, which this host has
+  never had. It is the only `LAN` host without one, so its search domain comes
+  from the lease and is `lan` - the thing that has to stop being a search
+  domain for the split to hold.
+- `resolver_nm_connection` listing **every** profile it can come up on.
+  `enp2s0` exists there and was down when last looked at, so the wireless
+  profile is not necessarily the only one.
+
+Converge `--tags tailscale` before `--tags resolver` the first time. In
+`setup.yml` the resolver runs first, so on a host still set to accept the
+pushed DNS its new address check fires before the fix is applied and fails.
+The order stops mattering once the host is on the new setting.
+
+## Decide what happens to the `tailnet` SMB work
+
+Uncommitted on 2026-12-14, in the working tree rather than in any commit:
+
+| repository          | path                                                          |
+| ------------------- | ------------------------------------------------------------- |
+| `bobbalisa_private` | `host_vars/acermagic.yml`, `host_vars/lisa-worktop.yml`       |
+| `bobbalisa_public`  | `roles/windows/*`, `roles/fileserver/*`, `README.md` (staged) |
+
+It gives `acermagic` an `SMB` listener on `tailscale0` so `lisa-worktop` can
+write a monthly Windows system image to it by name. The decision on
+2026-12-14 was that a laptop should not back up across the internet, which
+makes the whole thing moot.
+
+**It is not just moot, it widens exposure**, which is the reason to clear it
+deliberately rather than let it sit: `fileserver_hosts_allow` gains
+`100.64.0.0/10` and `fd7a:115c:a1e0::/48`, putting the file server's shares in
+reach of every `tailnet` node - `racknerd` included, which is the
+internet-facing host running the forge on 443. The file's own comment says as
+much and accepts it; the thing being accepted no longer buys anything.
+
+Nothing here has been reverted, because discarding somebody else's uncommitted
+work is not a thing to do unasked. The choice is to revert it, or to commit it
+to a branch and leave it parked.
+
+It was **staged** in `bobbalisa_public` until 2026-12-14, when `pre-commit`
+unstaged it: the hook stashes unstaged changes, and restoring the stash put
+everything back in the working tree, the additions included - so
+`roles/openbao/files/`, `roles/windows/tasks/image_backup.yml` and
+`roles/windows/templates/` now read as untracked. No content was lost, and the
+`git add` that staged them will need running again if it is kept.
+
+## Take `homelab`'s leftover Kubernetes routes out
+
+`/etc/netplan/91-k8s-routes.yaml` was deleted on 2026-12-14, with copies at
+`/root/91-k8s-routes.yaml.deleted-2026-12-14` and
+`...before-dns-fix-2026-12-14`. Deleting it was the point - it was hand
+written, sorted after the generated files, and silently overrode the search
+domain `Ansible` sets on the wireless profile, so every `nmcli` change the
+resolver role made was reverted on the next regeneration.
+
+**The routes it was named for outlived it.** `netplan` had already absorbed
+them into both generated files, so `10.0.0.7/32` and `10.254.0.1/32 via
+10.0.0.7` are still in `/etc/netplan/90-NM-*.yaml` and still in the kernel's
+table on both interfaces. Kubernetes no longer runs on that host, so they
+point at nothing and should go - but they are in files `NetworkManager`
+regenerates, so removing them means removing them from the connection
+(`nmcli connection modify ... -ipv4.routes ...`) rather than editing a file.
+
+Worth doing in the same pass: that file also held the wireless passphrase in
+cleartext, and the two copies in `/root` still do.
+
+## The `tailnet` resolver pin does not survive `netplan apply`
+
+`tailscale-resolver.service` applies the `tailnet`'s domains to `tailscale0` with
+`resolvectl`, which sets **runtime** state. Anything that reconfigures the link
+drops it, and every `.lan` name then quietly resolves to a `LAN` address
+instead of a `tailnet` one - no error, just the wrong answer.
+
+`PartOf=tailscaled.service systemd-resolved.service NetworkManager.service`
+covers a restart of any of those three, and that is most of it. It does **not**
+cover `netplan apply`, which was observed twice on 2026-12-14 leaving
+`tailscale0` with no domains at all and needing
+`systemctl restart tailscale-resolver` by hand afterwards.
+
+Options, none of them tried yet: a `networkd-dispatcher` hook, a `systemd.path`
+unit watching the interface, or a periodic timer that reapplies and is cheap
+enough to run often. The check that would catch it in the meantime already
+exists - `resolver_verify_names` with `expect:` set fails loudly on exactly
+this, which is how it was found both times.
+
+## Give `bobse16` a public name, or decide it should not have one
+
+`homelab.bobbalisa.org` and `acermagic.bobbalisa.org` resolve to the router's
+`WAN` address from outside the house, through `CNAME`s in the `HE` zone.
+`bobse16.bobbalisa.org` was added to the router on 2026-12-14 and answers
+`10.0.0.8` from inside, but has no record at all from outside.
+
+That is a real asymmetry and it may well be the right one - it is a laptop,
+not a server, and nothing outside needs to reach it. The point of this entry is
+that it should be a decision rather than an oversight, and that the `HE` zone
+is edited outside this repository, so nothing here will converge it either way.
