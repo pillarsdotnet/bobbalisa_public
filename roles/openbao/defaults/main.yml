@@ -169,3 +169,8 @@ openbao_cli_addr: >-
     else (("https" if openbao_tls_cert_file | length > 0 else "http")
           ~ "://" ~ openbao_listen_address)
   }}
+
+# Where that address is published to interactive shells. Removed again when
+# openbao_enabled goes false, so a decommissioned host stops pointing its CLI
+# at a service that is no longer there.
+openbao_profile_file: "/etc/profile.d/openbao.sh"

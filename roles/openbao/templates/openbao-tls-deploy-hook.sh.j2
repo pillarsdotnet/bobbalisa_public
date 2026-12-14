@@ -6,7 +6,10 @@ set -eu
 
 [ "${RENEWED_LINEAGE:-}" = "{{ openbao_tls_source_dir }}" ] || exit 0
 
-install -o "{{ openbao_user }}" -g "{{ openbao_group }}" -m 0444 \
+# 0400 on the certificate as well as the key, to match what the role's copy
+# tasks set. A hook that installs a different mode is reverted on the next
+# converge, which notifies a reload nothing needed.
+install -o "{{ openbao_user }}" -g "{{ openbao_group }}" -m 0400 \
     "$RENEWED_LINEAGE/{{ openbao_tls_source_cert }}" "{{ openbao_tls_cert_file }}"
 install -o "{{ openbao_user }}" -g "{{ openbao_group }}" -m 0400 \
     "$RENEWED_LINEAGE/{{ openbao_tls_source_key }}" "{{ openbao_tls_key_file }}"

@@ -1,0 +1,11 @@
+# Managed by ansible (roles/openbao).
+#
+# The CLI defaults to https://127.0.0.1:8200, and this instance answers only on
+# the address it was told to listen on, so every bare `bao` command fails with
+# "connection refused" until BAO_ADDR is set. The unit reads openbao.env, which
+# an interactive shell does not, hence a second place to say the same thing.
+#
+# Exported for every login shell, not just the service account's: initialising
+# and unsealing are done by a person, from whatever account they logged in as.
+BAO_ADDR="{{ openbao_cli_addr }}"
+export BAO_ADDR

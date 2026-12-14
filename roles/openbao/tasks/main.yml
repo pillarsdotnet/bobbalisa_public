@@ -205,6 +205,17 @@
       no_log: true
       notify: "Restart OpenBao"
 
+    - name: "Tell an interactive shell where the API is"
+      # Not notified to anything: the running service takes its address from
+      # openbao.hcl, and this file only spares a person at the terminal from
+      # exporting BAO_ADDR before every command.
+      ansible.builtin.template:
+        src: "openbao-profile.sh.j2"
+        dest: "{{ openbao_profile_file }}"
+        owner: "root"
+        group: "root"
+        mode: "0644"
+
     # Checked before it is installed, and against storage that is not the live
     # store. See openbao_validate_dir in defaults for why checking the real
     # file cannot work while the service is running.
@@ -294,6 +305,10 @@
       retries: 5
       delay: 2
       until: "openbao_health.status is defined"
+      # A GET of the health endpoint changes nothing, so run it under --check
+      # as well. Skipped, it leaves openbao_health without a status and the
+      # two report tasks below fail on the conditional rather than the task.
+      check_mode: false
 
     - name: "Record the seal this instance was built with"
       # Only once, and only after the service has actually come up: the marker
@@ -311,12 +326,14 @@
       ansible.builtin.debug:
         msg: >-
           OpenBao is running and NOT initialized. Initialize it by hand, put
-          the keys in 1Password, and nowhere else:
-          "sudo -u {{ openbao_user }} BAO_ADDR={{ openbao_cli_addr }}
-          bao operator init -key-shares=5 -key-threshold=3". Then enable the
-          audit device at {{ openbao_audit_file }} before storing a secret,
-          because a read that is not audited is worse than a read refused.
-      when: "openbao_health.status == 501"
+          the keys in 1Password, and nowhere else: "bao operator init
+          -key-shares=5 -key-threshold=3", from any account, in a login shell
+          that has read {{ openbao_profile_file }}. It is a client call over
+          the API and wants no privilege; "sudo -u {{ openbao_user }}" only
+          loses the exported address. Then enable the audit device at
+          {{ openbao_audit_file }} before storing a secret, because a read
+          that is not audited is worse than a read refused.
+      when: "openbao_health.status | default(0) == 501"
 
     - name: "Say that it came back sealed"
       ansible.builtin.debug:
@@ -325,7 +342,7 @@
           expected after every restart and needs "bao operator unseal" with
           the threshold of key shares. If this host is meant to come back on
           its own, it wants the transit seal; see defaults/main.yml.
-      when: "openbao_health.status == 503"
+      when: "openbao_health.status | default(0) == 503"
 
 # Teardown. It stops and forgets the service and leaves the storage where it
 # is: a host that has been handed openbao_enabled false has not been told its
@@ -346,6 +363,11 @@
         enabled: false
         state: "stopped"
       when: "openbao_installed.stat.exists"
+
+    - name: "Stop pointing the CLI at a service that is gone"
+      ansible.builtin.file:
+        path: "{{ openbao_profile_file }}"
+        state: "absent"
 
     - name: "Leave a note beside the storage this role did not delete"
       ansible.builtin.copy:
