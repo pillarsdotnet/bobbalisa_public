@@ -183,3 +183,16 @@
       ansible.builtin.import_role:
         name: "bootstrap"
         tasks_from: "wsl_services"
+
+    # LAST THING IN THE LAST PLAY, and that is the whole point. Every role
+    # above adds its own rules through its *_ufw_from variable, and bootstrap
+    # is play one of three - so setting a deny policy there would close ports
+    # whose rules are added two plays later. On a first converge that is a
+    # cache that silently never hits; if a role in between fails, the rules
+    # never arrive at all and the firewall stays up without them.
+    - name: "Set the firewall policy and bring it up"
+      ansible.builtin.import_role:
+        name: "bootstrap"
+        tasks_from: "ufw"
+      when: "bootstrap_ufw_manage | bool"
+      tags: ["ufw", "requires_netfilter"]

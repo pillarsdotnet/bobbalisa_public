@@ -1,0 +1,117 @@
+---
+# TURNING THE FIREWALL ON IS THE LAST THING AND THE RISKIEST. Every other role
+# that opens a port does so with its own *_ufw_from variable, which adds a rule
+# whether ufw is running or not; what nothing in this repository did until now
+# was set the policy or bring it up. racknerd has been active since somebody
+# did it by hand, which is exactly the state this replaces.
+#
+# OFF BY DEFAULT AND OPT-IN PER HOST. A default of true would enable a
+# deny-incoming policy on every host in the inventory at the next converge,
+# including hosts whose services have never had a rule written for them.
+
+- name: "Find out whether the firewall is already up"
+  ansible.builtin.command:
+    cmd: "ufw status"
+  changed_when: false
+  register: "bootstrap_ufw_status"
+
+- name: "Read back the rules that have been added"
+  # "show added" rather than "status", because status prints nothing useful
+  # while ufw is inactive - which is precisely when the guard below matters.
+  ansible.builtin.command:
+    cmd: "ufw show added"
+  changed_when: false
+  register: "bootstrap_ufw_added"
+
+- name: "Set the default policies"
+  community.general.ufw:
+    direction: "{{ item.direction }}"
+    policy: "{{ item.policy }}"
+  loop:
+    - direction: "incoming"
+      policy: "{{ bootstrap_ufw_incoming }}"
+    - direction: "outgoing"
+      policy: "{{ bootstrap_ufw_outgoing }}"
+  loop_control:
+    label: "{{ item.direction }}"
+  # The ROUTED policy is deliberately not set. Docker installs its own FORWARD
+  # rules and a published container port bypasses ufw entirely, so a routed
+  # policy here would describe a path ufw does not control and would read as a
+  # protection that is not there.
+
+- name: "Log at the level asked for"
+  community.general.ufw:
+    logging: "{{ bootstrap_ufw_logging }}"
+
+- name: "Trust whole interfaces where the network itself is the boundary"
+  # For tailscale0 and nothing like it: every peer on the tailnet has
+  # authenticated to headscale to be there at all, so the interface is a
+  # membership check in a way that a LAN segment is not.
+  community.general.ufw:
+    rule: "allow"
+    direction: "in"
+    interface: "{{ item }}"
+  loop: "{{ bootstrap_ufw_trusted_interfaces }}"
+
+- name: "Add the rules this host was given"
+  community.general.ufw:
+    rule: "{{ item.rule | default('allow') }}"
+    port: "{{ item.port | default(omit) }}"
+    proto: "{{ item.proto | default(omit) }}"
+    from_ip: "{{ item.from_ip | default(omit) }}"
+    comment: "{{ item.comment | default(omit) }}"
+  loop: "{{ bootstrap_ufw_rules }}"
+  loop_control:
+    label: "{{ item.comment | default(item.port | default(item.rule)) }}"
+
+- name: "Refuse to close the door on the key"
+  # The rule that admits this play's own connection has to be in place BEFORE
+  # the policy takes effect, and it is added by sshd.yml rather than here, so
+  # this reads the live rule set rather than trusting the ordering.
+  ansible.builtin.assert:
+    that:
+      - "ansible_port | default(22) | string in bootstrap_ufw_added.stdout"
+    fail_msg: >-
+      No added rule mentions port {{ ansible_port | default(22) }}, and the
+      incoming policy is about to become {{ bootstrap_ufw_incoming }}. Enabling
+      now would end this connection and every later one. sshd.yml adds that
+      rule; find out why it did not.
+    quiet: true
+  when: "bootstrap_ufw_incoming == 'deny'"
+
+- name: "Bring the firewall up, with a way back"
+  when: "'inactive' in bootstrap_ufw_status.stdout"
+  block:
+
+    - name: "Arm a rollback first"
+      # A transient timer that turns the firewall off again unless this play
+      # reaches the cancel below. The alternative to a net is a drive to the
+      # machine: a wrong rule here answers every later connection with nothing
+      # at all, including the one that would fix it.
+      ansible.builtin.command:
+        cmd: >-
+          systemd-run --on-active={{ bootstrap_ufw_rollback_seconds }}
+          --unit=ufw-rollback /usr/sbin/ufw --force disable
+      changed_when: true
+
+    - name: "Enable the firewall"
+      community.general.ufw:
+        state: "enabled"
+
+    - name: "Open a NEW connection from the control node"
+      # From localhost and on a fresh socket, which is the thing actually at
+      # risk: the ssh session running this play is already established and
+      # would survive a policy that refuses every connection after it.
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host | default(inventory_hostname) }}"
+        port: "{{ ansible_port | default(22) }}"
+        timeout: 30
+        state: "started"
+      delegate_to: "localhost"
+      become: false
+
+    - name: "Cancel the rollback"
+      ansible.builtin.systemd_service:
+        name: "ufw-rollback.timer"
+        state: "stopped"
+      failed_when: false

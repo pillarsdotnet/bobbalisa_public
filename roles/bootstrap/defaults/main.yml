@@ -164,6 +164,32 @@ bootstrap_dma_flush_interval: "1h"
 # kde-kwallet is the profile this was written for.
 bootstrap_pam_disabled_profiles: []
 
+# MANAGE THE FIREWALL'S POLICY AND ITS ENABLED STATE. Off everywhere by
+# default and opted into per host: true here would hand every host in the
+# inventory a deny-incoming policy at the next converge, including hosts whose
+# services have never had a rule written. See tasks/ufw.yml.
+bootstrap_ufw_manage: false
+bootstrap_ufw_incoming: "deny"
+bootstrap_ufw_outgoing: "allow"
+bootstrap_ufw_logging: "low"
+
+# Interfaces trusted whole, as "allow in on <iface>". For tailscale0 and
+# nothing that resembles it: a peer is on the tailnet only by having
+# authenticated to headscale, which a LAN segment cannot say of anything.
+bootstrap_ufw_trusted_interfaces: []
+
+# Rules this host needs beyond what its roles add for themselves. Each entry:
+# rule (default allow), port, proto, from_ip, comment. A service with its own
+# *_ufw_from variable belongs there instead, so the rule lives beside the
+# thing it admits.
+bootstrap_ufw_rules: []
+
+# How long the firewall has to prove itself before turning itself off again.
+# The play arms a transient timer, enables, opens a NEW connection from the
+# control node and only then cancels. A wrong rule otherwise answers every
+# later connection with nothing, including the one that would undo it.
+bootstrap_ufw_rollback_seconds: 600
+
 # Discard the firewall's blocked-packet messages in rsyslog, keeping the
 # kernel's own record in the journal. See tasks/rsyslog_ufw.yml: the packaged
 # ufw rule ships its "& stop" commented out, so each dropped packet can land
