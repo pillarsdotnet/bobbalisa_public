@@ -327,6 +327,22 @@ sources_purge_packages:
 # two Linux hosts reachable that day never had it.
 sources_absent_packages:
   - "minissdpd"
+  # An NFS server exporting nothing, on both hosts that had one: /etc/exports
+  # empty, "exportfs -s" silent, nothing on the LAN mounting anything, and
+  # nothing in this repository configuring it. roles/fileserver serves SMB and
+  # has never touched NFS. Both were apt-mark manual, so apt was never going to
+  # resolve them away - and nfs-server stays enabled whether it exports
+  # anything or not, holding 111, 2049 and four ports rpc.mountd and rpc.statd
+  # pick fresh at every boot. Those four are what makes it worth removing
+  # rather than merely masking: a firewall cannot be written against ports that
+  # change at every boot, so the choice is "allow the whole LAN" or "remove the
+  # thing nothing uses".
+  #
+  # MEASURED BEFORE IT WAS RUN, 2026-12-14: "apt-get -s purge
+  # nfs-kernel-server" removes that package and nothing else on homelab and on
+  # acermagic. nfs-common stays - it carries the client side, which other
+  # packages do depend on. racknerd never had it.
+  - "nfs-kernel-server"
 
 # DisplayLink USB graphics, for Targus/Synaptics docks that drive HDMI over USB
 # rather than DP alt-mode. Ships only as a proprietary self-extracting installer
