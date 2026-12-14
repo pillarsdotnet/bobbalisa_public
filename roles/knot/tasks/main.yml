@@ -71,6 +71,10 @@
         owner: "root"
         group: "root"
         mode: "0700"
+      delegate_to: "{{ item }}"
+      loop: >-
+        {{ knot_acme_zones | map(attribute='client', default=inventory_hostname)
+           | unique | list }}
 
     # One file per key, named after the host so a renewal configuration can
     # point at the key it is entitled to and no other. no_log because the
@@ -82,6 +86,7 @@
         owner: "root"
         group: "root"
         mode: "0600"
+      delegate_to: "{{ item.client | default(inventory_hostname) }}"
       loop: "{{ knot_acme_zones }}"
       loop_control:
         label: "{{ item.host }}"

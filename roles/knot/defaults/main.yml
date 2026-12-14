@@ -52,8 +52,17 @@ knot_acme_soa_expire: 604800
 # edits in two places and a secret copied between them.
 knot_acme_credentials_dir: "/etc/letsencrypt/secrets"
 
-# What goes in those files besides the key. The server is addressed over
-# loopback because certbot runs on the host that holds the zones.
+# Each file is written on the host that presents the key, which is not always
+# the host holding the zones: certbot for acermagic.bobbalisa.org runs on
+# acermagic and talks to knot here over the network. Name that host as "client"
+# on the zone entry; left out, the file lands on the knot host itself. A copy on
+# a host with no certificate to renew is a secret kept for nothing.
+
+# What goes in those files besides the key. Loopback is right for a client on
+# the knot host itself; a client elsewhere has to name an address knot actually
+# answers on, as "server" on the zone entry. Getting this wrong does not look
+# like a configuration error - certbot reports "The DNS operation timed out",
+# which reads like a network fault.
 knot_acme_server: "127.0.0.1"
 knot_acme_port: 53
 knot_acme_algorithm: "HMAC-SHA256"
