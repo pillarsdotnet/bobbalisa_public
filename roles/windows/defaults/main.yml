@@ -310,6 +310,57 @@ windows_tailscale_hostname: "{{ inventory_hostname }}"
 # otherwise never reach a node that has already joined.
 windows_tailscale_accept_dns: false
 
+# The suffix the DNS client appends to a single-label name, per adapter, and
+# the adapters to set it on. Empty leaves every adapter alone.
+#
+#   windows_dns_connection_suffix: "example.org"
+#   windows_dns_connection_interfaces: ["Wi-Fi"]
+#
+# THIS IS THE WINDOWS HALF OF roles/resolver, and it exists for one reason:
+# refusing the tailnet's DNS is not enough on its own, exactly as the Linux
+# side says. The lease here hands out "lan" as the connection-specific
+# suffix, so a bare "acermagic" is resolved as "acermagic.lan" - and the
+# moment windows_tailscale_resolver_domains routes .lan to MagicDNS, every
+# short name on the host answers with a tailnet address again.
+#
+# MEASURED ON lisa-worktop 2026-12-15, with the .lan rule in place and the
+# suffix still "lan": "acermagic" answered 100.64.0.2 and "homelab" answered
+# 100.64.0.3. Setting the suffix to bobbalisa.org put both back on the LAN
+# while .lan went on answering from the tailnet. One without the other is the
+# bug; the pair is the fix.
+#
+# A STATIC SUFFIX OVERRIDES THE LEASE and survives a renewal, which is what
+# makes this the counterpart of ipv4.dns-search plus ipv4.ignore-auto-dns on
+# the Linux side. Emptying this variable does NOT put the lease's suffix back
+# - the role then simply leaves the adapter alone - so reverting means
+# running Set-DnsClient -ConnectionSpecificSuffix "" by hand.
+windows_dns_connection_suffix: ""
+windows_dns_connection_interfaces: []
+
+# What to hand the Windows DNS client for the tailnet's own domains when this
+# node is NOT accepting the pushed configuration. Both empty leaves the name
+# resolution policy table alone.
+#
+#   windows_tailscale_resolver_servers: ["100.100.100.100", "fd7a:115c:a1e0::53"]
+#   windows_tailscale_resolver_domains: [".lan", ".lan.bobbalisa.org"]
+#
+# THE NRPT IS THE WINDOWS ROUTING DOMAIN. systemd-resolved takes "~lan" and
+# sends that suffix to one server without putting it in the search path;
+# Windows has no such thing in its adapter settings, and the name resolution
+# policy table is what does it instead. A namespace beginning with a dot
+# matches the suffix, so ".lan" covers every name under it and nothing else.
+#
+# A LEADING DOT IS NOT A SEARCH SUFFIX, which is the property that matters -
+# but see windows_dns_connection_suffix above, because the ADAPTER's suffix
+# will happily manufacture a .lan name out of a bare one and feed it to these
+# servers. Set both or neither.
+#
+# Rules this role writes carry a comment naming the role, and it only ever
+# touches rules carrying it. A rule somebody else put there, or one from
+# group policy, is left alone.
+windows_tailscale_resolver_servers: []
+windows_tailscale_resolver_domains: []
+
 # ------------------------------------------------------------ system image --
 # Schedule a periodic bare-metal system image with wbadmin, written to an SMB
 # share. Off by default like every other feature of this role.

@@ -30,6 +30,16 @@
   ansible.builtin.import_tasks: "power.yml"
   when: windows_manage_power | bool
 
+# BEFORE tailscale.yml, which is the whole point of its being a separate file
+# rather than two more tasks there. See windows_dns_connection_suffix: the
+# adapter's suffix turns a bare name into a .lan one, and tailscale.yml is
+# what sends .lan to the tailnet.
+- name: "Decide what a short name means here"
+  ansible.builtin.import_tasks: "resolver.yml"
+  when:
+    - "windows_dns_connection_suffix | length > 0"
+    - "windows_dns_connection_interfaces | length > 0"
+
 - name: "Join the estate's private network"
   ansible.builtin.import_tasks: "tailscale.yml"
   when: windows_tailscale_enabled | bool

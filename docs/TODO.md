@@ -25,15 +25,20 @@ space claimed up front and no filesystem to resize when the limit changes.
 
 Measured 2026-12-03:
 
-|                   |                                        |
-| ----------------- | -------------------------------------- |
-| root device       | `/dev/vda2`, `ext4`, 125.4 GiB         |
-| filesystem `UUID` | `3829960b-43f1-4d64-9bd9-2286e8c0345f` |
-| `inode` size      | 256 bytes                              |
-| `project` feature | absent                                 |
-| `quota` feature   | absent                                 |
-| `quota` package   | not installed                          |
-| release           | `Ubuntu` 26.10, kernel 7.3.0           |
+Re-measured 2026-12-15, which corrected the size and added the firmware mode:
+
+|                   |                                            |
+| ----------------- | ------------------------------------------ |
+| root device       | `/dev/vda2`, `ext4`, 127.5 GiB             |
+| filesystem `UUID` | `3829960b-43f1-4d64-9bd9-2286e8c0345f`     |
+| block size        | 4096, 33,422,528 blocks                    |
+| `inode` size      | 256 bytes                                  |
+| `project` feature | absent                                     |
+| `quota` feature   | absent                                     |
+| `quota` package   | not installed                              |
+| firmware          | `BIOS`, with a 1 MiB `BIOS` boot partition |
+| root `fstab` line | `/dev/vda2 / ext4 defaults 0 1`, by device |
+| release           | `Ubuntu` 26.10, kernel 7.3.0               |
 
 The `inode` size is the one precondition that could have ruled this out and
 does not: a project id lives in the extra space of an `inode`, so `project`
@@ -44,6 +49,36 @@ the VPS is a `KVM` guest at a hosting provider, so "boot from a rescue
 image" means attaching a rescue `ISO` in the provider's control panel and
 working through the `VNC` console - there is no physical drive to put a disc
 in, and no console access except that one.
+
+**That `ISO` is built and tested**, at `~/iso/` on the workstation, with the
+build tree beside it. It is 24 MiB: a stock kernel and a 2 MiB `initramfs`
+holding `busybox`, `tune2fs`, `e2fsck`, `dumpe2fs` and `blkid`, and nothing
+else - no service manager, no network, no login. `virtio_blk`, `ext4` and
+`sysrq` are compiled into the kernel, so there are no modules and no `udev`.
+It boots, enables the two features on **one** filesystem named by `UUID`,
+reports to both the `VNC` and serial consoles, and powers the machine off.
+
+The `UUID` is the whole safety model: nothing takes a device from the kernel
+command line, enumerates disks or guesses. Three measured runs under `QEMU`
+against disks carrying the real `UUID`:
+
+| case                           | result                                                             |
+| ------------------------------ | ------------------------------------------------------------------ |
+| features absent                | both set, filesystem clean, data intact, `mount -o prjquota` works |
+| booted a second time           | `ALREADY DONE`, nothing changed                                    |
+| a disk with a different `UUID` | byte-for-byte unchanged (`md5sum` before and after)                |
+
+It deliberately does **not** mount the filesystem. An earlier version did, to
+leave a copy of its log there, and that first mount after the feature change
+failed with `Failed to enable quota tracking (type=0, err=-3, ino=3)` while
+the filesystem was in fact sound and mounted cleanly every time afterwards. A
+warning like that beside the word `SUCCESS` is worse than no log, so
+`tune2fs` and `e2fsck` are now the only things in the image that touch a disk.
+Verification is `tune2fs -l /dev/vda2` once the machine is back.
+
+It is `BIOS` only, which is what this guest is. A `UEFI` guest would need an
+`EFI` `El Torito` image, and `grub-mkrescue` needs `mtools` installed to build
+one.
 
 ### What is already known about the home server
 
@@ -340,28 +375,6 @@ Options, cheapest first:
 - Have the script report rather than only record - the estate has mail on
   `racknerd`, and a `FAILED` status file is only useful to somebody who looks.
 - Trigger on connecting to the home network instead of on a date.
-
-## `.lan` means the `tailnet` on `Linux` and the `LAN` on `Windows`
-
-Every `Linux` node routes `~lan` to `MagicDNS`, so `homelab.lan` is
-`100.64.0.3` there - that is the whole point of the split, and
-`headscale_extra_records` on `racknerd` holds the records. `lisa-worktop` has
-no equivalent, because `Windows` has no `systemd-resolved` routing domain; it
-has the `NRPT`, and `Get-DnsClientNrptPolicy` returns nothing there.
-
-Measured on that host 2026-12-15, after `windows_tailscale_accept_dns` went
-false: `acermagic` answers `10.0.0.9` and **`acermagic.lan` answers `10.0.0.9`
-as well**, because the query falls through to the router, which serves its own
-`lan` domain. The same name means a different address depending on which
-operating system asks.
-
-Nothing uses it today - the one thing on that laptop which addresses an estate
-host by name wants the `LAN` address and gets it. It is written down because
-the next thing that wants a `tailnet` address from `Windows` will look
-correct, answer, and answer wrongly, which is exactly the failure mode the
-split was built to end. The fix is an `NRPT` rule for `.lan` pointing at
-`100.100.100.100`, as a `windows_tailscale_resolver_domains` option mirroring
-the `Linux` role.
 
 ## Take `homelab`'s leftover Kubernetes routes out
 

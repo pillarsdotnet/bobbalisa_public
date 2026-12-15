@@ -208,6 +208,88 @@
       (windows_tailscale_prefs.stdout | default('{}') | from_json).CorpDNS
       | default(true) != (windows_tailscale_accept_dns | bool)
 
+# Give the tailnet's own names back, scoped to the domains they occupy, on a
+# node that has stopped taking the configuration wholesale. The Windows
+# counterpart of "Point resolved at the tailnet for its own domains" in
+# roles/tailscale - see windows_tailscale_resolver_domains for why the name
+# resolution policy table is the right register for it.
+#
+# RECONCILED RATHER THAN ADDED, and it runs even when the lists are empty, so
+# that emptying them - or setting windows_tailscale_accept_dns back to true -
+# is a complete undo instead of leaving rules behind that fight the pushed
+# configuration for the same names.
+#
+# THE COMMENT IS THE OWNERSHIP MARK. Add-DnsClientNrptRule names each rule
+# with a fresh GUID, so there is nothing stable to key on; the comment is.
+# Nothing without it is read, changed or removed, which keeps a rule somebody
+# put there by hand, and anything arriving from group policy, out of reach.
+- name: "Route the tailnet's own domains to MagicDNS"
+  become: true
+  become_method: "ansible.builtin.runas"
+  become_user: "SYSTEM"
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = "Stop"
+    Set-StrictMode -Version 2.0
+
+    $marker = "Managed by Ansible (roles/windows)"
+    $servers = @({{ windows_tailscale_resolver_servers
+                    | map('to_json') | join(', ') }})
+    $wanted = @({{ (windows_tailscale_resolver_domains
+                    if not (windows_tailscale_accept_dns | bool)
+                    and windows_tailscale_resolver_servers | length > 0
+                    else []) | map('to_json') | join(', ') }})
+
+    # Namespace IS AN ARRAY, which is the trap in this cmdlet. A rule may
+    # hold several namespaces, so Get-DnsClientNrptRule reports String[]
+    # even for one - measured on lisa-worktop 2026-12-15, where printing it
+    # gave "System.String[]". "-eq" against it happens to behave as a
+    # containment test and "-notcontains" does not, so comparing a rule to a
+    # wanted name the obvious way removes every rule it has just added.
+    # Each rule this role writes holds exactly one namespace, so the first
+    # element is the whole of it.
+    $existing = @(Get-DnsClientNrptRule |
+                  Where-Object { $_.Comment -eq $marker } |
+                  ForEach-Object {
+                      [pscustomobject]@{
+                          Name        = $_.Name
+                          Namespace   = @($_.Namespace)[0]
+                          NameServers = @($_.NameServers)
+                      }
+                  })
+
+    foreach ($namespace in $wanted) {
+        $rule = @($existing |
+                  Where-Object { $_.Namespace -eq $namespace }) |
+                Select-Object -First 1
+        if ($null -eq $rule) {
+            Add-DnsClientNrptRule -Namespace $namespace `
+                -NameServers $servers -Comment $marker | Out-Null
+            Write-Output "ADDED:$namespace"
+        } elseif (@(Compare-Object $rule.NameServers $servers).Count -ne 0) {
+            Set-DnsClientNrptRule -Name $rule.Name -NameServers $servers
+            Write-Output "UPDATED:$namespace"
+        } else {
+            Write-Output "OK:$namespace"
+        }
+    }
+
+    foreach ($rule in $existing) {
+        if ($wanted -notcontains $rule.Namespace) {
+            Remove-DnsClientNrptRule -Name $rule.Name -Force
+            Write-Output "REMOVED:$($rule.Namespace)"
+        }
+    }
+
+    # The client caches an answer it gave under the old policy, and a name
+    # that has just changed which server answers it is exactly the name
+    # somebody is about to look up.
+    Clear-DnsClientCache
+  changed_when: >-
+    windows_tailscale_nrpt.stdout is search('(ADDED|UPDATED|REMOVED):')
+  check_mode: false
+  register: "windows_tailscale_nrpt"
+  when: "not ansible_check_mode"
+
 # Reached only if SYSTEM is refused as well, which has not been seen here.
 - name: "Say which session is holding the client"
   ansible.builtin.debug:

@@ -1,0 +1,59 @@
+---
+
+# The Windows half of roles/resolver: which suffix the DNS client appends to a
+# single-label name. See windows_dns_connection_suffix in defaults/main.yml for
+# why this is not optional on a node that routes .lan to MagicDNS.
+#
+# BEFORE tailscale.yml, and the order is load-bearing rather than tidy. The
+# name resolution policy table routes a suffix; the adapter's suffix CREATES
+# one out of a bare name. Write the rules first and every short name on the
+# host answers from the tailnet until this task runs.
+
+# ONE SCRIPT RATHER THAN A TASK PER ADAPTER, because the alternative is two
+# round trips over SSH for each one - read the suffix, then set it - and
+# because an adapter that is absent has to be skipped rather than fail the
+# play. A laptop's Ethernet adapter is present and disconnected most of the
+# time, and a docking station's is not present at all.
+- name: "Set the suffix the DNS client appends to a short name"
+  become: true
+  become_method: "ansible.builtin.runas"
+  become_user: "SYSTEM"
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = "Stop"
+    Set-StrictMode -Version 2.0
+
+    $suffix = '{{ windows_dns_connection_suffix }}'
+
+    foreach ($alias in @({{ windows_dns_connection_interfaces
+                            | map('to_json') | join(', ') }})) {
+        $client = Get-DnsClient -InterfaceAlias $alias -ErrorAction SilentlyContinue
+        if ($null -eq $client) {
+            Write-Output "ABSENT:$alias"
+            continue
+        }
+        if ($client.ConnectionSpecificSuffix -eq $suffix) {
+            Write-Output "OK:$alias"
+            continue
+        }
+        Set-DnsClient -InterfaceAlias $alias -ConnectionSpecificSuffix $suffix
+        Write-Output "SET:$alias"
+    }
+  changed_when: "'SET:' in windows_dns_suffix.stdout"
+  check_mode: false
+  register: "windows_dns_suffix"
+
+# An adapter named in the inventory and not present on the host is worth
+# saying out loud rather than passing over in silence: the usual cause is a
+# renamed connection, and the symptom of getting it wrong is the lease's
+# suffix quietly staying in place.
+- name: "Say which adapters were not found"
+  ansible.builtin.debug:
+    msg: >-
+      These adapters are in windows_dns_connection_interfaces and not on this
+      host, so their suffix was not set:
+      {{ windows_dns_suffix.stdout_lines
+         | select('match', '^ABSENT:')
+         | map('regex_replace', '^ABSENT:', '')
+         | join(', ') }}.
+      "Get-DnsClient | Select-Object InterfaceAlias" lists the real names.
+  when: "'ABSENT:' in windows_dns_suffix.stdout"
