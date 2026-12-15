@@ -41,6 +41,18 @@ server {
 {% endif %}
 
     client_max_body_size {{ calibre_client_max_body_size }};
+{% for static_file in calibre_nginx_static_files %}
+
+    # One URI, one file, named in full. "location =" is an EXACT match, which
+    # nginx resolves ahead of every prefix location whatever the order here,
+    # and "alias" to a file rather than "root" over a directory means there is
+    # no path for a request to traverse.
+    location = {{ static_file.uri }} {
+        alias {{ static_file.file }};
+        default_type {{ static_file.type | default('application/octet-stream') }};
+        add_header Content-Disposition 'attachment';
+    }
+{% endfor %}
 
     location / {
         proxy_pass http://127.0.0.1:{{ calibre_port }};

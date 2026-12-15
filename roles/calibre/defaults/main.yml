@@ -79,6 +79,30 @@ calibre_tls_key: ""
 calibre_nginx_listen_addresses: []
 # Bounds an upload through the web interface, if one is ever enabled. The
 # largest book in the home server's library is a few tens of MB.
+# Single files served straight off this vhost, outside the proxy.
+#
+#   calibre_nginx_static_files:
+#     - uri: "/something-nobody-will-guess.iso"
+#       file: "/srv/iso/something-nobody-will-guess.iso"
+#
+# EMPTY EVERYWHERE BY DEFAULT, and meant to be emptied again. This exists
+# because a public HTTPS endpoint on this estate is scarcer than it looks:
+# every certificate covers exactly one name, the public ones are owned by a
+# role each, and standing up a new name means a TSIG key, a router acme
+# section, a DNS record and a cert_pull entry before nginx_static_sites can be
+# used at all. For handing one file to one outside party once, a named
+# location on a name that already has a certificate is the proportionate
+# answer, and taking it away afterwards is unsetting a variable.
+#
+# NOT A FILE DROP. Each entry names its URI and its file in full, so nothing
+# is served that was not written here on purpose, and nothing in the
+# directory beside it is reachable. Give the URI an unguessable component if
+# the file is not meant to be found.
+#
+# THESE LOCATIONS CARRY NO AUTHENTICATION. Whatever is listed here is public
+# to anyone with the URI.
+calibre_nginx_static_files: []
+
 calibre_client_max_body_size: "256m"
 
 # The certificate this host presents is fetched by roles/cert_pull, not by
