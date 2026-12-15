@@ -686,12 +686,121 @@ behind `NAT` the router gates it from outside. It also does not survive an
 interface rename - a host moved from wireless to wired stops serving until
 the list is updated.
 
+### Don't serve a `VPN` interface. Fix the name instead
+
+A share reached by a name that resolves to a `tailnet` address looks like a
+server problem and is a client one. This estate served `tailscale0` from one
+file server for a day in December 2026 and then took it back out, because the
+listener was answering a question nobody should have asked.
+
+**The cost is the reason.** Listing a `tailnet` prefix in
+`fileserver_hosts_allow` puts the shares in reach of every node on it,
+including whichever host faces the internet. The password and `valid users`
+still gate each share, but the service itself is then in front of a machine
+that had no business seeing it - to serve a client sitting on the same `LAN`.
+
+**Fix resolution at the client.** A node that accepts the `tailnet`'s pushed
+`DNS` is handed its base domain as a search suffix, so a bare name answers
+with a node's `tailnet` address rather than its `LAN` one. Refuse it and
+route the `tailnet`'s own domains back explicitly - `tailscale_accept_dns`
+with `tailscale_resolver_domains` on `Linux`, `windows_tailscale_accept_dns`
+on `Windows`.
+
+The mechanics below are recorded because the dead end is expensive to
+rediscover, not as a recipe.
+
+`Samba` will not bind a point-to-point interface named in
+`fileserver_interfaces`. Its `add_interface` refuses anything carrying
+neither `IFF_BROADCAST` nor `IFF_LOOPBACK`, and a `WireGuard` or `Tailscale`
+device is `POINTOPOINT,MULTICAST,NOARP` with no broadcast flag. The name is
+accepted by `testparm`, reported back by
+`testparm --parameter-name=interfaces`, and then ignored - the only symptom
+is a port that never opens.
+
+An address with an explicit `netmask` is the only form that works, because
+`Samba` then synthesises an interface rather than consulting the kernel's
+flags. Measured on one host, one restart per form:
+
+| Entry                    | Bound |
+| ------------------------ | ----- |
+| `100.64.0.2/10`          | Yes   |
+| `100.64.0.2/255.192.0.0` | Yes   |
+| `100.64.0.2`             | No    |
+| `tailscale0`             | No    |
+| `fd7a:115c:a1e0::2/128`  | Yes   |
+
+The prefix length only has to be a prefix length; nothing routes by it. `IPv6`
+needs no trick, having no broadcast address to look for.
+
+The interface name has to stay in the list as well, for
+`fileserver_rebind_hook`, which is templated from it and matches on name.
+`smbd` binds once at startup with no wildcard socket behind it, so without
+that entry it starts before the tunnel exists and serves nothing there until
+somebody restarts it.
+
+**`nmbd` cannot survive any of this.** It derives a broadcast address from
+each interface `Samba` hands it and binds port 137 there; the `netmask` above
+is a fiction, so that address belongs to nothing. `nmbd` does not skip the
+subnet, it exits:
+
+```text
+make_subnet: Failed to open nmb bcast socket on interface 100.64.0.2
+for port 137: Cannot assign requested address
+exit_daemon: daemon failed to start: NMBD failed when creating subnet lists
+```
+
+`fileserver_netbios: false` is the way out and the role still carries it,
+because losing the whole daemon over one subnet it cannot serve is a trap
+worth having a lever for. The cost is small next to `wsdd`, which is what `Windows`
+10 and 11 actually browse with; `smbd` still serves port 139, and a client
+addressing the host by `DNS` never asks for a `NetBIOS` name. Stopping the
+unit does not clear a failure it already hit, so the role runs `reset-failed`
+as well - otherwise the host sits in `systemctl --failed` for ever and the
+next real fault has to be picked out from beside it.
+
 ### One share per purpose, and per machine
 
 `wbadmin` overwrites its whole target on every run and keeps exactly one
 system image per location. Two machines aimed at one share overwrite each
 other, and `File History` versions in the same folder go with them. Give each
 machine its own pair.
+
+### `wbadmin` will not take a credential on the command line
+
+Client `Windows` refuses `-user` and `-password`, whatever the help text
+says. Every form of a `UNC` target answers the same way:
+
+```text
+ERROR - The user name or password is unexpected because the backup location
+is not a remote shared folder.
+```
+
+Measured on `Windows` 11 Home, build 10.0.26300, against the `MagicDNS` name,
+the `tailnet` address, the `LAN` address, with and without a trailing
+backslash, and through `cmd.exe` to rule out `PowerShell` argument handling.
+All five are identical, so it is neither the path nor the quoting.
+
+Authenticate the session first and then call `wbadmin` with no credentials:
+
+```powershell
+net use \\server\share /user:<account> <password>
+wbadmin start backup -backupTarget:\\server\share -allCritical -vssCopy -quiet
+```
+
+That works because `wbengine` does the file `I/O` as `SYSTEM`, so the
+`redirector` hands it the credential already cached for that logon session.
+**The scheduled task therefore has to run as `SYSTEM` too.** Run it as an
+ordinary account and the session belongs to that account while `wbengine`
+still writes as `SYSTEM`, which has none.
+
+Two further things this costs. A native program's stderr becomes error
+records under `2>&1`, so with `$ErrorActionPreference = 'Stop'` the
+`net use /delete` that clears a stale session kills the script when there is
+nothing to delete - it writes "The network connection could not be found."
+and returns 2, which is the ordinary answer. Check exit codes, not stderr.
+And **an image in progress cannot be called off**: `wbadmin stop job` sat
+pending for over twenty minutes on a run a few `GB` in while the share went
+on filling. Treat a started image as a started image.
 
 ### What the role deliberately does not do
 

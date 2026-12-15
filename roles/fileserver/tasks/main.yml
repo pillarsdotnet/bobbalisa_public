@@ -258,14 +258,40 @@
       changed_when: "'created' in (fileserver_smbpasswd.stdout | default(''))"
       no_log: true
 
-    - name: "Enable the SMB and NetBIOS services"
+    - name: "Enable the SMB service"
       ansible.builtin.systemd_service:
-        name: "{{ item }}"
+        name: "smbd.service"
         enabled: true
         state: started
-      loop:
-        - "smbd.service"
-        - "nmbd.service"
+
+    # SEPARATE FROM smbd, because nmbd is the half that cannot always run -
+    # see fileserver_netbios for the interface that kills it. Stopped AND
+    # disabled when off, rather than merely not started: a host that has been
+    # serving NetBIOS and stops wanting to would otherwise go on doing it
+    # until the next reboot, and then start doing it again.
+    - name: "Enable the NetBIOS name server"
+      ansible.builtin.systemd_service:
+        name: "nmbd.service"
+        enabled: "{{ fileserver_netbios | bool }}"
+        state: "{{ 'started' if fileserver_netbios | bool else 'stopped' }}"
+
+    # STOPPING A FAILED UNIT DOES NOT CLEAR IT. A host that disables nmbd
+    # after nmbd has died - which is the likely order, because the crash is
+    # how anybody finds out - is left correctly configured and permanently
+    # dirty in "systemctl --failed", where the next real fault then has to be
+    # picked out from beside it. Measured on acermagic 2026-12-14: stopped and
+    # disabled by the task above, still "active=failed" afterwards.
+    #
+    # A COMMAND BECAUSE THERE IS NO MODULE FOR IT: neither
+    # ansible.builtin.systemd_service nor anything in community.general
+    # exposes reset-failed. It is a no-op on a unit that is not failed, which
+    # is why this runs unconditionally and never reports a change rather than
+    # reading the state first - reading it would take a second systemctl call
+    # to avoid one that costs nothing.
+    - name: "Clear the NetBIOS server's leftover failed state"  # noqa: command-instead-of-module
+      ansible.builtin.command: "systemctl reset-failed nmbd.service"
+      when: "not (fileserver_netbios | bool)"
+      changed_when: false
 
     # Windows 10 and 11 no longer browse by NetBIOS, so without this the share
     # works but never appears under "Network" and has to be typed in by

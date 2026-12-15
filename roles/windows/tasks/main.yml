@@ -33,3 +33,16 @@
 - name: "Join the estate's private network"
   ansible.builtin.import_tasks: "tailscale.yml"
   when: windows_tailscale_enabled | bool
+
+# AFTER tailscale.yml, which is now ordering rather than dependency and is
+# worth saying because it was the other way round for a day. The target is
+# \\acermagic\<share>, and on 2026-12-14 that name only MagicDNS answered -
+# so the backup genuinely could not reach it until the node was on the
+# tailnet, and the server was serving SMB there to make it work. Since
+# windows_tailscale_accept_dns went false the name is answered by the LAN
+# resolver and the share is on the LAN, so nothing here needs the tailnet at
+# all. The order stays because tailscale.yml can restart the client, and a
+# scheduled task is cheaper to write after that than during it.
+- name: "Take a periodic system image"
+  ansible.builtin.import_tasks: "image_backup.yml"
+  when: windows_image_backup_enabled | bool

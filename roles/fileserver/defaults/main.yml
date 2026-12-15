@@ -173,6 +173,39 @@ fileserver_rebind_when_busy: "defer"
 # safe where deferring is otherwise right.
 fileserver_rebind_boot_grace_seconds: 120
 
+# Run nmbd, the NetBIOS name server.
+#
+# ON BY DEFAULT, because it costs nothing on an ordinary LAN host and clients
+# older than Windows 10 still use it. Turn it OFF where it cannot start, which
+# means a host whose interface list carries an address whose broadcast address
+# does not exist.
+#
+# NMBD DIES ON AN INTERFACE WHOSE BROADCAST ADDRESS DOES NOT EXIST, and it
+# takes the whole daemon with it rather than skipping that one subnet:
+#
+#   make_subnet: Failed to open nmb bcast socket on interface 100.64.0.2
+#   for port 137: Cannot assign requested address
+#   exit_daemon: daemon failed to start: NMBD failed when creating subnet
+#   lists, error code 13
+#
+# Measured on acermagic 2026-12-14. A point-to-point interface such as
+# tailscale0 has to be given to Samba as an address with an explicit netmask
+# before smbd will bind it at all (see fileserver_interfaces), and the netmask
+# that makes smbd work is a fiction, so the broadcast address nmbd derives
+# from it is not assigned to anything. The two cannot both be satisfied.
+#
+# NO HOST HERE IS IN THAT STATE ANY MORE. Serving a VPN interface was tried
+# for one day and taken back out, because a client reaching a share by a name
+# that resolves to a tailnet address is a resolver fault at the client, not a
+# missing listener at the server - see the README section on it. This option
+# survives the host that needed it: losing the whole daemon over one subnet
+# it cannot serve is a trap worth keeping a lever for.
+#
+# Losing nmbd costs little on a host that runs wsdd: Windows 10 and 11 do not
+# browse by NetBIOS at all, and a client that addresses the host by DNS never
+# asks for a NetBIOS name. smbd still serves port 139 either way.
+fileserver_netbios: true
+
 # Make the host appear in a Windows Explorer "Network" listing. Windows 10 and
 # 11 dropped the NetBIOS browsing that nmbd provides, and use WS-Discovery
 # instead, so without this the share works but has to be typed in by address.

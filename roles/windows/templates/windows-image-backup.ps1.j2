@@ -1,0 +1,222 @@
+# Managed by Ansible (roles/windows). Do not edit by hand.
+#
+# Takes one bare-metal system image of this machine and writes it to
+# {{ windows_image_backup_target }}. Run by the scheduled task
+# "{{ windows_image_backup_task_name }}" under {{ windows_image_backup_task_path }}, as SYSTEM.
+#
+# WHY A SCRIPT RATHER THAN wbadmin AS THE TASK'S ACTION: three things the task
+# definition cannot do on its own. It cannot keep the share password out of
+# C:\Windows\System32\Tasks, where the action's arguments are stored in clear
+# (see the DPAPI note in defaults/main.yml for exactly how much that is worth).
+# It cannot keep a log, and wbadmin's own output goes nowhere a scheduled task
+# records. And it cannot refuse to start a second backup while one is already
+# running, which matters because the one-off first run and the monthly trigger
+# can land close together.
+
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2.0
+
+$Target     = '{{ windows_image_backup_target }}'
+$ShareUser  = '{{ windows_image_backup_user }}'
+$StateDir   = '{{ windows_image_backup_state_dir }}'
+$LogKeep    = {{ windows_image_backup_log_keep | int }}
+
+$CredFile   = Join-Path $StateDir 'image-backup.cred'
+$LogDir     = Join-Path $StateDir 'logs'
+$StatusFile = Join-Path $StateDir 'image-backup-status.txt'
+$WbAdmin    = Join-Path $env:SystemRoot 'System32\wbadmin.exe'
+
+New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+
+$connected = $false
+$started = Get-Date
+$logFile = Join-Path $LogDir ('image-backup-{0}.log' -f $started.ToString('yyyy-MM-ddTHHmmss'))
+
+function Write-Log {
+    param([string]$Message)
+    $line = '{0}  {1}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $Message
+    Add-Content -LiteralPath $logFile -Value $line -Encoding UTF8
+}
+
+# Written whatever happens, so "did last month's image work?" is one file read
+# rather than an archaeology of logs. The scheduled task's own last-result
+# code says the same thing, but only for the most recent run.
+function Write-Status {
+    param([string]$Result, [int]$Code, [string]$Detail)
+    $elapsed = (Get-Date) - $started
+    @(
+        "result    : $Result"
+        "exit code : $Code"
+        "started   : $($started.ToString('yyyy-MM-dd HH:mm:ss'))"
+        "elapsed   : $([int]$elapsed.TotalMinutes) minutes"
+        "target    : $Target"
+        "log       : $logFile"
+        "detail    : $Detail"
+    ) | Set-Content -LiteralPath $StatusFile -Encoding UTF8
+}
+
+# NATIVE COMMANDS NEED THEIR OWN ERROR HANDLING HERE, and the reason is a
+# trap worth naming: with "2>&1" a native program's stderr becomes PowerShell
+# error records, and under $ErrorActionPreference = 'Stop' the first one is a
+# TERMINATING error. "net use /delete" on a share that is not connected
+# writes "The network connection could not be found." to stderr and returns
+# 2, which is the ordinary "nothing to disconnect" answer - and it killed
+# this script outright on its first run, 2026-12-14. Exit codes are the
+# contract; stderr is just text.
+function Invoke-Native {
+    param([string]$File, [string[]]$Arguments)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        # "" rather than the $null Out-String returns for no input at all.
+        # Set-StrictMode makes .Trim() on $null a terminating error, and the
+        # catch around the backup would then report a SUCCESSFUL image as
+        # failed - a silent lie about the one thing this script is for.
+        $text = (& $File @Arguments 2>&1 | Out-String)
+        if ($null -eq $text) { $text = '' }
+        [pscustomobject]@{ Output = $text; Code = $LASTEXITCODE }
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
+try {
+    Write-Log "starting; target $Target"
+
+    # REFUSED RATHER THAN QUEUED. Two wbadmin jobs against one target is how a
+    # good image becomes a torn one, and "already running" is a state to
+    # expect rather than an anomaly: an image over this link takes hours, so a
+    # trigger can find a previous run, or a hand-started one, still going.
+    #
+    # THE EXIT CODE IS THE SIGNAL, NOT THE TEXT. Measured on lisa-worktop
+    # 2026-12-14: with nothing running, "wbadmin get status" exits -2 and
+    # prints "ERROR - No backup or recovery operation is currently running."
+    # So a zero exit is what means a job is in progress. Matching on the
+    # message instead would be matching on a localised string.
+    if ((Invoke-Native -File $WbAdmin -Arguments @('get', 'status')).Code -eq 0) {
+        Write-Log 'another backup or recovery operation is already running; leaving it alone'
+        Write-Status -Result 'skipped' -Code 0 -Detail 'another wbadmin operation was in progress'
+        exit 0
+    }
+
+    if (-not (Test-Path -LiteralPath $CredFile)) {
+        throw "credential file $CredFile is missing; re-run the windows role"
+    }
+
+    # DPAPI at LocalMachine scope, so SYSTEM can read it and another machine
+    # cannot. Add-Type rather than ConvertTo-SecureString: the SecureString
+    # form is scoped to the USER that wrote it, and the role writes this file
+    # over SSH as the ansible account while the task runs as SYSTEM.
+    Add-Type -AssemblyName System.Security
+    $blob  = [System.IO.File]::ReadAllBytes($CredFile)
+    $plain = [System.Security.Cryptography.ProtectedData]::Unprotect(
+        $blob, $null, [System.Security.Cryptography.DataProtectionScope]::LocalMachine)
+    $SharePassword = [System.Text.Encoding]::UTF8.GetString($plain)
+
+    # THE CREDENTIAL GOES TO THE REDIRECTOR, NOT TO wbadmin, and this is the
+    # part that cost the most to find. wbadmin documents -user and -password
+    # for exactly this case, and on Windows 11 Home it refuses them:
+    #
+    #   ERROR - The user name or password is unexpected because the backup
+    #   location is not a remote shared folder.
+    #
+    # Measured on lisa-worktop 2026-12-14 against every form of the target -
+    # the MagicDNS name, the tailnet address, the LAN address, with and
+    # without a trailing backslash, and through cmd.exe to rule out
+    # PowerShell's argument handling. All five produced that same line, so it
+    # is not the path and not the quoting: this build will not take a
+    # credential on the command line at all.
+    #
+    # Authenticating the session first and then calling wbadmin with no
+    # credentials works, and was proven the same day: the backup ran, the
+    # share filled at about 10 MB/s and smbstatus on the server showed the
+    # session held by this host as the share's own account over SMB3_11. It
+    # works because wbengine does the file I/O as SYSTEM, which is the logon
+    # session this runs in, so the redirector hands it the same credential.
+    #
+    # THE TASK MUST THEREFORE RUN AS SYSTEM. Run it as an ordinary account and
+    # the session established here belongs to that account while wbengine
+    # still writes as SYSTEM, which has none.
+    $null = Invoke-Native -File 'net.exe' -Arguments @('use', $Target, '/delete', '/y')
+    $connect = Invoke-Native -File 'net.exe' `
+        -Arguments @('use', $Target, "/user:$ShareUser", $SharePassword)
+    $detail = $connect.Output
+    if ($SharePassword) { $detail = $detail.Replace($SharePassword, '<redacted>') }
+    if ($connect.Code -ne 0) {
+        throw "could not connect to $Target as ${ShareUser}: $($detail.Trim())"
+    }
+    Write-Log "connected to $Target as $ShareUser"
+    $connected = $true
+
+    # -allCritical  : the EFI system partition and C:, which is what makes the
+    #                 image restorable onto bare metal rather than merely a
+    #                 copy of a volume. Checked on lisa-worktop: C: is the only
+    #                 lettered volume, so -include would add nothing.
+    # -vssCopy      : the default, named anyway. It leaves each file's backup
+    #                 history alone, which is correct when nothing else on this
+    #                 machine is taking incremental backups. -vssFull would
+    #                 rewrite that history and break any product that did.
+    # -quiet        : no prompts. Without it an unattended run blocks for ever
+    #                 on the confirmation.
+    #
+    # -noInheritAcl is deliberately NOT passed. It asks the server to apply
+    # Windows ACLs to the backup folder, which a Samba share backed by POSIX
+    # permissions cannot honour meaningfully; the share's own "valid users"
+    # is what restricts access, and it already names one account.
+    $arguments = @(
+        'start', 'backup'
+        "-backupTarget:$Target"
+        '-allCritical'
+        '-vssCopy'
+        '-quiet'
+    )
+
+    Write-Log ("running wbadmin {0}" -f ($arguments -join ' '))
+
+    $run = Invoke-Native -File $WbAdmin -Arguments $arguments
+    $output = $run.Output
+    $code = $run.Code
+
+    # Belt and braces. No password reaches wbadmin now, but the cost of
+    # checking is nothing and the cost of being wrong is a password in a log.
+    if ($SharePassword) { $output = $output.Replace($SharePassword, '<redacted>') }
+    Write-Log "wbadmin exit code $code"
+    if ($output) { Write-Log $output.Trim() }
+
+    if ($code -eq 0) {
+        Write-Status -Result 'success' -Code 0 -Detail 'wbadmin reported success'
+    } else {
+        Write-Status -Result 'FAILED' -Code $code -Detail 'wbadmin reported a failure; see the log'
+    }
+    $exit = $code
+}
+catch {
+    $message = $_.Exception.Message
+    try { Write-Log "ERROR: $message" } catch { }
+    Write-Status -Result 'FAILED' -Code 1 -Detail $message
+    $exit = 1
+}
+finally {
+    # The session is this script's, so it goes when the script does. Leaving
+    # it would hand every later SYSTEM process on this machine a writable
+    # handle on the backup share until the next reboot.
+    if ($connected) {
+        $null = Invoke-Native -File 'net.exe' -Arguments @('use', $Target, '/delete', '/y')
+        try { Write-Log 'disconnected from the share' } catch { }
+    }
+
+    # Oldest first, and only this script's own names. The directory is the
+    # role's, but a prune that walked everything is the kind of thing that
+    # deletes somebody's unrelated file exactly once.
+    try {
+        Get-ChildItem -LiteralPath $LogDir -Filter 'image-backup-*.log' -File |
+            Sort-Object -Property Name -Descending |
+            Select-Object -Skip $LogKeep |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+    } catch { }
+}
+
+exit $exit

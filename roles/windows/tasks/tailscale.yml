@@ -161,6 +161,7 @@
               - 'file:C:\Windows\Temp\ts-authkey'
               - "--hostname"
               - "{{ windows_tailscale_hostname }}"
+              - "--accept-dns={{ windows_tailscale_accept_dns | bool | lower }}"
               - "--unattended"
           changed_when: true
       always:
@@ -168,6 +169,44 @@
           ansible.windows.win_file:
             path: 'C:\Windows\Temp\ts-authkey'
             state: "absent"
+
+# "tailscale up" above runs only for a node that is not yet on the tailnet, so
+# everything it was given at registration is frozen from then on. A preference
+# that has to be able to change afterwards is set separately, on every
+# converge - and this one had to, because lisa-worktop was already registered
+# when the estate decided it should stop taking the tailnet's DNS.
+#
+# CorpDNS is what the client calls this preference; there is no field named
+# after the flag, and "status --json" does not carry it at all.
+- name: "Read the preferences the client is running with"
+  become: true
+  become_method: "ansible.builtin.runas"
+  become_user: "SYSTEM"
+  ansible.windows.win_command:
+    argv: ['C:\Program Files\Tailscale\tailscale.exe', "debug", "prefs"]
+  changed_when: false
+  check_mode: false
+  register: "windows_tailscale_prefs"
+  when:
+    - "not ansible_check_mode"
+    - "'OWNED:' not in windows_tailscale_state.stdout"
+
+- name: "Match the pushed-DNS preference to the inventory"
+  become: true
+  become_method: "ansible.builtin.runas"
+  become_user: "SYSTEM"
+  ansible.windows.win_command:
+    argv:
+      - 'C:\Program Files\Tailscale\tailscale.exe'
+      - "set"
+      - "--accept-dns={{ windows_tailscale_accept_dns | bool | lower }}"
+  changed_when: true
+  when:
+    - "not ansible_check_mode"
+    - "'OWNED:' not in windows_tailscale_state.stdout"
+    - >-
+      (windows_tailscale_prefs.stdout | default('{}') | from_json).CorpDNS
+      | default(true) != (windows_tailscale_accept_dns | bool)
 
 # Reached only if SYSTEM is refused as well, which has not been seen here.
 - name: "Say which session is holding the client"

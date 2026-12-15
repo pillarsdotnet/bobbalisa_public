@@ -1,0 +1,229 @@
+---
+# A periodic bare-metal system image, written to an SMB share by wbadmin and
+# driven by a scheduled task.
+#
+# WHAT THIS IS AND IS NOT. It is one image, overwritten whole on every run -
+# wbadmin keeps exactly one per location and says so in its own help: "that
+# backup will be overwritten if you use the same folder to back up the same
+# computer again. In addition, if the backup operation fails, you may finish
+# with no backup because the older backup will be overwritten, but the newer
+# backup will not be usable."
+#
+# Read that twice, because it is the real hazard here and this role cannot fix
+# it from the Windows side. The mitigation lives on the server: acermagic
+# takes hourly read-only btrfs snapshots of the share and keeps 48 of them, so
+# the previous month's image stays recoverable for about two days either side
+# of a run, and a half-written image never replaces a good one that a snapshot
+# still holds. A target WITHOUT that property turns every run into a window
+# with no backup at all.
+#
+# It is also not off-site. The image lands on one disk in one house, on the
+# same filesystem as every other backup there.
+
+- name: "Check the image backup is configured enough to run"
+  ansible.builtin.assert:
+    fail_msg: >-
+      windows_image_backup_enabled is true but
+      {{ windows_image_backup_missing | join(', ') }} {{ 'is' if windows_image_backup_missing | length == 1 else 'are' }}
+      empty. A scheduled task with no target or no credential registers
+      cleanly and fails every month, which is the failure this assertion
+      exists to turn into a loud one now.
+    quiet: true
+    that:
+      - "windows_image_backup_missing | length == 0"
+  vars:
+    windows_image_backup_missing: >-
+      {{ (['windows_image_backup_target']   if windows_image_backup_target   | length == 0 else [])
+       + (['windows_image_backup_user']     if windows_image_backup_user     | length == 0 else [])
+       + (['windows_image_backup_password'] if windows_image_backup_password | length == 0 else []) }}
+
+# Checked rather than assumed, because the alternative is a task that
+# registers, fires a month later and fails. wbadmin.exe ships with Windows 11
+# Home - confirmed on lisa-worktop, build 10.0.26300 - but the engine behind it
+# is a service that an edition or a policy could have removed.
+- name: "Check this host can actually take a system image"
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      $wbadmin = Join-Path $env:SystemRoot 'System32\wbadmin.exe'
+      if (-not (Test-Path -LiteralPath $wbadmin)) {
+          throw "wbadmin.exe is not present at $wbadmin"
+      }
+      # Manual and stopped is the normal, correct state: wbadmin starts it on
+      # demand. Absent is the state that matters.
+      $svc = Get-Service -Name 'wbengine' -ErrorAction SilentlyContinue
+      if (-not $svc) {
+          throw "the Block Level Backup Engine Service (wbengine) is not installed"
+      }
+      "wbadmin present; wbengine is $($svc.Status) / $($svc.StartType)"
+  changed_when: false
+  check_mode: false
+  register: "windows_image_backup_engine"
+
+- name: "Make a home for the runner, its credential and its logs"
+  ansible.windows.win_file:
+    path: "{{ windows_image_backup_state_dir }}"
+    state: "directory"
+
+# ORDER MATTERS IN THE NEXT THREE TASKS: the explicit entries are granted
+# first and inheritance is broken afterwards. Break it first and the directory
+# is left with no entries at all, which denies SYSTEM - and therefore the task
+# - access to its own runner.
+#
+# WHY BREAK IT AT ALL: ProgramData's default permissions let any authenticated
+# user create content and read what is there. The credential in this directory
+# is encrypted, but a runner script that SYSTEM executes and an ordinary user
+# can read is a poor arrangement whatever is in it.
+# SKIPPED UNDER --check, all three, because none of them can say anything
+# useful there. The directory above is not created in check mode, so these
+# have no object to act on: win_acl declares no check-mode support and is
+# skipped anyway, and win_acl_inheritance declares it and then fails outright
+# with "C:\ProgramData\bobbalisa does not exist", which turns a dry run of
+# the whole play into a failure over a file that was never going to be there.
+- name: "Restrict the directory to SYSTEM and administrators"
+  when: "not ansible_check_mode"
+  block:
+    - name: "Let SYSTEM into the directory"
+      ansible.windows.win_acl:
+        path: "{{ windows_image_backup_state_dir }}"
+        rights: "FullControl"
+        state: "present"
+        type: "allow"
+        user: "NT AUTHORITY\\SYSTEM"
+
+    - name: "Let administrators into the directory"
+      # Includes the ansible account, which is how this role goes on managing
+      # the files here after the next task takes the inherited entries away.
+      ansible.windows.win_acl:
+        path: "{{ windows_image_backup_state_dir }}"
+        rights: "FullControl"
+        state: "present"
+        type: "allow"
+        user: "BUILTIN\\Administrators"
+
+    - name: "Stop the directory inheriting ProgramData's permissions"
+      # reorganize: false DISCARDS the inherited entries rather than copying
+      # them in as explicit ones. Copying them would keep exactly the access
+      # this is meant to remove.
+      ansible.windows.win_acl_inheritance:
+        path: "{{ windows_image_backup_state_dir }}"
+        reorganize: false
+        state: "absent"
+
+# Encrypted to this machine with DPAPI at LocalMachine scope, and compared by
+# decrypting rather than by hashing, so a run reports changed only when the
+# password really differs. See defaults/main.yml for what this does and does
+# not protect against.
+- name: "Store the share credential, encrypted to this machine"
+  ansible.windows.win_powershell:
+    parameters:
+      Password: "{{ windows_image_backup_password }}"
+      Path: "{{ windows_image_backup_state_dir }}\\image-backup.cred"
+    script: |
+      param([string]$Password, [string]$Path)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      Add-Type -AssemblyName System.Security
+      $scope = [System.Security.Cryptography.DataProtectionScope]::LocalMachine
+
+      $current = $null
+      if (Test-Path -LiteralPath $Path) {
+          try {
+              $plain = [System.Security.Cryptography.ProtectedData]::Unprotect(
+                  [System.IO.File]::ReadAllBytes($Path), $null, $scope)
+              $current = [System.Text.Encoding]::UTF8.GetString($plain)
+          } catch {
+              # Unreadable means it was written by another machine or is
+              # corrupt. Either way it gets replaced.
+              $current = $null
+          }
+      }
+
+      if ($current -ne $Password) {
+          $blob = [System.Security.Cryptography.ProtectedData]::Protect(
+              [System.Text.Encoding]::UTF8.GetBytes($Password), $null, $scope)
+          [System.IO.File]::WriteAllBytes($Path, $blob)
+          $Ansible.Changed = $true
+      }
+  no_log: true
+
+- name: "Install the runner script"
+  ansible.windows.win_template:
+    dest: "{{ windows_image_backup_state_dir }}\\windows-image-backup.ps1"
+    src: "windows-image-backup.ps1.j2"
+
+- name: "Schedule the system image"
+  community.windows.win_scheduled_task:
+    actions:
+      - path: 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+        # -File rather than -Command, so the exit code the script sets is the
+        # one Task Scheduler records as the last result.
+        arguments: >-
+          -NoProfile -NonInteractive -ExecutionPolicy Bypass
+          -File "{{ windows_image_backup_state_dir }}\windows-image-backup.ps1"
+    # No password is stored for the task and none is needed: SYSTEM is a
+    # service account, and it reaches the share with the credential the runner
+    # decrypts rather than with its own identity - which on a Samba share
+    # would be the machine account and unknown there.
+    username: "SYSTEM"
+    logon_type: "service_account"
+    run_level: "highest"
+    name: "{{ windows_image_backup_task_name }}"
+    path: "{{ windows_image_backup_task_path }}"
+    description: >-
+      Bare-metal system image of this host, written to
+      {{ windows_image_backup_target }} by wbadmin. Managed by Ansible
+      (roles/windows); edits here are overwritten.
+    state: "present"
+    enabled: true
+    # A missed month is caught up rather than skipped. This is the setting
+    # that makes a monthly schedule survive a laptop: miss 01:00 on the first
+    # because the machine was off, and Task Scheduler runs it at the next
+    # opportunity instead of waiting until next month.
+    start_when_available: true
+    # Not on battery, because a multi-hour image is not something to spend a
+    # laptop's charge on.
+    disallow_start_if_on_batteries: true
+    # But DO finish a run that loses power mid-way, which is the opposite of
+    # the Windows default and deliberate. By the time AC is lost, wbadmin has
+    # already overwritten the previous image; stopping leaves a torn one where
+    # carrying on through a brief unplugging would have produced a good one.
+    # A machine that truly runs out of charge ends in the same torn state
+    # either way, so there is nothing to protect by stopping early.
+    stop_if_going_on_batteries: false
+    run_only_if_network_available: true
+    # Never two at once. 2 is "do not start a new instance" - the monthly
+    # trigger can land while a long first run is still going.
+    multiple_instances: 2
+    execution_time_limit: "{{ windows_image_backup_execution_time_limit }}"
+    # Of limited use on this hardware and harmless: it uses S0 modern standby,
+    # where there is no S3 to wake from. What actually keeps the machine
+    # available is idle sleep being "never" on AC, which tasks/power.yml sets.
+    wake_to_run: true
+    triggers: "{{ windows_image_backup_triggers }}"
+  vars:
+    windows_image_backup_triggers: >-
+      {{ [{
+            'type': 'monthly',
+            'days_of_month': windows_image_backup_days_of_month,
+            'start_boundary': '2026-01-01T' ~ windows_image_backup_time ~ ':00',
+          }]
+         + ([{
+              'type': 'time',
+              'start_boundary': windows_image_backup_first_run_at,
+            }] if windows_image_backup_first_run_at | length > 0 else []) }}
+
+- name: "Report what the image backup will do"
+  ansible.builtin.debug:
+    msg:
+      - "{{ windows_image_backup_engine.output | default([]) | join('; ') }}"
+      - >-
+        image to {{ windows_image_backup_target }} as
+        {{ windows_image_backup_user }}, on day(s)
+        {{ windows_image_backup_days_of_month }} of each month at
+        {{ windows_image_backup_time }}
+      - >-
+        {{ ('one-off first run at ' ~ windows_image_backup_first_run_at)
+           if windows_image_backup_first_run_at | length > 0
+           else 'no one-off run scheduled' }}

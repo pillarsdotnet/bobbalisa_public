@@ -318,67 +318,51 @@ with a `series` file, a `DEP-3` header naming the upstream report, and the
 `roles/printing` can drop `printing_airsane_limit_nofile` back to the
 package's own value, and `printing_airsane_restart` stays on its own merits.
 
-## Apply the LAN/tailnet name split to `acermagic`
+## A system image missed while the laptop is away is missed for a month
 
-`bobse16` and `homelab` were converged onto it on 2026-12-14; `acermagic` was
-not, and still accepts the DNS configuration the control server pushes. On
-that host a bare `homelab` therefore still means `100.64.0.3` rather than
-`10.0.0.2`, which is the fault the split exists to fix - see
-`roles/tailscale/defaults/main.yml` for what it cost on `bobse16`.
+`lisa-worktop` images itself to `\\acermagic\lghvincent-windowsimage` on the
+first of each month at 01:00, and that share is on the `LAN` only - as of
+2026-12-15 the server serves `SMB` on `wlp1s0` and loopback, and the client
+resolves `acermagic` to `10.0.0.9` rather than to a `tailnet` address. Away
+from the house, the image cannot run and should not.
 
-It was left out for a reason that has since gone away: `host_vars/acermagic.yml`
-in the inventory repository held uncommitted work at the time, and editing a
-file somebody is in the middle of is how that work gets committed by accident.
-That work is now understood to be moot - see the section below.
+**The gap is that it fails quietly.** `start_when_available` re-runs a trigger
+the machine _slept through_, but a run that fired and failed is a run that
+happened: `net use` returns non-zero, the script throws, writes `FAILED` to
+`image-backup-status.txt` and exits 1, and Task Scheduler waits until the
+first of next month. Two months away is two months with no image and nothing
+that says so out loud.
 
-What it needs, copied from `host_vars/bobse16.yml`:
+Options, cheapest first:
 
-- `tailscale_accept_dns: false`, plus `tailscale_resolver_servers` and
-  `tailscale_resolver_domains`.
-- `resolver_enabled` and the rest of the resolver block, which this host has
-  never had. It is the only `LAN` host without one, so its search domain comes
-  from the lease and is `lan` - the thing that has to stop being a search
-  domain for the split to hold.
-- `resolver_nm_connection` listing **every** profile it can come up on.
-  `enp2s0` exists there and was down when last looked at, so the wireless
-  profile is not necessarily the only one.
+- A second monthly trigger a week later, which costs nothing when the first
+  one worked: the script already refuses to start beside a running job, and
+  `wbadmin` overwrites rather than accumulates.
+- Have the script report rather than only record - the estate has mail on
+  `racknerd`, and a `FAILED` status file is only useful to somebody who looks.
+- Trigger on connecting to the home network instead of on a date.
 
-Converge `--tags tailscale` before `--tags resolver` the first time. In
-`setup.yml` the resolver runs first, so on a host still set to accept the
-pushed DNS its new address check fires before the fix is applied and fails.
-The order stops mattering once the host is on the new setting.
+## `.lan` means the `tailnet` on `Linux` and the `LAN` on `Windows`
 
-## Decide what happens to the `tailnet` SMB work
+Every `Linux` node routes `~lan` to `MagicDNS`, so `homelab.lan` is
+`100.64.0.3` there - that is the whole point of the split, and
+`headscale_extra_records` on `racknerd` holds the records. `lisa-worktop` has
+no equivalent, because `Windows` has no `systemd-resolved` routing domain; it
+has the `NRPT`, and `Get-DnsClientNrptPolicy` returns nothing there.
 
-Uncommitted on 2026-12-14, in the working tree rather than in any commit:
+Measured on that host 2026-12-15, after `windows_tailscale_accept_dns` went
+false: `acermagic` answers `10.0.0.9` and **`acermagic.lan` answers `10.0.0.9`
+as well**, because the query falls through to the router, which serves its own
+`lan` domain. The same name means a different address depending on which
+operating system asks.
 
-| repository          | path                                                          |
-| ------------------- | ------------------------------------------------------------- |
-| `bobbalisa_private` | `host_vars/acermagic.yml`, `host_vars/lisa-worktop.yml`       |
-| `bobbalisa_public`  | `roles/windows/*`, `roles/fileserver/*`, `README.md` (staged) |
-
-It gives `acermagic` an `SMB` listener on `tailscale0` so `lisa-worktop` can
-write a monthly Windows system image to it by name. The decision on
-2026-12-14 was that a laptop should not back up across the internet, which
-makes the whole thing moot.
-
-**It is not just moot, it widens exposure**, which is the reason to clear it
-deliberately rather than let it sit: `fileserver_hosts_allow` gains
-`100.64.0.0/10` and `fd7a:115c:a1e0::/48`, putting the file server's shares in
-reach of every `tailnet` node - `racknerd` included, which is the
-internet-facing host running the forge on 443. The file's own comment says as
-much and accepts it; the thing being accepted no longer buys anything.
-
-Nothing here has been reverted, because discarding somebody else's uncommitted
-work is not a thing to do unasked. The choice is to revert it, or to commit it
-to a branch and leave it parked.
-
-It was **staged** in `bobbalisa_public` until 2026-12-14, when `pre-commit`
-unstaged it: the hook stashes unstaged changes, and restoring the stash put
-everything back in the working tree, the additions included - so
-`roles/openbao/files/`, `roles/windows/tasks/image_backup.yml` and
-`roles/windows/templates/` now read as untracked. No content was lost, and the
-`git add` that staged them will need running again if it is kept.
+Nothing uses it today - the one thing on that laptop which addresses an estate
+host by name wants the `LAN` address and gets it. It is written down because
+the next thing that wants a `tailnet` address from `Windows` will look
+correct, answer, and answer wrongly, which is exactly the failure mode the
+split was built to end. The fix is an `NRPT` rule for `.lan` pointing at
+`100.100.100.100`, as a `windows_tailscale_resolver_domains` option mirroring
+the `Linux` role.
 
 ## Take `homelab`'s leftover Kubernetes routes out
 

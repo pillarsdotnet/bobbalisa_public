@@ -279,3 +279,129 @@ windows_tailscale_control_host: "racknerd"
 windows_tailscale_owner: "bob"
 windows_tailscale_key_expiration: "10m"
 windows_tailscale_hostname: "{{ inventory_hostname }}"
+
+# Whether to take the DNS configuration the tailnet pushes.
+#
+# FALSE, AND FALSE BY DEFAULT, which is the opposite of the Linux role's
+# tailscale_accept_dns - that one keeps upstream's default and is turned off
+# per host. The asymmetry is deliberate. Accepting the pushed configuration
+# hands the client the tailnet's base domain as a search suffix, so a bare
+# name resolves to a node's TAILNET address rather than its LAN one, and on
+# Windows there is no equivalent of the Linux resolver pin to put the
+# tailnet's own domains back in a scoped way. The estate's Windows nodes sit
+# on the LAN and address LAN hosts by short name, so the default that is
+# right for all of them is off.
+#
+# WHAT IT COST BEFORE IT WAS TURNED OFF: \\acermagic\<share> resolved to
+# 100.64.0.2 from lisa-worktop while the laptop was ten feet from the server,
+# and acermagic was given an SMB listener on its tailscale0 interface to
+# answer there - putting its shares in reach of every tailnet node, the
+# internet-facing forge host included - before anybody noticed the name was
+# the fault. Measured 2026-12-14; the listener was removed on 2026-12-15 and
+# this took its place.
+#
+# WHAT IT COSTS NOW: a bare .lan name - the suffix headscale_extra_records
+# answers with tailnet addresses - stops resolving on a Windows node. Nothing
+# in this estate asks one for a tailnet address by name. If something ever
+# does, the Windows answer is an NRPT rule rather than this variable.
+#
+# ENFORCED ON EVERY CONVERGE, not only at registration, for the same reason
+# the Linux role says so: "tailscale up" runs once, so a change here would
+# otherwise never reach a node that has already joined.
+windows_tailscale_accept_dns: false
+
+# ------------------------------------------------------------ system image --
+# Schedule a periodic bare-metal system image with wbadmin, written to an SMB
+# share. Off by default like every other feature of this role.
+#
+# WHY wbadmin AND NOT "Backup and Restore (Windows 7)": the control panel
+# applet is deprecated, has no command-line entry point, and keeps its
+# schedule where this role cannot read it. wbadmin.exe is present on Windows
+# 11 Home - checked on lisa-worktop, build 10.0.26300, 2026-12-14 - and
+# "wbadmin start backup" there accepts -backupTarget, -allCritical, -user and
+# -password, which is the whole interface this needs. The engine behind it is
+# the Block Level Backup Engine Service (wbengine), also present, Manual, and
+# started on demand by wbadmin itself.
+#
+# WHY TASK SCHEDULER AND NOT "wbadmin enable backup": that command exists here
+# too, and its own help says "Creates a DAILY backup schedule". There is no
+# monthly form of it. A scheduled task invoking "start backup" is the only way
+# to get any period other than a day.
+windows_image_backup_enabled: false
+
+# Where the image goes, as a UNC path to a share. wbadmin appends
+# "WindowsImageBackup\<COMPUTERNAME>\" itself, so this names the share and not
+# the folder inside it.
+#
+# ONE MACHINE PER SHARE. wbadmin keeps exactly one image per location and
+# overwrites the whole thing on every run, so two machines aimed at one share
+# destroy each other's only backup. See the fileserver role, whose shares are
+# named per account for this reason.
+windows_image_backup_target: ""
+
+# The account that may write to that share, and its password. On an SMB share
+# served by Samba this is a Samba account, not a Windows one.
+#
+# IT IS NOT GIVEN TO wbadmin, which on this edition refuses it. wbadmin
+# documents -user and -password for a remote share and then answers "the user
+# name or password is unexpected because the backup location is not a remote
+# shared folder" for every form of a UNC path - measured on lisa-worktop,
+# Windows 11 Home, 2026-12-14. The runner authenticates the SMB session with
+# "net use" first and calls wbadmin with no credentials at all, which works
+# because wbengine writes as SYSTEM and that is the session the task runs in.
+# See the long note in templates/windows-image-backup.ps1.j2.
+#
+# THE PASSWORD IS NOT PASSED TO THE SCHEDULED TASK EITHER. It is encrypted to
+# this machine with DPAPI at the LocalMachine scope and written beside the
+# runner script, which decrypts it at run time; the task definition under
+# C:\Windows\System32\Tasks carries no secret. Be precise about what that
+# buys: the file cannot be decrypted on another machine, so it survives being
+# copied off, but any administrator on THIS machine can decrypt it, and the
+# password is briefly an argument to net.exe while the session is set up.
+windows_image_backup_user: ""
+windows_image_backup_password: ""
+
+# When the image is taken: days of the month, and the time of day.
+#
+# MONTHLY IS A DELIBERATE CHOICE ABOUT A SLOW LINK rather than a view on how
+# much history is wanted. Measured from lisa-worktop to acermagic on
+# 2026-12-14: 2 GiB written to the share in 267 s, which is 7.7 MiB/s or
+# 61 Mbit/s, so a 150 GiB image takes about 5.6 hours. Both ends of that path
+# are on wifi through the same access point, so every byte crosses the radio
+# twice and the two halves contend with each other; a cable into acermagic's
+# enp2s0 is the fix, and it is already flagged in that host's fileserver
+# notes. Until then a nightly image would be running most of every night.
+windows_image_backup_days_of_month: "1"
+windows_image_backup_time: "01:00"
+
+# A ONE-OFF EXTRA RUN, as "YYYY-MM-DDTHH:MM:SS". Empty means none.
+#
+# This exists because a schedule that has never fired is not a backup: the
+# first run is the one that proves the credential, the share and the engine
+# all work together, and waiting a month to find out is the wrong way round.
+# An expired one-off trigger is inert, so it can be left here or cleared once
+# it has fired.
+windows_image_backup_first_run_at: ""
+
+# How long the task is allowed to take before Task Scheduler kills it.
+#
+# PT12H against a measured 5.6 hours, which is deliberate headroom rather than
+# a guess: the figure above was taken on an idle network, and the run competes
+# with whatever else is using the access point. A limit that cuts a run short
+# is worse than no limit, because wbadmin has already overwritten the previous
+# image by then - see the note in tasks/image_backup.yml.
+windows_image_backup_execution_time_limit: "PT12H"
+
+# Where the runner script, the encrypted credential and the logs live. The
+# role restricts this directory to SYSTEM and Administrators and stops it
+# inheriting the permissions of its parent, which on ProgramData grants
+# ordinary users write access to new content.
+windows_image_backup_state_dir: 'C:\ProgramData\bobbalisa'
+
+# Logs kept, newest first. One per run, so twelve is a year of monthly images.
+windows_image_backup_log_keep: 12
+
+# The task's name and the folder it lives in. The folder keeps it out of the
+# top-level list, where it would sit among Microsoft's own tasks.
+windows_image_backup_task_name: "System image"
+windows_image_backup_task_path: '\Bobbalisa'

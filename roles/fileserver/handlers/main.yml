@@ -4,10 +4,14 @@
     name: "smbd.service"
     state: "restarted"
 
+# Skipped where nmbd is off. Without the condition a configuration change
+# notifies a restart of a daemon that cannot start, and the play fails on a
+# host that is working exactly as configured.
 - name: "Restart the NetBIOS name server"
   ansible.builtin.systemd_service:
     name: "nmbd.service"
     state: "restarted"
+  when: "fileserver_netbios | bool"
 
 - name: "Restart WS-Discovery"
   ansible.builtin.systemd_service:
