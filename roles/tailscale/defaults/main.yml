@@ -84,11 +84,12 @@ tailscale_resolver_interface: "tailscale0"
 
 # Where the NetworkManager dispatcher script goes, and the one case the unit's
 # own dependencies cannot see: NetworkManager reconfiguring a link without
-# restarting itself. The unit is Type=oneshot with RemainAfterExit, so it still
-# reads "active" while the runtime pin it set is gone - see the script for what
-# that measured like. Installed only where the dispatcher directory already
-# exists, because a host with no NetworkManager has nothing to answer the
-# event and should not be given the directory as though it had.
+# restarting itself. The unit carried RemainAfterExit until 2026-12-14, which
+# made it read "active" while the runtime pin it had set was already gone; it
+# is a plain oneshot now and the script watches for the wipe itself - see the
+# script for what that measured like. Installed only where the dispatcher
+# directory already exists, because a host with no NetworkManager has nothing
+# to answer the event and should not be given the directory as though it had.
 tailscale_resolver_dispatcher_file: "/etc/NetworkManager/dispatcher.d/50-tailscale-resolver"
 
 # How long the script keeps watching after it applies the pin, in seconds.
