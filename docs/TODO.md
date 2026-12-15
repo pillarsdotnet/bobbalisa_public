@@ -298,16 +298,26 @@ again and each cycle stranded a `libusb` context per USB-capable backend.
 Hoisting it to function scope is the whole patch. What is left is
 follow-through, and the first item is the one with a trap in it.
 
-- **Take the bandage off, but not yet.** `printing_airsane_limit_nofile` is
-  65536 against the package's 1024, and its comment still says the leak is
-  unfixed. Lower it only once every host runs the rebuilt package: a host
-  still on the old one gets twelve reloads out of 1024.
+- **Take the bandage off. The precondition is met.**
+  `printing_airsane_limit_nofile` is 65536 and its comment still says the leak
+  is unfixed. `acermagic` is the only host that installs this package and it
+  runs the rebuilt one as of 2026-12-15, so there is no host left to strand.
+  Two things to fix while in there: that comment, and its claim that 524288 is
+  the value the package already ships - the package sets no `LimitNOFILE` at
+  all, and 524288 is `systemd`'s own default hard limit.
   `printing_airsane_restart` stays on its own merits.
-- **Report it upstream, twice.** `debian/patches` carries `Forwarded:
-not-yet`. The `AirSane` report is the patch itself; the `sane-backends`
-  report is the real fault, since `sane_exit()` demonstrably runs and the
-  descriptors outlive it. Neither has been filed, and filing them needs an
-  account rather than a converge.
+- **One upstream report is filed and one is blocked.** The `sane-backends`
+  fault was already reported - [issue 788][sane-788], open since 2024-12-27 -
+  so what went there on 2026-12-15 is a comment confirming it still happens in
+  1.4.0 and what it costs a daemon rather than a test loop. The `AirSane`
+  report has not been filed: `gh auth status` answers `HTTP 401`, the token in
+  this workstation's keyring is dead, `acermagic` has no copy at the path
+  recorded for it, and 1Password is signed out. A fine-grained token has to be
+  minted in a browser. The draft is written and offers a pull request as the
+  alternative, which is the better offer now that the patch exists.
+
+[sane-788]: https://gitlab.com/sane-project/backends/-/issues/788
+
 - **One socket a reload still leaks**, down from 75 descriptors. Measured as
   sockets going 10 to 11 across a reload with `eventfd` and `timerfd` both
   flat, so it is not the `libusb` pair and not the same bug. At one a reload
@@ -337,7 +347,14 @@ through `printing_airsane_debug`:
 
 Before, 74 of each 75 were an `eventfd` and a `timerfd` in 37 pairs - what a
 `libusb` context holds, and close to the number of USB-capable backends in
-that list. After, both sit unchanged at their at-rest counts.
+that list: 43 of the 77 link against it. After, both sit unchanged at their
+at-rest counts.
+
+That `after` column was measured twice - against a package built on the
+workstation, and again against the one `CI` published, installed from the
+registry the ordinary way. The second run read 120 at rest and 121, 122, 123,
+with the scanner still listed on the web interface and the `eSCL` endpoint
+answering 200.
 
 The journal settles the mechanism rather than inferring it. Before:
 
