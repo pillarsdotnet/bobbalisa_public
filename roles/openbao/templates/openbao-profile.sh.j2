@@ -9,3 +9,10 @@
 # and unsealing are done by a person, from whatever account they logged in as.
 BAO_ADDR="{{ openbao_cli_addr }}"
 export BAO_ADDR
+{% if openbao_break_glass_enabled %}
+
+# Where openbao-generate-root-token looks for the unauthenticated endpoints. It
+# defaults to the same value, so this only matters where the port was moved.
+OPENBAO_BREAK_GLASS_ADDR="http://{{ openbao_break_glass_address }}"
+export OPENBAO_BREAK_GLASS_ADDR
+{% endif %}

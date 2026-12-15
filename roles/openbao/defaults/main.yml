@@ -194,3 +194,32 @@ openbao_cli_addr: >-
 # openbao_enabled goes false, so a decommissioned host stops pointing its CLI
 # at a service that is no longer there.
 openbao_profile_file: "/etc/profile.d/openbao.sh"
+
+# BREAK GLASS: how to get a root token back once the last one is revoked.
+#
+# This estate keeps NO root token. That is the right posture and it has a
+# catch: "bao operator generate-root" cannot restore one. The 2.7.3 CLI speaks
+# only to sys/generate-root-token, which requires a token for every subcommand
+# including -generate-otp and -decode, so the command that exists to replace a
+# lost root token refuses to run without one. Measured on racknerd 2026-12-14,
+# all three return 403.
+#
+# What still works is the older unauthenticated pair, sys/generate-root/
+# {attempt,update}, which the shares alone authenticate. OpenBao disables those
+# by default - they answer 405 - because anyone who can reach them can cancel
+# somebody else's attempt (CVE-2026-5807). Turning them on is per listener, and
+# MEASURED NOT TO BE RELOAD-APPLIED: a SIGHUP reprocesses audit devices and TLS
+# but leaves this alone, so it takes a restart, which seals a shamir instance.
+#
+# Hence a SEPARATE LISTENER rather than the flag on the main one. It binds
+# loopback with no TLS, so the opening is reachable only by someone already on
+# this host, and the address clients use keeps the endpoints shut. Someone with
+# a shell here still needs the threshold of shares, which live in 1Password and
+# never on the host.
+#
+# Leaving it on costs one listener and lets /usr/local/bin/
+# openbao-generate-root-token run whenever it is needed. Turning it off is
+# safer still and makes break-glass a restart-and-unseal job: the script says
+# so, and says what to flip, when it finds the endpoints shut.
+openbao_break_glass_enabled: false
+openbao_break_glass_address: "127.0.0.1:8250"

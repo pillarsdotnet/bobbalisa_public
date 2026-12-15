@@ -33,6 +33,31 @@
         quiet: true
       when: "openbao_seal == 'transit'"
 
+    # A TRANSIT SEAL CANNOT BE CONVERGED IN ONE PASS, and pretending otherwise
+    # deadlocks. "bao server -test-verify-only" does not merely parse the file:
+    # with a transit seal it OPENS THE SEAL, which means a live PUT to
+    # transit/encrypt on the seal server. The service start needs the same
+    # thing. Neither can succeed before the token exists, and the token cannot
+    # be delivered before this role has made the directory it goes in - so the
+    # first pass installs and configures, roles/openbao_transit delivers, and
+    # the second pass validates and starts.
+    #
+    # Measured on homelab 2026-12-14: a first pass without this gate failed at
+    # the validator with "Error configuring seal transit: 403 permission
+    # denied", which reads like a policy mistake rather than an ordering one.
+    - name: "Find out whether the seal token has arrived yet"
+      ansible.builtin.stat:
+        path: "{{ openbao_transit_token_file }}"
+      register: "openbao_transit_token_state"
+      when: "openbao_seal == 'transit'"
+      changed_when: false
+
+    - name: "Settle whether this instance can be opened at all yet"
+      ansible.builtin.set_fact:
+        openbao_sealable: >-
+          {{ openbao_seal != 'transit'
+             or (openbao_transit_token_state.stat.exists | default(false)) }}
+
     - name: "Refuse to answer on a routable address without TLS"
       # The credential this service issues is a bearer token. In cleartext it
       # is replayable by anybody between the client and the port, which on a
@@ -236,6 +261,19 @@
         - "Let systemd reread the OpenBao units"
         - "Restart OpenBao"
 
+    # Installed whether or not the break-glass listener is open, because the
+    # script's most useful output is the one it prints when the endpoints are
+    # shut: what to flip, and what that costs. 0755 and root-owned, and it
+    # needs no privilege to run - generate-root is authenticated by the shares,
+    # not by a token or by uid.
+    - name: "Install the way back from a revoked root token"
+      ansible.builtin.copy:
+        src: "openbao-generate-root-token"
+        dest: "/usr/local/bin/openbao-generate-root-token"
+        owner: "root"
+        group: "root"
+        mode: "0755"
+
     - name: "Tell an interactive shell where the API is"
       # Not notified to anything: the running service takes its address from
       # openbao.hcl, and this file only spares a person at the terminal from
@@ -251,7 +289,9 @@
     # store. See openbao_validate_dir in defaults for why checking the real
     # file cannot work while the service is running.
     - name: "Check the configuration against throwaway storage"
-      when: "openbao_validate_config | bool"
+      when:
+        - "openbao_validate_config | bool"
+        - "openbao_sealable | bool"
       block:
         - name: "Make somewhere to check it"
           ansible.builtin.file:
@@ -321,13 +361,40 @@
       when: "openbao_ufw_from | length > 0"
 
     - name: "Start OpenBao at boot"
+      # enabled either way, started only when the seal can be opened: a
+      # transit-sealed instance with no token fails at startup exactly as the
+      # validator does, and a failed unit on a first pass is noise that hides
+      # the one thing actually missing.
       ansible.builtin.systemd_service:
         name: "openbao"
         enabled: true
-        state: "started"
+        state: "{{ 'started' if openbao_sealable | bool else omit }}"
+
+    # "systemctl --failed" is where breakage on this fleet is meant to surface,
+    # so an instance that is deliberately not running must not sit in it. A
+    # failed state survives both the stop and the next converge, and the same
+    # lesson is recorded against minissdpd in roles/sources.
+    - name: "Clear the failed state a premature start leaves behind"
+      ansible.builtin.command:
+        cmd: "systemctl reset-failed openbao.service"
+      changed_when: false
+      failed_when: false
+      when: "not openbao_sealable | bool"
+
+    - name: "Say what the seal is still waiting for"
+      ansible.builtin.debug:
+        msg: >-
+          OpenBao is installed and configured here and NOT running: its seal is
+          "transit" and {{ openbao_transit_token_file }} does not exist yet.
+          Run openbao.yml against the seal server, which mints a token scoped to
+          this host's key and writes it to that path, then converge this host
+          again.
+      when: "not openbao_sealable | bool"
 
     # Before the probe: a restart seals a Shamir instance, and the probe below
     # is what reports that, so the handler must have run by now.
+    # No "when" here, and that is not an oversight: meta tasks ignore
+    # conditionals. Flushing when nothing was notified costs nothing anyway.
     - name: "Flush the reload before asking the instance how it is"
       ansible.builtin.meta: "flush_handlers"
 
@@ -346,6 +413,7 @@
       retries: 5
       delay: 2
       until: "openbao_health.status is defined"
+      when: "openbao_sealable | bool"
       # A GET of the health endpoint changes nothing, so run it under --check
       # as well. Skipped, it leaves openbao_health without a status and the
       # two report tasks below fail on the conditional rather than the task.
@@ -376,6 +444,67 @@
           that is not audited is worse than a read refused.
       when: "openbao_health.status | default(0) == 501"
 
+    # The one option this role can write and NOT make true. Everything else in
+    # openbao.hcl is picked up by the reload the config task notifies;
+    # disable_unauthed_generate_root_endpoints is not, measured on 2.7.3, so a
+    # host can sit with break-glass configured and shut and nobody the wiser
+    # until the morning somebody needs it. Hence a probe of the running
+    # instance rather than trust in the file.
+    - name: "Ask whether the break-glass listener is actually up"
+      ansible.builtin.uri:
+        url: "http://{{ openbao_break_glass_address }}/v1/sys/generate-root/attempt"
+        method: "GET"
+        status_code: [200, 403, 405]
+        timeout: 5
+      register: "openbao_break_glass_probe"
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      # BOTH DIRECTIONS, and the second one is the one that bites. Turning the
+      # option OFF is just as unapplied by a reload as turning it on, so a
+      # converge that sets it false rewrites the file and leaves the listener
+      # bound - the config then says shut and the port answers. That drift was
+      # unwatched until 2026-12-14, because this probe used to be gated on the
+      # option being true.
+      when: "openbao_sealable | bool"
+
+    - name: "Say that break-glass needs a restart nobody has done yet"
+      ansible.builtin.debug:
+        msg: >-
+          Break-glass is configured here and NOT live: the listener option is
+          not applied on reload, so {{ openbao_break_glass_address }} stays
+          shut until OpenBao restarts. The restart is yours to pick the moment
+          for, because it SEALS this instance{{ ' and every host this one
+          unseals' if openbao_transit_clients | default([]) | length > 0
+          else '' }}: "systemctl restart openbao", then "bao operator unseal"
+          with the threshold of shares. Until then
+          openbao-generate-root-token has no way in.
+      when:
+        - "openbao_break_glass_enabled | bool"
+        - "openbao_sealable | bool"
+        # The probe, not just the variable. Without this the host that has
+        # break-glass working correctly is told every run that it does not.
+        - "openbao_break_glass_probe.status | default(0) not in [200, 403, 405]"
+
+    - name: "Say that break-glass is still open after being turned off"
+      ansible.builtin.debug:
+        msg: >-
+          Break-glass is turned OFF here and still LIVE:
+          {{ openbao_break_glass_address }} answered
+          {{ openbao_break_glass_probe.status | default(0) }}, because removing
+          the listener is no more reload-applied than adding it was. The
+          unauthenticated sys/generate-root endpoints stay reachable to anybody
+          with a shell on this host until OpenBao restarts - which SEALS this
+          instance{{ ' and every host this one unseals' if
+          openbao_transit_clients | default([]) | length > 0 else '' }} and
+          needs the threshold of shares to come back. The configuration is
+          already right, so nothing further converges: this is a restart
+          waiting for a moment somebody picks.
+      when:
+        - "not openbao_break_glass_enabled | bool"
+        - "openbao_sealable | bool"
+        - "openbao_break_glass_probe.status | default(0) in [200, 403, 405]"
+
     - name: "Say that it came back sealed"
       ansible.builtin.debug:
         msg: >-
@@ -404,6 +533,11 @@
         enabled: false
         state: "stopped"
       when: "openbao_installed.stat.exists"
+
+    - name: "Take away the way back to a service that is gone"
+      ansible.builtin.file:
+        path: "/usr/local/bin/openbao-generate-root-token"
+        state: "absent"
 
     - name: "Stop pointing the CLI at a service that is gone"
       ansible.builtin.file:

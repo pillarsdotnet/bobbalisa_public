@@ -1,0 +1,424 @@
+#!/bin/bash
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+# Managed by ansible (roles/openbao). Mint a root token from the unseal shares,
+# on a host whose root token was revoked - which is the state this estate keeps
+# deliberately. See docs and roles/openbao/defaults/main.yml.
+#
+# WHY NOT JUST "bao operator generate-root": because it cannot work here. The
+# 2.7.3 CLI talks only to sys/generate-root-token, which REQUIRES A TOKEN - not
+# only for -status but for -generate-otp and -decode too, each of which fetches
+# status before doing anything local. Measured on racknerd 2026-12-14: all
+# three answer "403 permission denied" with no token, so the one command whose
+# purpose is to replace a lost root token cannot be run without one.
+#
+# The way in is the older unauthenticated pair, sys/generate-root/{attempt,
+# update}, which this script drives with curl. Those are disabled by default
+# (they answer 405) and are turned on per listener by
+# disable_unauthed_generate_root_endpoints - MEASURED NOT TO BE RELOAD-APPLIED,
+# so it takes a restart, which seals a shamir instance. That is why this script
+# does not edit the configuration itself: see the message it prints when the
+# endpoint is shut.
+
+set -euo pipefail
+
+readonly SELF="${0##*/}"
+ADDR="${OPENBAO_BREAK_GLASS_ADDR:-http://127.0.0.1:8250}"
+CONFIG="${OPENBAO_CONFIG:-/etc/openbao/openbao.hcl}"
+# Overridable so the restart path can be exercised against a throwaway
+# instance. Nothing in normal use should set it.
+UNIT="${OPENBAO_UNIT:-openbao}"
+RESTART="auto"
+ASSUME_YES=0
+UNSEAL_TRIES=10
+ATTEMPT_STARTED=0
+ATTEMPT_DONE=0
+
+die() { printf '%s: %s\n' "$SELF" "$*" >&2; exit 1; }
+say() { printf '%s\n' "$*" >&2; }
+
+usage() {
+    cat >&2 <<USAGE
+Usage: $SELF [-a ADDRESS] [-r | -n] [-y]
+
+Mints a new root token from the unseal shares. Needs NO EXISTING TOKEN: the
+shares are the whole authentication. It asks for sudo only to restart OpenBao,
+and only when that is what opens the endpoints.
+
+  -a ADDRESS  API address carrying the unauthenticated generate-root endpoints.
+              Default $ADDR, or \$OPENBAO_BREAK_GLASS_ADDR.
+  -r          Restart OpenBao even if the endpoints already answer.
+  -n          Never restart; report and stop instead.
+  -y          Do not ask before restarting.
+
+The listener option that opens those endpoints is not applied on reload, so
+when it is configured and not live this restarts OpenBao and unseals it (up to
+$UNSEAL_TRIES shares) before going on. A RESTART SEALS A SHAMIR INSTANCE, and
+any host this one unseals with it, so it is not done silently and not done
+when it would not help.
+
+You will be asked for unseal key shares, one at a time, hidden. Nothing is
+written to disk and no share is ever passed as an argument.
+USAGE
+    exit "${1:-2}"
+}
+
+while getopts ':a:rnyh' opt; do
+    case "$opt" in
+        a) ADDR="$OPTARG" ;;
+        r) RESTART="always" ;;
+        n) RESTART="never" ;;
+        y) ASSUME_YES=1 ;;
+        h) usage 0 ;;
+        *) usage ;;
+    esac
+done
+shift $((OPTIND - 1))
+[ $# -eq 0 ] || usage
+readonly ADDR CONFIG UNIT RESTART ASSUME_YES UNSEAL_TRIES
+
+command -v curl >/dev/null || die "curl is not installed"
+command -v python3 >/dev/null || die "python3 is not installed"
+
+# Cancel a half-finished attempt on the way out, however we leave. An attempt
+# left in progress blocks the next one, and its nonce is useless to anybody who
+# does not hold the OTP this process is about to forget.
+cleanup() {
+    if [ "$ATTEMPT_STARTED" = 1 ] && [ "$ATTEMPT_DONE" = 0 ]; then
+        say ""
+        say "Cancelling the unfinished attempt."
+        curl -sS -X DELETE "$ADDR/v1/sys/generate-root/attempt" >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup EXIT INT TERM
+
+api() {
+    local method="$1" path="$2"
+    curl -sS -X "$method" "$ADDR/v1/$path"
+}
+
+# --- is the endpoint open, and would a restart open it? --------------------
+
+probe_endpoint() {
+    # curl prints 000 itself when it cannot connect, so no fallback value here:
+    # a second one appended to it and reported "HTTP 000000".
+    curl -sS -o /dev/null -w '%{http_code}' \
+        "$ADDR/v1/sys/generate-root/attempt" 2>/dev/null || true
+}
+
+# "sealed", "unsealed", or "down" when nothing is answering yet.
+seal_state() {
+    local body
+    body="$(curl -sS --max-time 5 "$ADDR/v1/sys/seal-status" 2>/dev/null)" || { echo down; return; }
+    printf '%s' "$body" | python3 -c '
+import json, sys
+try:
+    print("sealed" if json.load(sys.stdin).get("sealed", True) else "unsealed")
+except Exception:
+    print("down")
+' 2>/dev/null || echo down
+}
+
+configured_for_break_glass() {
+    sudo grep -Eqs \
+        "disable_unauthed_generate_root_endpoints[[:space:]]*=[[:space:]]*false" \
+        "$CONFIG"
+}
+
+restart_and_unseal() {
+    local reply tries=0 waited=0
+
+    say ""
+    say "OpenBao is about to be RESTARTED, which seals it until the shares are"
+    say "typed back in. While it is sealed, every transit-sealed host pointed at"
+    say "this one cannot unseal either."
+    if [ "$ASSUME_YES" != 1 ]; then
+        printf 'Restart %s now? [y/N] ' "$UNIT" >&2
+        read -r reply < /dev/tty || die "no answer, and \"set -e\" would otherwise end this in silence"
+        case "$reply" in
+            [yY]*) ;;
+            *) die "left the service alone" ;;
+        esac
+    fi
+
+    sudo systemctl restart "$UNIT" || die "the restart failed; see 'systemctl status $UNIT'"
+
+    # The listener takes a moment to bind, and answers while still sealed.
+    while [ "$(seal_state)" = down ]; do
+        waited=$((waited + 1))
+        [ "$waited" -le 30 ] || die "OpenBao did not come back on $ADDR after the restart"
+        sleep 1
+    done
+
+    # A transit-sealed instance unseals itself, so this loop may run zero times.
+    # A shamir one wants one share per pass, and bao prompts for each with the
+    # key hidden - which is why no share passes through this script.
+    while [ "$(seal_state)" = sealed ]; do
+        tries=$((tries + 1))
+        if [ "$tries" -gt "$UNSEAL_TRIES" ]; then
+            die "still sealed after $UNSEAL_TRIES attempts; giving up rather than sitting at a prompt"
+        fi
+        say ""
+        say "Sealed. Unseal attempt $tries of $UNSEAL_TRIES:"
+        # NOT redirected: bao writes its "Unseal Key (will be hidden):" prompt
+        # to standard output, so sending that to /dev/null leaves a person
+        # staring at a silent terminal. The status table it prints afterwards
+        # is worth seeing anyway - it counts the progress toward the threshold.
+        bao operator unseal -address="$ADDR" || say "that share was not accepted"
+    done
+    say ""
+    say "Unsealed."
+}
+
+code="$(probe_endpoint)"
+
+# Restarting when it would not help is not a no-op: it seals the instance and
+# costs a round of shares. So it happens when the endpoints are shut AND the
+# configuration carries the option that opens them - without that second test,
+# a host that never had break-glass configured would be sealed, unsealed by
+# hand, and only then told the endpoints are still shut.
+if [ "$RESTART" = always ] || { [ "$code" != 200 ] && [ "$RESTART" != never ] && configured_for_break_glass; }; then
+    [ -t 0 ] || die "a restart needs a terminal: the unseal prompts for each share"
+    if [ "$code" = 200 ]; then
+        # Not "[ ... ] && say", which returns non-zero when false and would end
+        # the script under "set -e".
+        say "The endpoints already answer; restarting anyway because -r was given."
+    fi
+    restart_and_unseal
+    code="$(probe_endpoint)"
+fi
+
+if [ "$code" != 200 ]; then
+    case "$code" in
+        000|"") say "Nothing is listening at $ADDR, so the break-glass listener is not configured here." ;;
+        *) say "The unauthenticated generate-root endpoints are shut at $ADDR (HTTP $code)." ;;
+    esac
+    cat >&2 <<SHUT
+
+They are off by default, and the listener option that opens them is NOT applied
+on reload, so opening them restarts OpenBao - which seals a shamir instance and
+needs the threshold of shares to reopen. This script performs that restart once
+the option is in the configuration, but putting it there is Ansible's job:
+
+  1. set   openbao_break_glass_enabled: true   in host_vars/$(hostname -s).yml
+  2. ansible-playbook setup.yml --limit $(hostname -s) --tags openbao
+  3. run this script again - it offers the restart, then the unseal
+
+The listener it adds is loopback-only and carries no TLS, so the opening is
+reachable only by someone already on this host - who still needs the shares.
+SHUT
+    exit 3
+fi
+
+# Everything above reports on the host, or restarts it with a question first.
+# Everything below needs somebody at a keyboard holding shares.
+[ -t 0 ] || die "refusing to run without a terminal: shares are typed, not piped"
+
+# --- what state is the instance in? ----------------------------------------
+
+seal_status="$(api GET sys/seal-status)" || die "could not read seal-status from $ADDR"
+
+read -r initialized sealed threshold shares recovery <<EOF
+$(printf '%s' "$seal_status" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print(
+    str(d.get("initialized", False)).lower(),
+    str(d.get("sealed", True)).lower(),
+    d.get("t", 0),
+    d.get("n", 0),
+    str(d.get("recovery_seal", False)).lower(),
+)
+')
+EOF
+
+[ "$initialized" = true ] || die "this instance is not initialised: there is no root token to replace"
+if [ "$sealed" = true ]; then
+    die "this instance is sealed. Unseal it first ('bao operator unseal', $threshold times), then run this again"
+fi
+
+# An auto-unsealed instance has no unseal shares at all - what it has is
+# RECOVERY shares, which are what generate-root consumes there. Saying which is
+# not cosmetic: they are different secrets, kept in different places.
+if [ "$recovery" = true ]; then
+    kind="recovery key share"
+else
+    kind="unseal key share"
+fi
+
+say "$ADDR: $threshold of $shares ${kind}s needed."
+
+# --- clear any attempt already in progress ---------------------------------
+
+started="$(api GET sys/generate-root/attempt | python3 -c '
+import json, sys
+print(str(json.load(sys.stdin).get("started", False)).lower())
+')"
+
+if [ "$started" = true ]; then
+    say ""
+    say "An attempt is already in progress. Its one-time password belongs to whoever"
+    say "started it, and this script cannot finish somebody else's attempt."
+    printf 'Cancel it and start over? [y/N] ' >&2
+    read -r reply < /dev/tty || die "no answer, and the attempt was left alone"
+    case "$reply" in
+        [yY]*) api DELETE sys/generate-root/attempt >/dev/null ;;
+        *) die "left the attempt in place" ;;
+    esac
+fi
+
+# --- start one -------------------------------------------------------------
+
+attempt="$(api PUT sys/generate-root/attempt)" || die "could not start an attempt"
+ATTEMPT_STARTED=1
+
+read -r nonce otp_length <<EOF
+$(printf '%s' "$attempt" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print(d.get("nonce", ""), d.get("otp_length", 0))
+')
+EOF
+[ -n "$nonce" ] || die "the server started an attempt without a nonce"
+
+# The OTP never reaches a variable this script exports, an argument, or the
+# disk. It goes from here into the decode on standard input and nowhere else.
+otp="$(printf '%s' "$attempt" | python3 -c '
+import json, sys
+sys.stdout.write(json.load(sys.stdin).get("otp", ""))
+')"
+[ -n "$otp" ] || die "the server started an attempt without a one-time password"
+
+# --- feed it the shares -----------------------------------------------------
+
+encoded=""
+i=1
+while [ "$i" -le "$threshold" ]; do
+    # "read -rsp", not printf-then-read: read disables the echo BEFORE it
+    # writes the prompt, which closes the window where a share typed quickly
+    # enough still appears on screen. Measured on 2026-12-14 with a driver that
+    # answered instantly - the second share echoed in full.
+    IFS= read -rsp "$(printf '%s %d of %d (hidden): ' "$kind" "$i" "$threshold")" share < /dev/tty \
+        || die "end of input with $((threshold - i + 1)) share(s) still to go"
+    printf '\n' >&2
+    if [ -z "$share" ]; then
+        say "empty - try again"
+        continue
+    fi
+
+    # The share goes to curl on standard input. Passing it as an argument would
+    # put it in /proc/*/cmdline for every user on the host to read.
+    response="$(printf '%s\n%s\n' "$share" "$nonce" | python3 -c '
+import json, sys
+share = sys.stdin.readline().rstrip("\n")
+nonce = sys.stdin.readline().rstrip("\n")
+sys.stdout.write(json.dumps({"key": share, "nonce": nonce}))
+' | curl -sS -X PUT --data @- "$ADDR/v1/sys/generate-root/update")" || die "the update call failed"
+    unset share
+
+    errors="$(printf '%s' "$response" | python3 -c '
+import json, sys
+print("; ".join(json.load(sys.stdin).get("errors", [])))
+')"
+    if [ -n "$errors" ]; then
+        say "rejected: $errors"
+        continue
+    fi
+
+    read -r progress complete <<EOF
+$(printf '%s' "$response" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print(d.get("progress", 0), str(d.get("complete", False)).lower())
+')
+EOF
+
+    if [ "$complete" = true ]; then
+        encoded="$(printf '%s' "$response" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+sys.stdout.write(d.get("encoded_token") or d.get("encoded_root_token") or "")
+')"
+        ATTEMPT_DONE=1
+        break
+    fi
+
+    say "accepted: $progress of $threshold"
+    i=$((i + 1))
+done
+
+[ -n "$encoded" ] || die "the attempt finished without returning a token"
+
+# --- decode -----------------------------------------------------------------
+#
+# The token comes back XORed with the one-time password. Which encoding each
+# side uses has moved between releases - the CLI help calls the password
+# "base64-encoded" while implementations have treated it as raw bytes - so
+# rather than hard-code a guess, this tries each combination and keeps the one
+# whose output actually looks like a token. A wrong key yields noise, so at
+# most one candidate can pass.
+
+token="$(printf '%s\n%s\n%s\n' "$encoded" "$otp" "$otp_length" | python3 -c '
+import base64, re, sys
+
+encoded = sys.stdin.readline().strip()
+otp = sys.stdin.readline().strip()
+otp_length = int(sys.stdin.readline().strip() or 0)
+
+def b64(value):
+    for decoder in (base64.b64decode, base64.urlsafe_b64decode):
+        for candidate in (value, value + "=" * (-len(value) % 4)):
+            try:
+                return decoder(candidate)
+            except Exception:
+                continue
+    return None
+
+# The server says how long the password is. If that matches the string it sent,
+# the string IS the key; otherwise it is an encoding of the key.
+keys = []
+if otp_length and len(otp) == otp_length:
+    keys.append(otp.encode())
+decoded_key = b64(otp)
+if decoded_key:
+    keys.append(decoded_key)
+if not keys:
+    keys = [otp.encode()]
+
+body = b64(encoded)
+if body is None:
+    sys.exit("the encoded token is not base64")
+
+plausible = re.compile(r"^[A-Za-z0-9]+\.[A-Za-z0-9_-]{15,}$|^[A-Za-z0-9_-]{20,}$")
+found = []
+for key in keys:
+    if len(key) != len(body):
+        continue
+    guess = bytes(a ^ b for a, b in zip(body, key)).decode("ascii", "replace")
+    if plausible.match(guess) and guess not in found:
+        found.append(guess)
+
+if not found:
+    sys.exit("could not decode the token: no candidate decoding produced a token-shaped value")
+if len(found) > 1:
+    sys.exit("ambiguous decoding - refusing to guess which is the token")
+sys.stdout.write(found[0])
+')" || die "$(printf 'decode failed. The attempt completed, so the token exists but is unreadable here.\nEncoded token: %s\nRun "bao operator generate-root -decode" with the one-time password if you still have it.' "$encoded")"
+
+unset otp encoded
+
+# --- hand it over -------------------------------------------------------------
+
+cat >&2 <<NOTE
+
+A new root token now exists. It has no expiry and every capability, and it is
+in this terminal's scrollback.
+
+  Use it:    export VAULT_TOKEN=... (the collection reads VAULT_, not BAO_)
+  Revoke it: bao token revoke -self
+
+Revoke it as soon as the work is done. The audit device recorded that this
+token was created; it records the value only as an HMAC, so the log cannot give
+it back to you - and nothing else stores it either.
+NOTE
+
+printf '%s\n' "$token"

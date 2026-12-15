@@ -19,6 +19,12 @@
   ansible.builtin.systemd_service:
     name: "openbao"
     state: "restarted"
+  # NOT ON AN INSTANCE THAT CANNOT OPEN ITS SEAL. "reloaded" and "restarted"
+  # both START a stopped unit, so a notified handler on a transit-sealed host
+  # whose token has not arrived fails with "Job for openbao.service failed" -
+  # which says nothing about the token being the thing missing. Undefined on
+  # the teardown path, hence the default.
+  when: "openbao_sealable | default(true) | bool"
 
 # A HUP, NOT A RESTART. OpenBao rereads its certificates on SIGHUP and stays
 # unsealed; a restart would seal it, so a certificate renewing every sixty days
@@ -27,3 +33,9 @@
   ansible.builtin.systemd_service:
     name: "openbao"
     state: "reloaded"
+  # NOT ON AN INSTANCE THAT CANNOT OPEN ITS SEAL. "reloaded" and "restarted"
+  # both START a stopped unit, so a notified handler on a transit-sealed host
+  # whose token has not arrived fails with "Job for openbao.service failed" -
+  # which says nothing about the token being the thing missing. Undefined on
+  # the teardown path, hence the default.
+  when: "openbao_sealable | default(true) | bool"
