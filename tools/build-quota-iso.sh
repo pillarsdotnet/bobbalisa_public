@@ -40,7 +40,8 @@ Usage: $PROGRAM --uuid UUID --output FILE [options]
   --label TEXT       What to call the target on the console. Default: the UUID.
   --kernel VERSION   Kernel to ship. Default: the running one.
   --lvm              Include lvm and activate volume groups before looking.
-  --module NAME      A kernel module to load, in dependency order; repeatable.
+  --module NAME      A kernel module to load; repeatable. Dependencies come
+                     along in load order, so name only what you want.
                      Only needed for a driver this kernel builds as a module.
   --firmware WHICH   bios, uefi or both. Default: both.
   --help             This.
@@ -53,8 +54,8 @@ Examples:
 
   # A machine whose root is ext4 on LVM across four NVMe drives, booting UEFI.
   $PROGRAM --uuid ceefb970-... --output server.iso --lvm \\
-      --module nvme-keyring --module nvme-auth --module nvme-core \\
-      --module nvme --label 'the home server, /dev/mapper/lab-root'
+      --module nvme --module parport_serial \\
+      --label 'the home server, /dev/mapper/lab-root'
 USAGE
 }
 
@@ -146,23 +147,49 @@ done < <(
 # busybox is addressed by the name it is called as, so each applet needs its
 # own link. Named explicitly: a blanket "busybox --install" would also shadow
 # the e2fsprogs binaries above with busybox's own cut-down versions.
+# stty, reboot, setsid and cttyhack earn their place:
+#   * stty sets the baud on a serial port that is NOT a registered console.
+#     The kernel configures the console's port and leaves the other at its
+#     default, so without this the second header emits garbage at 115200.
+#   * reboot backs up the sysrq trigger when quota=reboot is given. sysrq has
+#     always done the work, which is exactly why a missing fallback would not
+#     have been noticed until the day sysrq was unavailable.
+#   * setsid and cttyhack give quota=manual a shell with a controlling
+#     terminal, so job control works instead of "can't access tty".
 for applet in sh ash mount umount sleep echo cat grep sed tee mkdir ls dmesg \
-    poweroff sync insmod printf; do
+    poweroff reboot sync insmod printf stty setsid cttyhack; do
     ln -sf busybox "$root/bin/$applet"
 done
 
 # Decompressed, because busybox insmod does not understand a .zst, and flat,
 # because there is no depmod output in here to describe a tree.
+# DEPENDENCIES RESOLVED HERE, not by whoever types the command. This used to
+# take modules in dependency order and copy exactly what it was given, which
+# silently produced an image that cannot mount anything: asked for "nvme" it
+# wrote nvme.ko alone, and nvme.ko needs nvme-core.ko, so insmod fails on an
+# unknown symbol and no disk appears. Nothing caught it, because the failure
+# is at the far end - on hardware, at the one moment the image exists to be
+# useful. Caught on the home server 2026-12-15, whose root is LVM across four
+# NVMe devices; the earlier VPS run survived it only by being virtio.
+#
+# modprobe --show-depends prints an insmod line per module in load order,
+# which is precisely the list and precisely the order wanted. "builtin" lines
+# are dropped: a built-in needs no file and no insmod.
 load_modules=""
 for module in "${modules[@]+"${modules[@]}"}"; do
-    found="$(find "/lib/modules/$kernel" -name "$module.ko*" -print -quit)"
-    [ -n "$found" ] || die "no module named $module in /lib/modules/$kernel"
-    case "$found" in
-        *.zst) zstd -dcq "$found" > "$root/lib/modules/$module.ko" ;;
-        *.xz) xz -dc "$found" > "$root/lib/modules/$module.ko" ;;
-        *) cp "$found" "$root/lib/modules/$module.ko" ;;
-    esac
-    load_modules="${load_modules:+$load_modules }$module"
+    depends="$(modprobe --show-depends --set-version "$kernel" "$module" 2>/dev/null |
+        awk '$1 == "insmod" { print $2 }')"
+    [ -n "$depends" ] || die "no module named $module in /lib/modules/$kernel"
+    for found in $depends; do
+        base="${found##*/}"; base="${base%%.ko*}"
+        case " $load_modules " in *" $base "*) continue ;; esac
+        case "$found" in
+            *.zst) zstd -dcq "$found" > "$root/lib/modules/$base.ko" ;;
+            *.xz) xz -dc "$found" > "$root/lib/modules/$base.ko" ;;
+            *) cp "$found" "$root/lib/modules/$base.ko" ;;
+        esac
+        load_modules="${load_modules:+$load_modules }$base"
+    done
 done
 
 sed -e "s|@TARGET_UUID@|$uuid|g" \

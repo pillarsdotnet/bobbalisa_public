@@ -50,12 +50,52 @@ for arg in $(cat /proc/cmdline 2>/dev/null); do
         quota=manual) MODE=manual ;;
         quota=reboot) MODE=reboot ;;
         quota=auto)   MODE=auto ;;
-    esac
+        esac
 done
+
+# EVERY REAL SERIAL PORT, NOT JUST THE CONSOLE. stdout reaches /dev/console,
+# which is the LAST console= on the command line that actually registered - and
+# a port can be perfectly usable while never registering as a console. Measured
+# on the home server 2026-12-15: the command line named ttyS4 and ttyS5, only
+# ttyS4 appeared in /sys/class/tty/console/active, yet a plain write to
+# /dev/ttyS5 still came out of the port. With one adapter on one of two
+# headers, guessing which is which is how a run ends up invisible, so this
+# writes to both and the choice stops mattering.
+#
+# A port is real when it has a base address and a known type; the dozens of
+# stub ttyS* a kernel registers all read port 0x0 and type 0. Ports already
+# carrying the console are skipped, because stdout covers them and a doubled
+# line reads like the script ran twice.
+EXTRA_TTYS=""
+scan_serial_ports() {
+    EXTRA_TTYS=""
+    for _t in /sys/class/tty/ttyS*; do
+        [ -r "$_t/port" ] && [ -r "$_t/type" ] || continue
+        [ "$(cat "$_t/port" 2>/dev/null)" = "0x0" ] && continue
+        [ "$(cat "$_t/type" 2>/dev/null)" = "0" ] && continue
+        _n="${_t##*/}"
+        case " $(cat /sys/class/tty/console/active 2>/dev/null) " in
+            *" $_n "*) continue ;;
+        esac
+        [ -w "/dev/$_n" ] || continue
+        stty -F "/dev/$_n" 115200 cs8 -cstopb -parenb 2>/dev/null || true
+        EXTRA_TTYS="$EXTRA_TTYS /dev/$_n"
+    done
+}
+
+# Once now, for ports the kernel builds in, and AGAIN after the modules load:
+# a port on a plug-in card does not exist until its driver does. The home
+# server's two headers are a CH384 behind parport_serial, so a scan at this
+# point finds only the mainboard's legacy port - which is not the one with a
+# cable on it.
+scan_serial_ports
 
 say() {
     echo "enable-quota: $*"
     echo "enable-quota: $*" >> "$LOG" 2>/dev/null || true
+    for _d in $EXTRA_TTYS; do
+        echo "enable-quota: $*" > "$_d" 2>/dev/null || true
+    done
 }
 
 finish() {
@@ -117,10 +157,16 @@ fi
 # and busybox modprobe has no module map to read. The builder decompresses
 # them, since busybox insmod does not understand a .zst.
 for module in $LOAD_MODULES; do
-    if insmod "/lib/modules/$module.ko" 2>/dev/null; then
+    # The REASON, not a guess. This discarded stderr and reported every
+    # failure as "probably built in", which is what an unknown-symbol failure
+    # from a missing dependency would have looked like - the exact fault that
+    # shipped an image with nvme.ko and no nvme-core.ko.
+    if _err="$(insmod "/lib/modules/$module.ko" 2>&1)"; then
         say "loaded $module"
-    else
+    elif [ -z "$_err" ]; then
         say "could not load $module (it may be built into this kernel)"
+    else
+        say "could not load $module: $_err"
     fi
 done
 
@@ -132,17 +178,31 @@ if [ -n "$LOAD_MODULES" ]; then
     sleep 5
 fi
 
+# NOW the ports on a plug-in card exist, so look again. Everything from here
+# on - the activation output, the fsck passes, the result - reaches every
+# header, which is the whole point of running this without a monitor.
+scan_serial_ports
+if [ -n "$EXTRA_TTYS" ]; then
+    say "also writing to:$EXTRA_TTYS"
+fi
+
 if [ "$USE_LVM" = "yes" ]; then
     # udev_sync AND udev_rules OFF, which is not a preference. lvm defaults to
     # waiting for udev to create the device nodes it asks for, and there is no
     # udev in this image, so the default is a hang rather than an error.
     # libdevmapper creates the nodes itself once both are off.
+    # THROUGH say(), NOT sed TO STDOUT. These two commands produce the only
+    # evidence of why a volume group did not come up, which makes them the
+    # lines most worth having on a serial cable - and piping them to stdout
+    # sent them to the console alone. Measured 2026-12-15: 28 of 31 lines
+    # reached a non-console port, and the three missing ones were exactly
+    # these.
     say "activating volume groups"
     lvm vgchange -ay \
         --config 'activation{udev_sync=0 udev_rules=0} global{use_lvmetad=0}' \
-        2>&1 | sed 's/^/enable-quota:   /'
+        2>&1 | while IFS= read -r _line; do say "  $_line"; done
     lvm vgs --config 'activation{udev_sync=0 udev_rules=0}' 2>&1 |
-        sed 's/^/enable-quota:   /'
+        while IFS= read -r _line; do say "  $_line"; done
 fi
 
 DEV=""
