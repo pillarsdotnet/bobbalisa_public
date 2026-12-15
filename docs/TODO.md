@@ -327,51 +327,15 @@ follow-through, and the first item is the one with a trap in it.
   the scanner is still found after each one, measured. Unplugging the scanner,
   reloading, plugging it back in and reloading needs hands on the machine and
   has not been done.
-- **The teardown `SEGV` is avoided rather than fixed**, and the difference
-  matters. It was `HPLIP` too, so with that stack gone `SIGTERM` alone ends
-  `airsaned` in two seconds. The package still ships `KillSignal=SIGKILL`,
-  which `systemctl` records as a `failed` stop every single time - that could
-  now go back to `SIGTERM` and give clean stops, and the reason it has not is
-  that nobody has decided whether to trust one host's measurement for a
-  package. The package also ships `--no-start`, so an upgrade still leaves the
-  service down until something starts it.
-
-### What is measured
-
-On `acermagic`, all 77 of this host's backends enabled, `--debug=true` on
-through `printing_airsane_debug`:
-
-| reloads | before (0.4.16-2) | after (0.4.16-3) |
-| ------- | ----------------- | ---------------- |
-| at rest | 120               | 123              |
-| one     | 195               | 124              |
-| two     | 270               | 125              |
-| three   | 345               | 126              |
-
-Before, 74 of each 75 were an `eventfd` and a `timerfd` in 37 pairs - what a
-`libusb` context holds, and close to the number of USB-capable backends in
-that list: 43 of the 77 link against it. After, both sit unchanged at their
-at-rest counts.
-
-That `after` column was measured twice - against a package built on the
-workstation, and again against the one `CI` published, installed from the
-registry the ordinary way. The second run read 120 at rest and 121, 122, 123,
-with the scanner still listed on the web interface and the `eSCL` endpoint
-answering 200.
-
-The journal settles the mechanism rather than inferring it. Before:
-
-```text
-sane_init(nullptr, nullptr)
-sane_exit()
-sane_init(nullptr, nullptr)
-```
-
-After: `sane_init` once and `sane_exit` not at all. So the teardown really did
-run and really did not release them, which puts the underlying fault in
-`sane-backends` - a backend whose own `sane_exit` leaves its `libusb` context
-behind when `dll` unloads the library, after which the next `sane_init` loads
-a fresh copy with fresh static state and allocates another.
+- **The teardown crash is gone, and `KillSignal` with it.** `airsane`
+  0.4.16-4 stops naming a signal, because `SIGTERM` is enough once `HPLIP` is
+  not in the way. Measured on `acermagic` with the published package: four
+  stops at **19, 24, 19 and 18 milliseconds**, every one `Result=success`,
+  nothing left in `systemctl --failed`, and no core dump since the purge.
+  `TimeoutStopSec` stays at 20s with a new job - capping a regression rather
+  than bounding a known-broken teardown. The package also still ships
+  `--no-start`, so an upgrade leaves the service down until something starts
+  it.
 
 ### `HP`'s backend was the rest of it, and `HPLIP` is off the fleet now
 
@@ -392,6 +356,10 @@ type, which is what identified it:
 | pipe      | 12      | 12                |
 | `TCP`     | 13      | 13                |
 | `unix`    | 20      | **30**            |
+
+After the purge, with `0.4.16-4` installed from the registry: **118
+descriptors at rest and 118 after each of three reloads**, `libcups` absent
+from the process map, and the scanner still listed.
 
 Then `strace` over one reload, matching every `AF_UNIX` socket against its
 `close()`: four to `/run/dbus/system_bus_socket`, all closed, and one to
@@ -473,26 +441,6 @@ Options, cheapest first:
 - Have the script report rather than only record - the estate has mail on
   `racknerd`, and a `FAILED` status file is only useful to somebody who looks.
 - Trigger on connecting to the home network instead of on a date.
-
-## Take `homelab`'s leftover Kubernetes routes out
-
-`/etc/netplan/91-k8s-routes.yaml` was deleted on 2026-12-14, with copies at
-`/root/91-k8s-routes.yaml.deleted-2026-12-14` and
-`...before-dns-fix-2026-12-14`. Deleting it was the point - it was hand
-written, sorted after the generated files, and silently overrode the search
-domain `Ansible` sets on the wireless profile, so every `nmcli` change the
-resolver role made was reverted on the next regeneration.
-
-**The routes it was named for outlived it.** `netplan` had already absorbed
-them into both generated files, so `10.0.0.7/32` and `10.254.0.1/32 via
-10.0.0.7` are still in `/etc/netplan/90-NM-*.yaml` and still in the kernel's
-table on both interfaces. Kubernetes no longer runs on that host, so they
-point at nothing and should go - but they are in files `NetworkManager`
-regenerates, so removing them means removing them from the connection
-(`nmcli connection modify ... -ipv4.routes ...`) rather than editing a file.
-
-Worth doing in the same pass: that file also held the wireless passphrase in
-cleartext, and the two copies in `/root` still do.
 
 ## Give `bobse16` a public name, or decide it should not have one
 
