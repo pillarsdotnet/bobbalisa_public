@@ -1763,6 +1763,21 @@ sources_packages:
     - "libqt5multimedia5-plugins"
     - "libqt5opengl5-dev"
     - "libreoffice"
+    # The GTK3 VCL backend, beside the kf6/qt6 one below. Installed on every
+    # desktop and selected on none by default: SAL_USE_VCLPLUGIN chooses it,
+    # and only bobse16 sets that (terminal_vcl_plugin, in roles/terminal).
+    #
+    # It is here because the Qt backend mixes two sources of device pixel
+    # ratio - QGuiApplication::devicePixelRatio, one value for the whole
+    # application, and the per-window QtFrame::devicePixelRatioF. On a Wayland
+    # session whose outputs have UNEQUAL scale factors those disagree, so Calc
+    # measures a string at one scale and paints it at the other: the in-cell
+    # editor draws at double size, the committed cell at normal size, and the
+    # fit test uses the doubled width, so text that genuinely fits is clipped
+    # away entirely until the column is about twice as wide as it needs to be.
+    # GTK3 tracks per-output scale correctly. The cost is the Breeze file
+    # dialogs and native KDE theming, which is why no host takes it by default.
+    - "libreoffice-gtk3"
     - "libreoffice-help-en-gb"
     - "libreoffice-help-en-us"
     - "libreoffice-kf6"

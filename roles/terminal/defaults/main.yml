@@ -4,3 +4,21 @@
 # is deliberately not ansible_user: that is the connection account ("ansible"),
 # while these files belong to the person at the keyboard.
 terminal_user: "pillarsdotnet"
+
+# Which VCL backend LibreOffice uses, exported as SAL_USE_VCLPLUGIN. Empty
+# means write nothing, and remove the file if an earlier run wrote one - right
+# on every host whose outputs share a scale factor, because the kf6 backend
+# LibreOffice picks for itself is the one that gives native KDE file dialogs
+# and Breeze theming.
+#
+# Set it to "gtk3" on a host running a Wayland session whose outputs have
+# UNEQUAL scale factors; see the libreoffice-gtk3 entry in
+# roles/sources/defaults/main.yml for what the Qt backend gets wrong there.
+# The package has to be installed for this to take effect: with the named
+# plugin missing, LibreOffice falls back to a backend it can load, silently.
+terminal_vcl_plugin: ""
+
+# Where that selection is written. /etc/profile.d, not ~/.zellij.d: those are
+# sourced by foot, so they reach a terminal and nothing else, while
+# LibreOffice is started from the Plasma menu.
+terminal_vcl_plugin_profile_file: "/etc/profile.d/55-libreoffice-vcl.sh"

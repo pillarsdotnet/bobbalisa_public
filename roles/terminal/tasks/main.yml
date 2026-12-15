@@ -37,9 +37,13 @@
 #  - qtchooser points its tool shims (qdbus among them) at Qt6: the qt4/qt5
 #    configs Ubuntu ships dangle, and /usr/lib/qt6/bin/qdbus is the only real
 #    qdbus on the system, so plain "qdbus" fails without this.
+#  - LibreOffice's VCL backend is pinned per host, in /etc/profile.d rather
+#    than in a dotfile, because it has to reach a menu launch and not only a
+#    terminal. Off unless a host sets terminal_vcl_plugin; bobse16 does, and
+#    the defaults file says why.
 #
-# The packages themselves (foot, zellij, ble.sh, atuin, qdbus-qt6, fnm) come
-# from sources_packages.
+# The packages themselves (foot, zellij, ble.sh, atuin, qdbus-qt6, fnm, and
+# libreoffice-gtk3 for the backend above) come from sources_packages.
 
 - name: "Configure foot, zellij and qtchooser for the desktop user"
   when: bootstrap_gui | default(false) | bool
@@ -192,3 +196,38 @@
       loop:
         - "default.conf"
         - "qt6.conf"
+
+    # A root-owned system file, unlike everything above it, because it has to
+    # reach a process that no shell of this user's started. Measured on
+    # bobse16 2026-12-14: /etc/profile.d DOES reach a menu launch, because
+    # startplasma hands the session environment to the user manager
+    # ("systemctl --user show-environment" shows the variables /etc/profile.d
+    # set) and KDE_APPLICATIONS_AS_SCOPE=1 makes every menu launch a scope
+    # under it. The catch is that profile.d is read at LOGIN: a change here
+    # needs a new session, not a new terminal. The same probe showed why -
+    # plasmashell was still carrying compiler-cache values from a file that
+    # had been rewritten since.
+    - name: "Select the LibreOffice VCL backend"
+      when: "terminal_vcl_plugin | length > 0"
+      ansible.builtin.copy:
+        content: |
+          # Managed by Ansible (roles/terminal). Do not edit.
+          #
+          # Which VCL backend LibreOffice uses. Read by LOGIN shells, so a
+          # change here needs a new session rather than just a new terminal.
+          # See roles/terminal/defaults/main.yml for why this host overrides
+          # the backend LibreOffice would pick for itself.
+          export SAL_USE_VCLPLUGIN="{{ terminal_vcl_plugin }}"
+        dest: "{{ terminal_vcl_plugin_profile_file }}"
+        owner: "root"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+
+    # Not "absent" unconditionally beside the task above: clearing the
+    # variable has to take the file away, or a host keeps a backend nobody
+    # asked for any more until someone notices the file by hand.
+    - name: "Remove the VCL backend selection where none is wanted"
+      when: "terminal_vcl_plugin | length == 0"
+      ansible.builtin.file:
+        path: "{{ terminal_vcl_plugin_profile_file }}"
+        state: "absent"
