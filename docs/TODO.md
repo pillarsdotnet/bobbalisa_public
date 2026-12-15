@@ -45,32 +45,31 @@ image" means attaching a rescue `ISO` in the provider's control panel and
 working through the `VNC` console - there is no physical drive to put a disc
 in, and no console access except that one.
 
-### What still needs checking on the home server
+### What is already known about the home server
 
-The `inode` size is settled at 256 without being measured, so `project` is
-available there and no reformat is needed. The host was down for a `CPU`
-replacement when this was written, hence the inference; it is worth one command
-when it comes back:
+Measured 2026-12-15, once the host was back from its `CPU` replacement:
 
-```sh
-sudo tune2fs -l "$(findmnt -no SOURCE /)" | grep -E "Inode size|features"
-```
+|                   |                                         |
+| ----------------- | --------------------------------------- |
+| root device       | `/dev/mapper/lab-root`, `ext4`, 7.3 TiB |
+| filesystem `UUID` | `ceefb970-17c0-4159-aae6-8e2b5e092ee1`  |
+| `inode` size      | 256 bytes                               |
+| `project` feature | absent                                  |
+| `quota` feature   | absent                                  |
+| `quota` package   | not installed                           |
+| mount options     | `rw,relatime,errors=remount-ro`         |
+| release           | `Ubuntu` 26.10, kernel 7.3.0            |
 
-The root filesystem was created by the `Kubuntu` 23.10 installer, which ships
-`e2fsprogs` 1.47.0. Both `amd64` packages that release carried
-(`1.47.0-1ubuntu1` and `1.47.0-2ubuntu1`) set `inode_size = 256` under
-`[defaults]` in `/etc/mke2fs.conf`, and the only stanza overriding it to 128 is
-`hurd`, which nothing on `x86` selects. The size-based stanzas that could catch
-a small root partition - `small` and `floppy` - change `blocksize` and
-`inode_ratio` only, so no partition size would have produced 128-byte `inodes`
-either. No installer in the family passes `-I`: the workstation this was
-written on, installed from a `Kubuntu` image, has a 256-byte `inode` root
-filesystem, as does the VPS. Reaching 128 takes an explicit
-`mkfs.ext4 -I 128` by hand.
+The 256-byte `inode` size was inferred before it could be measured, from what
+`e2fsprogs` 1.47.0 defaults to; the measurement agrees, so no reformat is
+needed here either.
 
-What does still need measuring there is the rest of the table above - device,
-`UUID`, which features are already present, whether the `quota` package is
-installed.
+**The root filesystem is on `LVM`, unlike the one on the VPS.** A rescue
+environment will not see `/dev/mapper/lab-root` until the volume group is
+activated, so `vgchange -ay` comes before step 3 and the device path is the
+mapper name rather than a partition. `findmnt` also reports `needs_recovery`
+in the feature list, which is what a mounted `ext4` always shows - the
+`fsck -f` in step 3 is what settles whether that means anything.
 
 ### Procedure, per host
 
