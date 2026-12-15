@@ -298,14 +298,17 @@ again and each cycle stranded a `libusb` context per USB-capable backend.
 Hoisting it to function scope is the whole patch. What is left is
 follow-through, and the first item is the one with a trap in it.
 
-- **Take the bandage off. The precondition is met.**
-  `printing_airsane_limit_nofile` is 65536 and its comment still says the leak
-  is unfixed. `acermagic` is the only host that installs this package and it
-  runs the rebuilt one as of 2026-12-15, so there is no host left to strand.
-  Two things to fix while in there: that comment, and its claim that 524288 is
-  the value the package already ships - the package sets no `LimitNOFILE` at
-  all, and 524288 is `systemd`'s own default hard limit.
-  `printing_airsane_restart` stays on its own merits.
+- **The bandage is off.** `printing_airsane_limit_nofile` came back to 1024 on
+  2026-12-15, which is `systemd`'s own default, and the role no longer claims
+  the leak is unfixed. 1024 against 120 descriptors at rest is about 900
+  reloads, the survivability 65536 bought before the fix. The hard limit stays
+  at 524288 so `prlimit --nofile` can still raise a running process; that lever
+  was tested rather than assumed, 1024 up to 4096 and back. Corrected in the
+  same pass: 524288 is `systemd`'s default, not a value the package ships -
+  the package sets no `LimitNOFILE` at all - and narrowing
+  `printing_sane_disabled_backends` no longer buys descriptors, since that win
+  was per backend per reload and went away with the leak. The reason not to
+  reach for it stands, because `saned` still `SEGV`s on an empty local list.
 - **One upstream report is filed and one is blocked.** The `sane-backends`
   fault was already reported - [issue 788][sane-788], open since 2024-12-27 -
   so what went there on 2026-12-15 is a comment confirming it still happens in

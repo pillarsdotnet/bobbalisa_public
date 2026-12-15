@@ -332,29 +332,40 @@ printing_airsane_restart: "on-failure"
 # application retries in, which is the thing that matters.
 printing_airsane_restart_sec: 10
 
-# Soft descriptor limit for airsaned. 65536 against the measured 75 a reload
-# is about 870 reloads before EMFILE, where 1024 bought twelve.
+# Soft descriptor limit for airsaned. 1024 is systemd's own default, and
+# restoring it is the point: this is no longer load-bearing.
 #
-# THIS DOES NOT FIX THE LEAK, it postpones it, and that is the whole intent:
-# the leak is upstream's and the restart above is what makes it survivable.
+# THE LEAK IT WAS SIZED FOR IS FIXED. airsane 0.4.16-3 holds one SANE
+# initialisation for the process lifetime instead of cycling it per reload,
+# so a reload leaks one descriptor rather than 75 - and a socket rather than
+# the libusb pair, which is a different and far smaller bug. Measured on
+# acermagic 2026-12-15 against the published package: 120 descriptors at rest
+# and 121, 122, 123 over three reloads.
 #
-# NARROWING printing_sane_disabled_backends DOES slow it, and is still not
-# the thing to reach for. The leak is per backend per reload, so fewer
-# backends leak less: escl and airscan alone measured 33 descriptors at rest
-# and one a reload, seventy-five times better. It also breaks saned on this
-# host. saned enumerates with local_only, a host whose only scanner arrives
-# over eSCL then has an empty local list, and saned SEGVs in
-# sane_dll_get_devices on it rather than returning nothing - so every client
-# pointed at this host through the net backend loses its WHOLE device list,
-# not just this scanner, and scanimage -L there prints not even "No scanners
-# were identified". Measured 2026-12-11: nine core dumps, and the scanner
-# still reachable by explicit device name throughout, which is what hid it.
-# Taking that seventy-five-fold win means retiring saned first.
-printing_airsane_limit_nofile: 65536
+# 1024 against 120 at rest is about 900 reloads, which is the survivability
+# 65536 bought BEFORE the fix. Carrying a sixty-four-fold override for a bug
+# the package no longer has would only make the next person believe in it.
+#
+# Written out rather than left to the default because the hard limit below
+# has to be written, and a bare LimitNOFILE= would set both.
+#
+# NARROWING printing_sane_disabled_backends USED TO BUY SEVENTY-FIVE-FOLD and
+# now buys nothing - the win was per backend per reload, so it went away with
+# the leak. The reason not to reach for it outlives the reason to: saned
+# enumerates with local_only, a host whose only scanner arrives over eSCL
+# then has an empty local list, and saned SEGVs in sane_dll_get_devices on it
+# rather than returning nothing - so every client pointed at this host
+# through the net backend loses its WHOLE device list, not just this scanner,
+# and scanimage -L there prints not even "No scanners were identified".
+# Measured 2026-12-11: nine core dumps, and the scanner still reachable by
+# explicit device name throughout, which is what hid it.
+printing_airsane_limit_nofile: 1024
 
 # Hard descriptor limit, which is the ceiling the soft limit above can be
-# raised to at runtime. This is the value the airsane package already ships,
-# restated here only because systemd would otherwise lower it: a bare
+# raised to at runtime. 524288 is SYSTEMD'S default and not the package's -
+# the airsane package sets no LimitNOFILE at all, which this comment claimed
+# otherwise until 2026-12-15. Restated here because systemd would still lower
+# it: a bare
 # LimitNOFILE= sets both limits, so writing the soft limit alone would cost
 # the headroom "prlimit --nofile" needs to rescue a leaking airsaned without
 # restarting it. See the drop-in task for the measurement.
