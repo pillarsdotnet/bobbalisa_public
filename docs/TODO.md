@@ -105,6 +105,63 @@ limit from the same percentage-of-disk calculation and the same minimum-free
 floor that the image sizing uses today. Hosts migrate one at a time: unmount
 the image, set the project id, delete the image, flip the variable.
 
+## Decide how the VPS resolves names before `headscale` is up
+
+`headscale` could not start after the 2026-12-15 reboot, and could not have
+recovered on its own. The deadlock is closed: the VPS resolves only through
+the `tailnet` (`100.100.100.100` and `fd7a:115c:a1e0::53` are its whole
+`resolv.conf`), `headscale` will not start until it resolves
+`controlplane.tailscale.com` for a `DERP` map, and that name resolves only
+over the `tailnet` whose control server is `headscale` itself, on that same
+host. `tailscaled` sat logged out reporting "fetch control key: 502 Bad
+Gateway" - its own control plane answering its own absence. Restart counter
+reached 13.
+
+**It is running again on a fix that is not durable.** `/etc/resolv.conf` now
+holds the host's own pre-tailscale servers, kept at
+`/etc/resolv.pre-tailscale-backup.conf` since September 2025, and with those
+in place `headscale` started, nodes reconnected and `vpn.bobbalisa.org`
+answers. But `tailscaled` rewrites that file whenever `DNS` configuration
+changes, and it restores the backup only on a clean stop. The next unclean
+reboot deadlocks again.
+
+**This sits upstream of the home server's boot**, which unseals `OpenBao`
+against the transit instance on the VPS, so it is not that host's problem alone.
+
+Two ways out, and they trade against each other:
+
+- **`tailscale set --accept-dns=false` on the VPS.** The host running the
+  control plane stops depending on the `tailnet` for its own resolution, and
+  `tailscaled` stops touching `resolv.conf` at all. It costs that host
+  `MagicDNS`, which matters more since the `tailnet` names added on 2026-12-14
+  (`tailscale_resolver_domains`).
+- **A `DERP` map `headscale` does not fetch**: a static `derp.paths` file, or
+  its embedded `DERP` server, so startup needs no external lookup. Keeps
+  `MagicDNS` and costs more configuration.
+
+Whichever is chosen, prove it by rebooting with the `tailnet`-only
+`resolv.conf` in place, not by reasoning about it. The failure only appears
+on a boot that starts from a cold `tailnet`.
+
+## Tidy what the failover teardown left behind
+
+Nothing fails over between the VPS and the home server as of 2026-12-15, and
+the hourly copy to the home server is the whole disaster plan now. Two loose ends
+that are not urgent and are not nothing:
+
+- **The home server still holds its own `/var/lib/home-library/library.db`**,
+  970,752 bytes, from when it ran the app as a standby. Its socket and
+  service are disabled now, so nothing serves it, but anyone who re-enables
+  that socket gets a stale library rather than an error. The current copy is
+  beside it under `standby/`. Deleting or renaming the old one is a decision
+  about data, which is why it is written here rather than done.
+- **`library_peer_enabled` is still true on the laptop host**, which held a
+  copy that stopped being written when the peer moved. It is content-identical
+  to the live database today only because nobody has edited the library since
+  30 November, and it will drift from here. Either point a second copy at it
+  deliberately or turn the role off; what it must not stay is a copy that
+  looks like a backup and is not being written.
+
 ## Enrol a `WebAuthn` second factor on the forge account
 
 Needs a person at a browser with the authenticator present, which is why it is
