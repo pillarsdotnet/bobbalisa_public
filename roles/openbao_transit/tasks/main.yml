@@ -3,6 +3,14 @@
 # need python3-hvac, which is installed here and has no business on a host
 # whose only job is to answer the API.
 #
+# AND EVERY ONE OF THEM CARRIES "become: false", because openbao.yml sets
+# become for the play and sudo's env_reset then drops VAULT_TOKEN before the
+# module ever starts. The failure that produces is "No Vault Token specified or
+# discovered" from a shell that has one exported, which reads like a bad token
+# and is not: measured on 2026-12-14, a task delegated to localhost sees the
+# variable without become and UNSET with it, and nothing in this estate's
+# sudoers keeps it. Talking to an HTTPS API needs no root in any case.
+#
 # This role expects to be run against ONE host, the seal server. openbao.yml
 # selects it; nothing here loops over servers.
 
@@ -28,6 +36,11 @@
           export it here as VAULT_TOKEN for this run only, and revoke it with
           "bao token revoke -self" afterwards. It is not stored anywhere and
           this play will not store it.
+      # THIS CANNOT CATCH AN UNREACHABLE TOKEN, only an unset one. A lookup is
+      # evaluated by the controller, which keeps its environment whole, while
+      # the modules below run in a forked task that does not - so this passed
+      # on the run that then failed for want of the same variable. See the
+      # "become: false" note at the top.
 
     - name: "Require somewhere to send the request"
       ansible.builtin.assert:
@@ -42,6 +55,7 @@
       community.hashi_vault.vault_read:
         path: "sys/mounts"
       delegate_to: "localhost"
+      become: false
       register: "openbao_transit_mounts"
       changed_when: false
 
@@ -56,6 +70,7 @@
           type: "transit"
           description: "Wraps the master key of another OpenBao. Managed by roles/openbao_transit."
       delegate_to: "localhost"
+      become: false
       when: >-
         openbao_transit_mount ~ '/' not in
         (openbao_transit_mounts.data.data | default(openbao_transit_mounts.data, true))
