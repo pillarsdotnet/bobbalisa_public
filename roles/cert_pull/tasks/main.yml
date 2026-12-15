@@ -205,3 +205,25 @@
     name: "certbot.timer"
     state: "stopped"
   when: "cert_pull_mask_certbot_timer | bool"
+
+# THE WAY BACK, missing until 2026-12-14. Setting the variable false used to
+# leave the timer masked, because a task with no else branch stops acting
+# rather than undoing - so a host that took a name back would have issued a
+# certificate once and renewed it never, and the first symptom would have
+# arrived ninety days later. homelab hit exactly that on 2026-12-14 when
+# homelab.lan.bobbalisa.org came back to it: the tailnet name is one the router
+# has no reason to know about, so it cannot be pulled.
+#
+# GATED ON THIS HOST PULLING SOMETHING AT ALL. The variable defaults to false
+# everywhere, so a branch gated on it alone would enable certbot.timer on every
+# host in the inventory, including hosts whose timer is off for reasons that
+# have nothing to do with this role.
+- name: "Let certbot renew again where this host still renews something"
+  ansible.builtin.systemd_service:
+    enabled: true
+    masked: false
+    name: "certbot.timer"
+    state: "started"
+  when:
+    - "cert_pull_certificates | length > 0"
+    - "not cert_pull_mask_certbot_timer | bool"
