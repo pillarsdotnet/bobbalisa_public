@@ -50,13 +50,18 @@ image" means attaching a rescue `ISO` in the provider's control panel and
 working through the `VNC` console - there is no physical drive to put a disc
 in, and no console access except that one.
 
-**That `ISO` is built and tested**, at `~/iso/` on the workstation, with the
-build tree beside it. It is 24 MiB: a stock kernel and a 2 MiB `initramfs`
-holding `busybox`, `tune2fs`, `e2fsck`, `dumpe2fs` and `blkid`, and nothing
-else - no service manager, no network, no login. `virtio_blk`, `ext4` and
-`sysrq` are compiled into the kernel, so there are no modules and no `udev`.
-It boots, enables the two features on **one** filesystem named by `UUID`,
-reports to both the `VNC` and serial consoles, and powers the machine off.
+**That `ISO` is built and tested**, at `~/iso/` on the workstation, and
+`tools/build-quota-iso.sh` is what made it. It is 24 MiB: a stock kernel and a
+2 MiB `initramfs` holding `busybox`, `tune2fs`, `e2fsck`, `dumpe2fs` and
+`blkid`, and nothing else - no service manager, no network, no login.
+`virtio_blk`, `ext4` and `sysrq` are compiled into the kernel, so there are no
+modules and no `udev`. It boots, enables the two features on **one**
+filesystem named by `UUID`, reports to both the `VNC` and serial consoles, and
+powers the machine off.
+
+It was handed to the provider over `HTTPS` from `homelab`, through
+`calibre_nginx_static_files` - see `host_vars/homelab.yml`, which says to
+withdraw that entry once the mount is confirmed.
 
 The `UUID` is the whole safety model: nothing takes a device from the kernel
 command line, enumerates disks or guesses. Three measured runs under `QEMU`
@@ -79,6 +84,40 @@ Verification is `tune2fs -l /dev/vda2` once the machine is back.
 It is `BIOS` only, which is what this guest is. A `UEFI` guest would need an
 `EFI` `El Torito` image, and `grub-mkrescue` needs `mtools` installed to build
 one.
+
+### The home server's image, which needs more of everything
+
+Built the same day by the same script and written to a `USB` stick rather than
+attached to a hypervisor, because this one is a physical machine. It is 34 MiB
+and a 4.5 MiB `initramfs`, and the difference is all storage:
+
+- **`UEFI` and `BIOS` both**, since the machine boots `UEFI` with Secure Boot
+  disabled. `grub-mkrescue` makes that one hybrid file, which is also what
+  makes it `dd`-able to a stick.
+- **`NVMe` is a module here**, not built in like `virtio_blk`:
+  `CONFIG_BLK_DEV_NVME=m`. Four of them load in dependency order -
+  `nvme-keyring`, `nvme-auth`, `nvme-core`, `nvme` - because there is no `udev`
+  to work the order out and `busybox insmod` cannot read a `.zst`, so the
+  builder decompresses them.
+- **The root filesystem is `LVM`** across four `NVMe` drives, so the image
+  carries `lvm` and activates the volume groups first. `udev_sync` and
+  `udev_rules` are both turned off in that call, which is not a preference:
+  `lvm` otherwise waits for a `udev` that is not there, and the default is a
+  hang rather than an error.
+
+**Budget hours, not minutes.** This filesystem is 7.4 TiB with 247,431,168
+`inodes`, and `e2fsck -f` runs over all of it **twice**. The console says so.
+
+Tested under `QEMU` with `OVMF` firmware and four emulated `NVMe` drives
+carrying a real volume group:
+
+| case                                 | result                                              |
+| ------------------------------------ | --------------------------------------------------- |
+| `UEFI`, four drives, features absent | both set, clean, data intact, `prjquota` mounts     |
+| `BIOS` firmware, same image          | boots, all four modules load                        |
+| booted again, four drives            | `ALREADY DONE`, nothing changed                     |
+| one drive of four, incomplete `VG`   | `NOTHING DONE` - an incomplete group is not touched |
+| a disk with a different `UUID`       | byte-for-byte unchanged                             |
 
 ### What is already known about the home server
 

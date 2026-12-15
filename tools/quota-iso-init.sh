@@ -1,0 +1,196 @@
+#!/bin/sh
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+# The whole of the enable-quota image: turn on the ext4 "project" and "quota"
+# features on ONE named filesystem, then power the machine off. Built into an
+# initramfs by tools/build-quota-iso.sh, which fills in the values below and
+# then refuses to go on if any placeholder is still there.
+#
+# WHY AN INITRAMFS AND NOT A RESCUE DISTRIBUTION: tune2fs refuses both features
+# on a mounted filesystem, and a root filesystem cannot be unmounted on a
+# running host. An initramfs is the one place a root filesystem is visible and
+# not yet mounted. Nothing larger is needed, and everything larger brings a
+# service manager, a network stack and a login prompt to a job that wants none
+# of them.
+#
+# THE UUID IS THE WHOLE SAFETY MODEL. Nothing here takes a device from the
+# kernel command line, enumerates disks or guesses: it asks blkid for one
+# specific filesystem and stops if that filesystem is not present. Boot this on
+# any other machine and it powers off having touched nothing.
+
+TARGET_UUID="@TARGET_UUID@"
+TARGET_LABEL="@TARGET_LABEL@"
+LOAD_MODULES="@LOAD_MODULES@"
+USE_LVM="@USE_LVM@"
+BUILT_ON="@BUILT_ON@"
+LOG=/run/enable-quota.log
+
+export PATH=/bin:/sbin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mount -t tmpfs tmpfs /run
+
+say() {
+    echo "enable-quota: $*"
+    echo "enable-quota: $*" >> "$LOG" 2>/dev/null || true
+}
+
+finish() {
+    say "----------------------------------------------------------------"
+    say "RESULT: $1"
+    say "Powering off in 30 seconds. Remove the boot medium before"
+    say "starting the machine again."
+    say "----------------------------------------------------------------"
+    sleep 30
+    sync 2>/dev/null || true
+    # The knob has to be opened before the trigger is written: the kernel's own
+    # default does not necessarily permit a power off.
+    echo 1 > /proc/sys/kernel/sysrq 2>/dev/null || true
+    echo o > /proc/sysrq-trigger 2>/dev/null || true
+    sleep 10
+    poweroff -f 2>/dev/null || true
+    # Hanging beats carrying on. There is no root filesystem to boot into from
+    # here, and a panic reads like a fault in the filesystem rather than the end
+    # of a script that did its job.
+    while :; do sleep 60; done
+}
+
+say "================================================================"
+say "ext4 project+quota enabler, built $BUILT_ON"
+say "target: $TARGET_LABEL"
+say "target filesystem UUID: $TARGET_UUID"
+say "================================================================"
+
+# Modules, in dependency order, because there is no udev here to work it out
+# and busybox modprobe has no module map to read. The builder decompresses
+# them, since busybox insmod does not understand a .zst.
+for module in $LOAD_MODULES; do
+    if insmod "/lib/modules/$module.ko" 2>/dev/null; then
+        say "loaded $module"
+    else
+        say "could not load $module (it may be built into this kernel)"
+    fi
+done
+
+# Settling matters on real hardware in a way it does not in a virtual machine:
+# an NVMe controller enumerates its namespaces asynchronously, so the block
+# device can appear a second or two after the driver has loaded.
+if [ -n "$LOAD_MODULES" ]; then
+    say "waiting for devices to appear"
+    sleep 5
+fi
+
+if [ "$USE_LVM" = "yes" ]; then
+    # udev_sync AND udev_rules OFF, which is not a preference. lvm defaults to
+    # waiting for udev to create the device nodes it asks for, and there is no
+    # udev in this image, so the default is a hang rather than an error.
+    # libdevmapper creates the nodes itself once both are off.
+    say "activating volume groups"
+    lvm vgchange -ay \
+        --config 'activation{udev_sync=0 udev_rules=0} global{use_lvmetad=0}' \
+        2>&1 | sed 's/^/enable-quota:   /'
+    lvm vgs --config 'activation{udev_sync=0 udev_rules=0}' 2>&1 |
+        sed 's/^/enable-quota:   /'
+fi
+
+DEV=""
+tries=0
+while [ "$tries" -lt 20 ]; do
+    DEV=$(blkid -U "$TARGET_UUID" 2>/dev/null || true)
+    [ -n "$DEV" ] && break
+    tries=$((tries + 1))
+    sleep 1
+done
+
+if [ -z "$DEV" ]; then
+    say "NOT FOUND: no filesystem on this machine carries that UUID."
+    say "Nothing has been read from or written to any disk."
+    say "What this kernel can see:"
+    blkid 2>/dev/null | sed 's/^/enable-quota:   /' || say "  (nothing)"
+    finish "NOTHING DONE - WRONG MACHINE OR WRONG DISK"
+fi
+say "found it at $DEV"
+
+if grep -q "^$DEV " /proc/mounts 2>/dev/null; then
+    say "REFUSING: $DEV is mounted."
+    finish "NOTHING DONE"
+fi
+
+FEATURES=$(dumpe2fs -h "$DEV" 2>/dev/null |
+    sed -n 's/^Filesystem features:[[:space:]]*//p')
+say "features before: $FEATURES"
+
+has_project=no
+has_quota=no
+for feature in $FEATURES; do
+    [ "$feature" = "project" ] && has_project=yes
+    [ "$feature" = "quota" ] && has_quota=yes
+done
+if [ "$has_project" = yes ] && [ "$has_quota" = yes ]; then
+    say "ALREADY DONE: both features are present. Nothing to change."
+    finish "NOTHING TO DO"
+fi
+
+# fsck BEFORE, because tune2fs refuses a filesystem it considers unclean, and
+# this one will be carrying needs_recovery from its last mount. -f forces a
+# full check of one that looks clean; -y answers the prompts, because nobody is
+# necessarily watching.
+say "checking the filesystem. On a multi-terabyte one this is slow - tens of"
+say "minutes is normal, and it runs TWICE. Leave it alone."
+RC=0
+e2fsck -fy "$DEV" || RC=$?
+say "e2fsck exit code $RC"
+# 0 clean, 1 errors fixed, 2 fixed and wants a reboot - all fine, since the next
+# thing that happens is a power off. 4 and above is damage it could not repair,
+# and adding a feature on top of that is how a damaged filesystem becomes an
+# unmountable one.
+if [ "$RC" -ge 4 ]; then
+    say "STOPPING: e2fsck could not repair this filesystem."
+    say "NOTHING HAS BEEN CHANGED. Take a backup and look at it by hand."
+    finish "FAILED - FILESYSTEM NOT CHANGED"
+fi
+
+say "enabling project,quota"
+if ! tune2fs -O project,quota "$DEV"; then
+    say "STOPPING: tune2fs failed; its own message is above."
+    finish "FAILED"
+fi
+
+# fsck AFTER, because this is what writes the hidden quota inodes the feature
+# needs. Skip it and the kernel mounts the filesystem and then complains.
+say "checking again, which is what writes the quota inodes"
+RC2=0
+e2fsck -fy "$DEV" || RC2=$?
+say "e2fsck exit code $RC2"
+if [ "$RC2" -ge 4 ]; then
+    say "WARNING: the second check reported damage it could not repair."
+    finish "CHECK BY HAND BEFORE BOOTING"
+fi
+
+AFTER=$(dumpe2fs -h "$DEV" 2>/dev/null |
+    sed -n 's/^Filesystem features:[[:space:]]*//p')
+say "features after: $AFTER"
+present=0
+for feature in $AFTER; do
+    [ "$feature" = "project" ] && present=$((present + 1))
+    [ "$feature" = "quota" ] && present=$((present + 1))
+done
+if [ "$present" -ne 2 ]; then
+    say "WARNING: both features are not present after all."
+    finish "FAILED - CHECK BY HAND"
+fi
+
+# NOT MOUNTED, DELIBERATELY. An earlier version mounted the filesystem here to
+# leave a copy of this log on it, and that mount - the first one after the
+# features changed - failed with "Failed to enable quota tracking (type=0,
+# err=-3, ino=3)" while the filesystem was in fact sound and mounted cleanly
+# every time afterwards. A warning like that beside the word SUCCESS is worse
+# than no log, and writing to a filesystem seconds after altering its feature
+# set buys nothing the console does not already show.
+say ""
+say "TO VERIFY, once the machine is back up:"
+say "  tune2fs -l $DEV | grep -i 'filesystem features'"
+say "NEXT: add prjquota to the root mount options and install the quota"
+say "package. Until then the feature is present and idle."
+finish "SUCCESS"
