@@ -417,15 +417,3 @@ Worth keeping, because each of these looked right first:
   changed nothing. Only a reload leaked.
 - **The `mDNS` publisher.** `MdnsPublisher` is a member of `Server`, so its
   `avahi_threaded_poll` is created once for the process.
-
-## Give `bobse16` a public name, or decide it should not have one
-
-`homelab.bobbalisa.org` and `acermagic.bobbalisa.org` resolve to the router's
-`WAN` address from outside the house, through `CNAME`s in the `HE` zone.
-`bobse16.bobbalisa.org` was added to the router on 2026-12-14 and answers
-`10.0.0.8` from inside, but has no record at all from outside.
-
-That is a real asymmetry and it may well be the right one - it is a laptop,
-not a server, and nothing outside needs to reach it. The point of this entry is
-that it should be a decision rather than an oversight, and that the `HE` zone
-is edited outside this repository, so nothing here will converge it either way.
