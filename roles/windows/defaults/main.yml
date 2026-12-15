@@ -412,7 +412,8 @@ windows_image_backup_target: ""
 windows_image_backup_user: ""
 windows_image_backup_password: ""
 
-# When the image is taken: days of the month, and the time of day.
+# When the daily check runs, and how old an image has to be before that check
+# takes a new one.
 #
 # MONTHLY IS A DELIBERATE CHOICE ABOUT A SLOW LINK rather than a view on how
 # much history is wanted. Measured from lisa-worktop to acermagic on
@@ -422,8 +423,22 @@ windows_image_backup_password: ""
 # twice and the two halves contend with each other; a cable into acermagic's
 # enp2s0 is the fix, and it is already flagged in that host's fileserver
 # notes. Until then a nightly image would be running most of every night.
-windows_image_backup_days_of_month: "1"
+#
+# SO THE TRIGGER IS DAILY AND THE INTERVAL IS MONTHLY. The task fires every
+# day; the script exits straight away unless the last successful image is at
+# least windows_image_backup_interval_days old. A monthly TRIGGER was the
+# obvious way to write this and the wrong one: the share is on the LAN, so a
+# laptop away from the house on the day fires, fails, writes FAILED and waits
+# until next month. Checking daily means an image within a day of coming
+# home, and costs nothing on a host that never leaves, because the check is
+# one file read.
+#
+# 20 rather than 28 or 30 so a late image does not drag the next one later
+# still: an image taken on the 8th is due again on the 28th, not the 8th of
+# the month after. Set 0 to take one on every check, which is a nightly
+# backup and is what the link measurement above says not to do.
 windows_image_backup_time: "01:00"
+windows_image_backup_interval_days: 20
 
 # A ONE-OFF EXTRA RUN, as "YYYY-MM-DDTHH:MM:SS". Empty means none.
 #

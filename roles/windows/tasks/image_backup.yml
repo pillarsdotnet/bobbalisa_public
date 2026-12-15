@@ -203,10 +203,19 @@
     wake_to_run: true
     triggers: "{{ windows_image_backup_triggers }}"
   vars:
+    # DAILY, AND THE SCRIPT DECIDES. A monthly trigger means a machine away
+    # from the LAN on the day fires, fails, and waits a month - so a fortnight
+    # away costs the whole month's image and says nothing out loud. Firing
+    # every day and letting the script skip while the last image is newer than
+    # windows_image_backup_interval_days turns that into "image within a day of
+    # coming home", with no extra images on a host that never leaves.
+    #
+    # THE CADENCE LIVES IN THE SCRIPT, NOT HERE, which is worth knowing before
+    # reading this as a daily backup: the trigger is a daily CHECK.
     windows_image_backup_triggers: >-
       {{ [{
-            'type': 'monthly',
-            'days_of_month': windows_image_backup_days_of_month,
+            'type': 'daily',
+            'days_interval': 1,
             'start_boundary': '2026-01-01T' ~ windows_image_backup_time ~ ':00',
           }]
          + ([{
@@ -220,9 +229,9 @@
       - "{{ windows_image_backup_engine.output | default([]) | join('; ') }}"
       - >-
         image to {{ windows_image_backup_target }} as
-        {{ windows_image_backup_user }}, on day(s)
-        {{ windows_image_backup_days_of_month }} of each month at
-        {{ windows_image_backup_time }}
+        {{ windows_image_backup_user }}, checked daily at
+        {{ windows_image_backup_time }}, taken when the last success is
+        {{ windows_image_backup_interval_days }} days old or more
       - >-
         {{ ('one-off first run at ' ~ windows_image_backup_first_run_at)
            if windows_image_backup_first_run_at | length > 0

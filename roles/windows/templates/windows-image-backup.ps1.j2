@@ -23,6 +23,7 @@ $Target     = '{{ windows_image_backup_target }}'
 $ShareUser  = '{{ windows_image_backup_user }}'
 $StateDir   = '{{ windows_image_backup_state_dir }}'
 $LogKeep    = {{ windows_image_backup_log_keep | int }}
+$MinIntervalDays = {{ windows_image_backup_interval_days | int }}
 
 $CredFile   = Join-Path $StateDir 'image-backup.cred'
 $LogDir     = Join-Path $StateDir 'logs'
@@ -85,6 +86,41 @@ function Invoke-Native {
 
 try {
     Write-Log "starting; target $Target"
+
+    # THE SCHEDULE IS A DAILY CHECK, AND THIS IS WHAT MAKES IT ONE. The task
+    # fires every day so that a machine away from the LAN gets an image within
+    # a day of coming home, rather than waiting out the month a monthly
+    # trigger would. An image over this link takes about 5.6 hours, so all but
+    # one check in twenty must do nothing at all.
+    #
+    # THE STATUS FILE IS THE SOURCE, DELIBERATELY. It answers the question
+    # being asked - "did OUR run succeed recently" - and it is a format this
+    # script writes, where "wbadmin get versions" would mean parsing localised
+    # output. The limitation is the honest one: if somebody deletes the image
+    # off the share, this guard will not notice, because it is a record of
+    # runs and not of files.
+    #
+    # NOTHING IS WRITTEN TO THE STATUS FILE ON THIS PATH. Recording "skipped"
+    # here would overwrite the record of the last SUCCESS, which is the thing
+    # somebody reads the file to find.
+    if ($MinIntervalDays -gt 0 -and (Test-Path -LiteralPath $StatusFile)) {
+        $prev        = @(Get-Content -LiteralPath $StatusFile -Encoding UTF8)
+        $prevResult  = (($prev | Where-Object { $_ -match '^result\s*:' }) -replace '^result\s*:\s*', '' | Select-Object -First 1)
+        $prevStarted = (($prev | Where-Object { $_ -match '^started\s*:' }) -replace '^started\s*:\s*', '' | Select-Object -First 1)
+        $prevTime    = [datetime]::MinValue
+        if ($prevResult -eq 'success' -and
+            [datetime]::TryParseExact(
+                [string]$prevStarted, 'yyyy-MM-dd HH:mm:ss',
+                [Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::None, [ref]$prevTime)) {
+            $ageDays = ((Get-Date) - $prevTime).TotalDays
+            if ($ageDays -lt $MinIntervalDays) {
+                Write-Log ('last successful image started {0}, {1:N1} days ago; under the {2}-day minimum, so nothing to do' -f $prevTime.ToString('yyyy-MM-dd HH:mm:ss'), $ageDays, $MinIntervalDays)
+                exit 0
+            }
+            Write-Log ('last successful image was {0:N1} days ago, at or over the {1}-day minimum; taking one' -f $ageDays, $MinIntervalDays)
+        }
+    }
 
     # REFUSED RATHER THAN QUEUED. Two wbadmin jobs against one target is how a
     # good image becomes a torn one, and "already running" is a state to

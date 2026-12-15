@@ -418,30 +418,6 @@ Worth keeping, because each of these looked right first:
 - **The `mDNS` publisher.** `MdnsPublisher` is a member of `Server`, so its
   `avahi_threaded_poll` is created once for the process.
 
-## A system image missed while the laptop is away is missed for a month
-
-`lisa-worktop` images itself to `\\acermagic\lghvincent-windowsimage` on the
-first of each month at 01:00, and that share is on the `LAN` only - as of
-2026-12-15 the server serves `SMB` on `wlp1s0` and loopback, and the client
-resolves `acermagic` to `10.0.0.9` rather than to a `tailnet` address. Away
-from the house, the image cannot run and should not.
-
-**The gap is that it fails quietly.** `start_when_available` re-runs a trigger
-the machine _slept through_, but a run that fired and failed is a run that
-happened: `net use` returns non-zero, the script throws, writes `FAILED` to
-`image-backup-status.txt` and exits 1, and Task Scheduler waits until the
-first of next month. Two months away is two months with no image and nothing
-that says so out loud.
-
-Options, cheapest first:
-
-- A second monthly trigger a week later, which costs nothing when the first
-  one worked: the script already refuses to start beside a running job, and
-  `wbadmin` overwrites rather than accumulates.
-- Have the script report rather than only record - the estate has mail on
-  `racknerd`, and a `FAILED` status file is only useful to somebody who looks.
-- Trigger on connecting to the home network instead of on a date.
-
 ## Give `bobse16` a public name, or decide it should not have one
 
 `homelab.bobbalisa.org` and `acermagic.bobbalisa.org` resolve to the router's

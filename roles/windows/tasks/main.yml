@@ -5,9 +5,20 @@
 # the authorised keys - so it wants running deliberately, not as a side effect
 # of configuring a printer.
 
+# WHY EVERY FILE HERE IS TAGGED: this role is the only way to configure a
+# Windows host, and converging all of it to fix a printer means restarting the
+# tailscale client and rewriting a scheduled task as well. The tags are named
+# after the Linux roles that do the same job - printing, resolver - so one tag
+# means the same thing in setup.yml and here.
+#
+# NO FILE HERE DEPENDS ON A FACT ANOTHER ONE SETS, which is what makes this
+# safe: the role's only set_fact is inside tailscale.yml and read there. The
+# ordering notes below are about order, not dependency, so any single tag
+# runs correctly on its own.
 - name: "Configure printing to the shared queue"
   ansible.builtin.import_tasks: "printing.yml"
   when: windows_printers | length > 0
+  tags: ["printing", "print"]
 
 - name: "Keep a record of this host's printing"
   # After printing.yml, because it is about the queues that file adopts, and
@@ -17,18 +28,24 @@
   when: >-
     windows_print_protected_mode | length > 0
     or windows_print_log_channel_mb | int > 0
+  # Under "printing" as well as its own tag, because it configures the queues
+  # printing.yml adopts and the two are rarely worth running apart.
+  tags: ["printing", "print_logging"]
 
 - name: "Clear out printers this host no longer has"
   ansible.builtin.import_tasks: "print_cleanup.yml"
   when: windows_print_cleanup | bool
+  tags: ["printing", "print_cleanup"]
 
 - name: "Configure scanning from the shared scanner"
   ansible.builtin.import_tasks: "scanning.yml"
   when: windows_scanner_escl_url | length > 0
+  tags: ["scanning", "scan"]
 
 - name: "Configure lid and sleep behaviour"
   ansible.builtin.import_tasks: "power.yml"
   when: windows_manage_power | bool
+  tags: ["power"]
 
 # BEFORE tailscale.yml, which is the whole point of its being a separate file
 # rather than two more tasks there. See windows_dns_connection_suffix: the
@@ -39,10 +56,12 @@
   when:
     - "windows_dns_connection_suffix | length > 0"
     - "windows_dns_connection_interfaces | length > 0"
+  tags: ["resolver", "dns"]
 
 - name: "Join the estate's private network"
   ansible.builtin.import_tasks: "tailscale.yml"
   when: windows_tailscale_enabled | bool
+  tags: ["tailscale"]
 
 # AFTER tailscale.yml, which is now ordering rather than dependency and is
 # worth saying because it was the other way round for a day. The target is
@@ -56,3 +75,4 @@
 - name: "Take a periodic system image"
   ansible.builtin.import_tasks: "image_backup.yml"
   when: windows_image_backup_enabled | bool
+  tags: ["image_backup", "backup"]
