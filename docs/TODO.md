@@ -309,18 +309,16 @@ follow-through, and the first item is the one with a trap in it.
   `printing_sane_disabled_backends` no longer buys descriptors, since that win
   was per backend per reload and went away with the leak. The reason not to
   reach for it stands, because `saned` still `SEGV`s on an empty local list.
-- **One upstream report is filed and one is blocked.** The `sane-backends`
-  fault was already reported - [issue 788][sane-788], open since 2024-12-27 -
-  so what went there on 2026-12-15 is a comment confirming it still happens in
-  1.4.0 and what it costs a daemon rather than a test loop. The `AirSane`
-  report has not been filed: `gh auth status` answers `HTTP 401`, and so do both
-  copies in `acermagic`'s own `hosts.yml`, tested on that host so the value
-  never moved. The token is revoked or expired rather than mislaid, which
-  means every one of its three recorded homes holds a dead string. 1Password
-  is signed out, so a fine-grained token has to be minted in a browser. The draft is written and offers a pull request as the
-  alternative, which is the better offer now that the patch exists.
+- **Both upstream reports are filed.** The `sane-backends` fault was already
+  open - [issue 788][sane-788], since 2024-12-27 - so it got a comment
+  confirming it still happens in 1.4.0 and what it costs a daemon, rather than
+  a duplicate. `AirSane` is [issue 154][airsane-154], filed 2026-12-15 once a
+  working `GitHub` token existed again, and `debian/patches` names it in
+  `Forwarded:`. The issue offers a pull request, which has not been opened:
+  that means forking the repository, so it is a decision rather than a step.
 
 [sane-788]: https://gitlab.com/sane-project/backends/-/issues/788
+[airsane-154]: https://github.com/SimulPiscator/AirSane/issues/154
 
 - **One socket a reload still leaks**, down from 75 descriptors. Measured as
   sockets going 10 to 11 across a reload with `eventfd` and `timerfd` both
