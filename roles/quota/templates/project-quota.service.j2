@@ -1,0 +1,25 @@
+# {{ ansible_managed }}
+# See roles/quota/defaults/main.yml for why this exists when prjquota is
+# already in fstab: a remount enables quota ACCOUNTING, and only quotaon
+# enables the LIMITS. Measured on racknerd 2026-12-15.
+[Unit]
+Description=Enable project quota limits on the root filesystem
+Documentation=man:quotaon(8)
+# After the remount that puts prjquota on the filesystem in the first place;
+# quotaon has nothing to enable before it.
+After=systemd-remount-fs.service local-fs.target
+ConditionPathExists=/usr/sbin/quotaon
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# "-" because quotaon exits non-zero on a filesystem whose limits are already
+# enabled, which is the normal state after this unit has run once and the
+# service is restarted. A failure to enable shows up as quota that does not
+# bite, which the role's own check reports; a unit left in "failed" for an
+# already-correct filesystem would be noise in the one place this estate looks
+# for real faults.
+ExecStart=-/usr/sbin/quotaon -P /
+
+[Install]
+WantedBy=multi-user.target

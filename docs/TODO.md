@@ -3,121 +3,51 @@
 Work that is planned, understood, and waiting on something this repository
 cannot do by itself - a reboot, a hardware change, an upstream release.
 
-## Add `project` and `quota` to the root filesystem on the VPS and the home server
+## Add `project` and `quota` to the root filesystem on the home server
 
-Both hosts need `tune2fs -O project,quota` run against an **unmounted** root
-filesystem, which means booting each one from a rescue image and doing it from
-there. `tune2fs` refuses both features on a mounted filesystem, and the root
-filesystem cannot be unmounted on a running host, so there is no way to do this
-from `Ansible` during a normal converge.
+**The VPS is done, 2026-12-15.** `/dev/vda2` carries both features, the
+filesystem is clean, and `repquota -P /` accounts real usage per project id.
+`roles/quota` now owns the rest of it and `host_vars/racknerd.yml` turns it on.
 
-The payoff is a real directory quota, which replaces a workaround. The
-repository-archive cache on the VPS is currently bounded by an `ext4`
-image that claims its full size up front, mounted at the archive path (`roles/forgejo/tasks/archive-fs.yml`),
-because that was the only mechanism available: a directory-scoped quota needs
-the `project` feature, and a user quota would cap `forgejo.db` along with the
-archives and so cause the failure it is meant to prevent. With `project` in
-place the image, the loop device and the `fstab` entry all go away, and the cap
-becomes a project id on one directory - adjustable with `setquota`, with no
-space claimed up front and no filesystem to resize when the limit changes.
+What that cost, and what it taught, because the home server has the same two
+traps ahead of it:
 
-### What is already known about the VPS
+- **The provider never presented the `ISO` to the guest.** `/dev/sr0` reported
+  no medium before a reboot and after it, with the image supposedly attached:
+  no size from `blockdev`, no `ID_CDROM_MEDIA` from `udev`, zero bytes read. A
+  guest-initiated reboot does not relaunch `QEMU`, so a panel attach may need a
+  full stop and start. The way through was to skip virtual media entirely -
+  copy the image's kernel and 2 MiB `initramfs` into `/boot`, add a **one-shot**
+  `GRUB` entry, and `grub-reboot` it. The entry file is numbered **45**, after
+  `10_linux`, because `GRUB_DEFAULT=0` takes the first entry and a lower number
+  would make the enabler the default on every boot.
+- **`quota=reboot` is what made it unattended.** The image powers off by
+  default, which is right for removable media and wrong for a guest whose power
+  button lives in a control panel. With a one-shot entry a reboot is safe, and
+  the host came back by itself in 168 seconds.
+- **The command line was never read before this.** `quota=manual` had been in
+  the boot menu since the image was first built, and the init never looked at
+  `/proc/cmdline`, so the entry offering "touch nothing automatically" enabled
+  the features exactly like the default one. Every test had taken the default.
+- **Accounting is not enforcement, and this is the trap to remember.** With
+  both features present and `prjquota` in `fstab`, `repquota` reported usage
+  correctly while an unprivileged writer put 6148 blocks into a project whose
+  hard limit was 2048 - `conv=fsync`, exit 0, no error. `quotaon -P /` fixed it
+  at once: the same write then failed with `dd: IO error: Disk quota exceeded`
+  after 1 MiB. `ext4` separates the two, and on a host whose kernel command
+  line says `root=UUID=... ro` the option only ever arrives on the **remount**
+  that `systemd-remount-fs.service` performs - which enables usage and not
+  limits. `rootflags=` does not help, because that first mount is read-only.
+  `roles/quota` ships a unit that runs `quotaon -P /` for exactly this reason.
+- **`ansible.posix.mount` writes `0` for `dump` and `passno` when they are
+  omitted**, which turned `/dev/vda2 / ext4 defaults 0 1` into `... 0 0` and
+  quietly took the root filesystem out of the boot-time `fsck`. The role sets
+  both explicitly now.
 
-Measured 2026-12-03:
-
-Re-measured 2026-12-15, which corrected the size and added the firmware mode:
-
-|                   |                                            |
-| ----------------- | ------------------------------------------ |
-| root device       | `/dev/vda2`, `ext4`, 127.5 GiB             |
-| filesystem `UUID` | `3829960b-43f1-4d64-9bd9-2286e8c0345f`     |
-| block size        | 4096, 33,422,528 blocks                    |
-| `inode` size      | 256 bytes                                  |
-| `project` feature | absent                                     |
-| `quota` feature   | absent                                     |
-| `quota` package   | not installed                              |
-| firmware          | `BIOS`, with a 1 MiB `BIOS` boot partition |
-| root `fstab` line | `/dev/vda2 / ext4 defaults 0 1`, by device |
-| release           | `Ubuntu` 26.10, kernel 7.3.0               |
-
-The `inode` size is the one precondition that could have ruled this out and
-does not: a project id lives in the extra space of an `inode`, so `project`
-needs at least 256 bytes there, and a filesystem created with 128-byte
-`inodes` would have needed a reformat instead. These are 256.
-
-the VPS is a `KVM` guest at a hosting provider, so "boot from a rescue
-image" means attaching a rescue `ISO` in the provider's control panel and
-working through the `VNC` console - there is no physical drive to put a disc
-in, and no console access except that one.
-
-**That `ISO` is built and tested**, at `~/iso/` on the workstation, and
-`tools/build-quota-iso.sh` is what made it. It is 24 MiB: a stock kernel and a
-2 MiB `initramfs` holding `busybox`, `tune2fs`, `e2fsck`, `dumpe2fs` and
-`blkid`, and nothing else - no service manager, no network, no login.
-`virtio_blk`, `ext4` and `sysrq` are compiled into the kernel, so there are no
-modules and no `udev`. It boots, enables the two features on **one**
-filesystem named by `UUID`, reports to both the `VNC` and serial consoles, and
-powers the machine off.
-
-It was handed to the provider over `HTTPS` from `homelab`, through
-`calibre_nginx_static_files` - see `host_vars/homelab.yml`, which says to
-withdraw that entry once the mount is confirmed.
-
-The `UUID` is the whole safety model: nothing takes a device from the kernel
-command line, enumerates disks or guesses. Three measured runs under `QEMU`
-against disks carrying the real `UUID`:
-
-| case                           | result                                                             |
-| ------------------------------ | ------------------------------------------------------------------ |
-| features absent                | both set, filesystem clean, data intact, `mount -o prjquota` works |
-| booted a second time           | `ALREADY DONE`, nothing changed                                    |
-| a disk with a different `UUID` | byte-for-byte unchanged (`md5sum` before and after)                |
-
-It deliberately does **not** mount the filesystem. An earlier version did, to
-leave a copy of its log there, and that first mount after the feature change
-failed with `Failed to enable quota tracking (type=0, err=-3, ino=3)` while
-the filesystem was in fact sound and mounted cleanly every time afterwards. A
-warning like that beside the word `SUCCESS` is worse than no log, so
-`tune2fs` and `e2fsck` are now the only things in the image that touch a disk.
-Verification is `tune2fs -l /dev/vda2` once the machine is back.
-
-It is `BIOS` only, which is what this guest is. A `UEFI` guest would need an
-`EFI` `El Torito` image, and `grub-mkrescue` needs `mtools` installed to build
-one.
-
-### The home server's image, which needs more of everything
-
-Built the same day by the same script and written to a `USB` stick rather than
-attached to a hypervisor, because this one is a physical machine. It is 34 MiB
-and a 4.5 MiB `initramfs`, and the difference is all storage:
-
-- **`UEFI` and `BIOS` both**, since the machine boots `UEFI` with Secure Boot
-  disabled. `grub-mkrescue` makes that one hybrid file, which is also what
-  makes it `dd`-able to a stick.
-- **`NVMe` is a module here**, not built in like `virtio_blk`:
-  `CONFIG_BLK_DEV_NVME=m`. Four of them load in dependency order -
-  `nvme-keyring`, `nvme-auth`, `nvme-core`, `nvme` - because there is no `udev`
-  to work the order out and `busybox insmod` cannot read a `.zst`, so the
-  builder decompresses them.
-- **The root filesystem is `LVM`** across four `NVMe` drives, so the image
-  carries `lvm` and activates the volume groups first. `udev_sync` and
-  `udev_rules` are both turned off in that call, which is not a preference:
-  `lvm` otherwise waits for a `udev` that is not there, and the default is a
-  hang rather than an error.
-
-**Budget hours, not minutes.** This filesystem is 7.4 TiB with 247,431,168
-`inodes`, and `e2fsck -f` runs over all of it **twice**. The console says so.
-
-Tested under `QEMU` with `OVMF` firmware and four emulated `NVMe` drives
-carrying a real volume group:
-
-| case                                 | result                                              |
-| ------------------------------------ | --------------------------------------------------- |
-| `UEFI`, four drives, features absent | both set, clean, data intact, `prjquota` mounts     |
-| `BIOS` firmware, same image          | boots, all four modules load                        |
-| booted again, four drives            | `ALREADY DONE`, nothing changed                     |
-| one drive of four, incomplete `VG`   | `NOTHING DONE` - an incomplete group is not touched |
-| a disk with a different `UUID`       | byte-for-byte unchanged                             |
+Two checks that are worth repeating on any host: `/tmp` is `tmpfs`, so a
+`chattr -p` test there fails with "Operation not supported" and proves nothing;
+and root holds `CAP_SYS_RESOURCE`, so an enforcement test must run as an
+unprivileged user or it writes straight through the limit.
 
 ### What is already known about the home server
 
@@ -145,18 +75,26 @@ mapper name rather than a partition. `findmnt` also reports `needs_recovery`
 in the feature list, which is what a mounted `ext4` always shows - the
 `fsck -f` in step 3 is what settles whether that means anything.
 
-### Procedure, per host
+### Procedure, as it actually ran on the VPS
+
+Steps 2 to 5 are the image's own work; nothing is typed at a console.
 
 1. Note the root device and `UUID` from the running system, before rebooting -
    a rescue environment may enumerate devices differently.
-2. Boot the rescue image. Do not mount the root filesystem.
+2. Boot the image. On the home server that is the `USB` stick. If a guest
+   cannot be made to boot removable media, copy `/boot/vmlinuz` and
+   `/boot/initrd.img` out of the `ISO` into the host's own `/boot`, add a
+   `GRUB` entry numbered above `10_linux` passing `quota=reboot`, and arm it
+   for one boot with `grub-reboot <id>`.
 3. `fsck -f` the root filesystem. `tune2fs` will refuse a filesystem it
    considers unclean, and this also makes the before state explicit.
 4. `tune2fs -O project,quota /dev/...`
 5. `fsck -f` again, which is what writes the new quota `inodes`.
-6. Reboot into the installed system and confirm the features are present.
-7. Add `prjquota` to the mount options for the root filesystem and install the
-   `quota` package.
+6. Back in the installed system, confirm both features are present and the
+   filesystem is clean.
+7. Set `quota_enabled` and `quota_root_fstab_options` for the host and run
+   `--tags quota`. Do not stop at `repquota` reporting usage: write past a
+   hard limit **as an unprivileged user** and confirm it fails.
 
 ### What changes in this repository afterwards
 

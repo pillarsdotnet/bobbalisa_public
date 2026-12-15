@@ -203,6 +203,12 @@ menuentry "Enable ext4 project+quota on $label, then power off" {
     initrd /boot/initrd.img
 }
 
+# NO "reboot when done" ENTRY HERE, deliberately. quota=reboot exists and the
+# init honours it, but a machine booting THIS medium would come straight back
+# to this menu and run again. It is for booting the same kernel and initramfs
+# from the host's own disk through a one-shot GRUB entry, where the next boot
+# is the installed system - which is how a hosting provider's guest with no
+# power button gets done without the control panel.
 menuentry "Shell instead (touch nothing automatically)" {
     linux /boot/vmlinuz console=tty0 console=ttyS0,115200 quota=manual
     initrd /boot/initrd.img

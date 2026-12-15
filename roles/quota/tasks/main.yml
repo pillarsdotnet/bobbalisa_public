@@ -1,0 +1,100 @@
+---
+# See defaults/main.yml for why the features are not set here, why the fstab
+# options are stated rather than computed, and what the quotaon unit is for.
+- name: "Give the root filesystem a working directory quota"
+  when: "quota_enabled | bool"
+  vars:
+    quota_root_device: "{{ quota_root_probe.stdout_lines[0] | default('unknown') }}"
+  block:
+
+    - name: "Read the root filesystem's device and features"
+      # findmnt --target rather than the mounts facts: it answers "what is /
+      # on" directly, and the facts would need a longest-prefix match done by
+      # hand. tune2fs -l is the only thing that reports the feature flags.
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          dev=$(findmnt -no SOURCE --target /)
+          printf '%s\n' "$dev"
+          findmnt -no FSTYPE --target /
+          tune2fs -l "$dev" | sed -n 's/^Filesystem features:[[:space:]]*//p'
+        executable: "/bin/bash"
+      changed_when: false
+      register: "quota_root_probe"
+
+    - name: "Refuse to pretend a quota exists without the features"
+      # NOT A STYLE CHECK. With the features absent, every task below still
+      # succeeds: the package installs, fstab takes the option, quotaon exits
+      # quietly, and the result is a cap that accounts nothing and refuses
+      # nothing. That is worse than no quota, because it looks like one.
+      ansible.builtin.assert:
+        that:
+          - "'project' in quota_root_features"
+          - "'quota' in quota_root_features"
+        fail_msg: >-
+          {{ quota_root_device }} does not carry both the "project" and
+          "quota" ext4 features (it has: {{ quota_root_features | join(' ') }}).
+          tune2fs cannot add them to a mounted filesystem, so this is an
+          attended reboot into the image tools/build-quota-iso.sh builds - see
+          docs/TODO.md for the procedure and what it measured on each host.
+        quiet: true
+      vars:
+        quota_root_features: "{{ quota_root_probe.stdout_lines[2] | default('') | split(' ') }}"
+
+    - name: "Install the tools that read and set a quota"
+      ansible.builtin.apt:
+        name: "{{ quota_packages }}"
+        state: "present"
+
+    - name: "Keep prjquota in the root filesystem's mount options"
+      when: "quota_root_fstab_options | length > 0"
+      ansible.posix.mount:
+        path: "/"
+        src: "{{ quota_root_device }}"
+        fstype: "{{ quota_root_probe.stdout_lines[1] | default('ext4') }}"
+        opts: "{{ quota_root_fstab_options }}"
+        # BOTH OF THESE ARE LOAD-BEARING, and the module's defaults are wrong
+        # for a root filesystem: it writes 0 for each when they are omitted,
+        # which turned "/dev/vda2 / ext4 defaults 0 1" into "... 0 0" on
+        # racknerd and quietly took the root filesystem out of the boot-time
+        # fsck. passno 1 is what fsck runs first and alone; dump 0 is what
+        # every modern root carries, dump(8) being long gone.
+        dump: "{{ quota_root_fstab_dump }}"
+        passno: "{{ quota_root_fstab_passno }}"
+        # present, NOT mounted: this writes fstab and stops. "mounted" would
+        # remount the root filesystem of a running host during a converge, and
+        # the option it adds takes effect at the next boot anyway.
+        state: "present"
+
+    - name: "Enable the limits the mount option does not"
+      when: "quota_run_quotaon | bool"
+      ansible.builtin.template:
+        dest: "/etc/systemd/system/{{ quota_quotaon_unit }}"
+        src: "project-quota.service.j2"
+        mode: "0644"
+      notify: "Reload systemd for the quota unit"
+
+    - name: "Start it now as well as at boot"
+      when: "quota_run_quotaon | bool"
+      ansible.builtin.systemd_service:
+        name: "{{ quota_quotaon_unit }}"
+        enabled: true
+        state: "started"
+        daemon_reload: true
+
+    - name: "Report what the quota can actually do"
+      # The whole point of the role, in one line, and the only check that
+      # distinguishes accounting from enforcement without writing a file.
+      ansible.builtin.command:
+        cmd: "quotaon -p -P /"
+      changed_when: false
+      failed_when: false
+      register: "quota_state"
+
+    - name: "Say so"
+      ansible.builtin.debug:
+        msg:
+          - "{{ quota_state.stdout | default('quotaon -p -P / said nothing') }}"
+          - >-
+            features present on {{ quota_root_device }}; fstab options:
+            {{ quota_root_fstab_options | default('left alone', true) }}

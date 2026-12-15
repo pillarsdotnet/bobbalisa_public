@@ -1,0 +1,54 @@
+---
+# Directory quotas on the root filesystem: the ext4 "project" feature, turned
+# into something that actually refuses a write.
+#
+# WHAT THIS ROLE WILL NOT DO IS ENABLE THE FEATURE. "tune2fs -O project,quota"
+# refuses a mounted filesystem, and a root filesystem cannot be unmounted on a
+# running host, so that step belongs to the boot image tools/build-quota-iso.sh
+# makes and is a deliberate, attended reboot. This role asserts the features are
+# already there and fails with that instruction if they are not.
+quota_enabled: false
+
+# quota, for setquota and repquota. The kernel does the accounting; these are
+# the only way to read it or set a limit.
+quota_packages: ["quota"]
+
+# The COMPLETE options field for the root filesystem's fstab entry, including
+# prjquota. Empty leaves fstab alone.
+#
+# STATED, NOT COMPUTED, because this rewrites the root filesystem's mount
+# options on a remote host and a wrong value there is a machine that needs a
+# rescue image to fix. The hosts differ - the VPS carries "defaults", the home
+# server "errors=remount-ro" - so there is no safe default to guess, and the
+# value belongs in host_vars next to the rest of that host's wiring.
+quota_root_fstab_options: ""
+
+# The last two fields of that same entry. They have defaults here because,
+# unlike the options, every root filesystem in this estate wants the same
+# ones - and because ansible.posix.mount writes 0 for each when they are
+# omitted, which is how racknerd's root briefly stopped being fsck'd at boot.
+quota_root_fstab_dump: "0"
+quota_root_fstab_passno: "1"
+
+# WHY A UNIT RUNS quotaon WHEN THE MOUNT OPTION IS ALREADY THERE, which looks
+# redundant and is not. Measured on racknerd 2026-12-15, with the features set
+# and prjquota in fstab:
+#
+#   * accounting worked - "repquota -P /" reported real usage per project id;
+#   * enforcement did NOT - an unprivileged writer put 6148 blocks into a
+#     project whose hard limit was 2048, with conv=fsync, exit 0, no error;
+#   * "quotaon -P /" fixed it immediately - the same write then failed with
+#     "dd: IO error: Disk quota exceeded" after 1 MiB.
+#
+# The reason is that ext4 separates accounting from limits, and on this host
+# the option only ever arrives on a REMOUNT: the kernel command line says
+# "root=UUID=... ro", the initramfs mounts root read-only, and
+# systemd-remount-fs.service remounts it per fstab. A remount enables usage;
+# it does not enable limits. rootflags= on the kernel command line does not
+# help either, because that first mount is read-only.
+#
+# So the fstab option buys accounting and this unit buys enforcement. Set
+# false only on a host where the root filesystem is mounted, not remounted,
+# with the option - and measure it there before believing it.
+quota_run_quotaon: true
+quota_quotaon_unit: "project-quota.service"

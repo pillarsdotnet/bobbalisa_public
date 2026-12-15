@@ -31,6 +31,28 @@ mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
 mount -t tmpfs tmpfs /run
 
+# WHAT quota= ON THE KERNEL COMMAND LINE DOES. Read after /proc is mounted and
+# before anything touches a disk, because "manual" has to be able to stop the
+# run that the rest of this script otherwise performs unconditionally.
+#
+# THIS WAS A SILENT LIE UNTIL 2026-12-15. The boot menu has offered a "Shell
+# instead (touch nothing automatically)" entry passing quota=manual since the
+# image was first built, and nothing here read the command line, so that entry
+# enabled the features exactly like the default one. Every test had taken the
+# default entry, so the menu promised one thing and did another. Anything the
+# menu offers is parsed here or it is not offered.
+MODE=auto
+# shellcheck disable=SC2013  # word splitting is the point: the kernel command
+# line is a single line of space-separated arguments, and reading it by line
+# would hand the whole line to one iteration.
+for arg in $(cat /proc/cmdline 2>/dev/null); do
+    case "$arg" in
+        quota=manual) MODE=manual ;;
+        quota=reboot) MODE=reboot ;;
+        quota=auto)   MODE=auto ;;
+    esac
+done
+
 say() {
     echo "enable-quota: $*"
     echo "enable-quota: $*" >> "$LOG" 2>/dev/null || true
@@ -39,17 +61,36 @@ say() {
 finish() {
     say "----------------------------------------------------------------"
     say "RESULT: $1"
-    say "Powering off in 30 seconds. Remove the boot medium before"
-    say "starting the machine again."
+    if [ "$MODE" = "reboot" ]; then
+        # REBOOTING IS FOR A HOST WITH NO CONSOLE BUTTON, and it is only safe
+        # because the entry that got here is a one-shot: a machine still
+        # booting this image would come straight back to it and run again.
+        # From GRUB's "grub-reboot" the next boot is the default entry, so the
+        # host returns to its installed system by itself - which is the whole
+        # point on a hosting provider where powering on means the control
+        # panel. On removable media, power off instead and take the medium out.
+        say "Rebooting in 30 seconds. This boot entry is a one-shot, so the"
+        say "next boot is the installed system. Take the boot medium out now"
+        say "if there is one."
+    else
+        say "Powering off in 30 seconds. Remove the boot medium before"
+        say "starting the machine again."
+    fi
     say "----------------------------------------------------------------"
     sleep 30
     sync 2>/dev/null || true
     # The knob has to be opened before the trigger is written: the kernel's own
     # default does not necessarily permit a power off.
     echo 1 > /proc/sys/kernel/sysrq 2>/dev/null || true
-    echo o > /proc/sysrq-trigger 2>/dev/null || true
-    sleep 10
-    poweroff -f 2>/dev/null || true
+    if [ "$MODE" = "reboot" ]; then
+        echo b > /proc/sysrq-trigger 2>/dev/null || true
+        sleep 10
+        reboot -f 2>/dev/null || true
+    else
+        echo o > /proc/sysrq-trigger 2>/dev/null || true
+        sleep 10
+        poweroff -f 2>/dev/null || true
+    fi
     # Hanging beats carrying on. There is no root filesystem to boot into from
     # here, and a panic reads like a fault in the filesystem rather than the end
     # of a script that did its job.
@@ -61,6 +102,16 @@ say "ext4 project+quota enabler, built $BUILT_ON"
 say "target: $TARGET_LABEL"
 say "target filesystem UUID: $TARGET_UUID"
 say "================================================================"
+
+if [ "$MODE" = "manual" ]; then
+    say "quota=manual: stopping here, with a shell and nothing done."
+    say "Nothing has been read from or written to any disk."
+    say "The target device is whatever 'blkid -U $TARGET_UUID' names."
+    say "Exit the shell to power off."
+    MODE=auto
+    setsid cttyhack sh 2>/dev/null || sh
+    finish "NOTHING DONE - MANUAL MODE"
+fi
 
 # Modules, in dependency order, because there is no udev here to work it out
 # and busybox modprobe has no module map to read. The builder decompresses

@@ -82,6 +82,14 @@
     - role: "openbao"
       tags: ["openbao", "secrets"]
 
+    # BEFORE forgejo, which is the only consumer: the archive cap it sets wants
+    # a filesystem whose project quota already bites. The role refuses to
+    # pretend - it asserts the ext4 features are present rather than writing a
+    # cap that accounts nothing - so a host that has not had the attended
+    # reboot fails here with the procedure rather than silently later.
+    - role: "quota"
+      tags: ["quota"]
+
     - role: "forgejo"
       tags: ["forgejo"]
     # Tagged for the same reason as fileserver below: moving the printer to
