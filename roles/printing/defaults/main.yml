@@ -407,6 +407,19 @@ printing_airscan_discovery: "enable"
 # /dev/video1 stay exactly as they were and every video application keeps
 # working, verified with v4l2-ctl after the change. Nobody scans a document
 # with a laptop webcam.
+#
+# THIS WRITES TO dll.d AS WELL, and has to. sane-dll reads every file in
+# /etc/sane.d/dll.d on top of dll.conf - the comment above already notices
+# that ordering - so a backend named ONLY in a drop-in is not disabled by
+# commenting it in dll.conf. "hpaio" comes from libsane-hpaio that way and
+# "airscan" from sane-airscan. Found on 2026-12-15 the expensive way: hpaio
+# went on opening a CUPS connection per airsaned reload and never closing it,
+# while "#hpaio" sat in dll.conf looking like the job was done.
+#
+# Both files are dpkg conffiles, so upgrading the owning package can prompt
+# about the edit. That is the price of disabling a backend its own package
+# enables; removing the package instead is the other way, and is better when
+# the hardware it serves is not on the host at all.
 printing_sane_disabled_backends: []
 
 # Base URL AirSane announces, or empty for upstream's behaviour.

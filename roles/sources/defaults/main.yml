@@ -343,6 +343,43 @@ sources_absent_packages:
   # acermagic. nfs-common stays - it carries the client side, which other
   # packages do depend on. racknerd never had it.
   - "nfs-kernel-server"
+  # HP's printing and scanning stack, on a fleet with no HP hardware on it:
+  # no HP on any USB bus, no HP queue in any cupsd, checked on all four Linux
+  # hosts 2026-12-15. hplip was apt-mark MANUAL on each, so apt would never
+  # have resolved it away.
+  #
+  # REMOVED RATHER THAN DISABLED, because the SANE backend it carries is
+  # actively harmful to a host that scans. libsane-hpaio is the only backend
+  # here that links libcups, and on acermagic it cost two separate bugs:
+  #
+  #   * It opened a connection to /run/cups/cups.sock on every airsaned
+  #     reload and never closed it - one descriptor a reload, forever. cupsd
+  #     closes its end properly, so nothing else on the host grows and the
+  #     orphans show up only as a peer of "0" in "ss -x".
+  #   * It is why airsaned would not stop. SIGTERM hung until the stop
+  #     timeout and the process SEGVed in std::thread::join, which is what
+  #     KillSignal=SIGKILL in the airsane package papers over. With hpaio
+  #     gone, SIGTERM alone ended it in two seconds.
+  #
+  # HPLIP bug 1315858 explains both: libcups is not dlopen/dlclose safe and
+  # segfaults in __nptl_deallocate_tsd when the calling thread is joined.
+  # Marked WON'T FIX upstream, so there is nothing to wait for.
+  #
+  # MEASURED BEFORE IT WAS RUN, 2026-12-15: "apt-get -s --autoremove purge
+  # hplip libsane-hpaio" removes hplip, hplip-data, printer-driver-hpcups,
+  # libsane-hpaio and libhpmud0, and nothing else. All five are HP-specific.
+  # printer-driver-postscript-hp stays and is harmless - it is a PPD
+  # collection, not a backend, and it loads nothing into a scanning daemon.
+  #
+  # IT CAN COME BACK ON ITS OWN, which is why this list is the right place
+  # for it rather than a one-off purge: kubuntu-desktop RECOMMENDS hplip, so
+  # any "apt install kubuntu-desktop" or a task package pulling recommends
+  # reinstates the whole stack. Purging on every converge closes that.
+  #
+  # BUYING AN HP PRINTER OR SCANNER REVERSES THIS, and then the bug has to be
+  # fixed rather than avoided - see docs/TODO.md.
+  - "hplip"
+  - "libsane-hpaio"
 
 # DisplayLink USB graphics, for Targus/Synaptics docks that drive HDMI over USB
 # rather than DP alt-mode. Ships only as a proprietary self-extracting installer

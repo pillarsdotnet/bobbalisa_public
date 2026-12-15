@@ -266,6 +266,38 @@
   # AirSane but does disable a backend, which is bobse16's case.
   notify: "Restart airsaned"
 
+- name: "List the dll.d drop-ins that could re-enable a backend"
+  when: printing_sane_disabled_backends | length > 0
+  ansible.builtin.find:
+    paths: "/etc/sane.d/dll.d"
+    file_type: "file"
+  register: "printing_sane_dll_d"
+  changed_when: false
+
+- name: "Stop unwanted SANE backends that a dll.d drop-in enables"
+  # A BACKEND IS NOT ALWAYS NAMED IN dll.conf, and the task above is blind to
+  # the ones that are not. sane-dll reads every file in /etc/sane.d/dll.d as
+  # well, libsane-hpaio ships one holding "hpaio" and sane-airscan ships
+  # another holding "airscan" - so commenting a name in dll.conf alone
+  # disabled NOTHING while reporting success.
+  #
+  # Measured 2026-12-15, which is how this was found: hpaio went on opening a
+  # CUPS connection per airsaned reload and never closing it, with "#hpaio"
+  # written to dll.conf exactly as asked.
+  #
+  # "replace" and not "lineinfile", because this must act only where the name
+  # is ALREADY present: lineinfile with state=present would append "#hpaio"
+  # to every drop-in that does not mention it, which is most of them.
+  when: printing_sane_disabled_backends | length > 0
+  ansible.builtin.replace:
+    path: "{{ item.1.path }}"
+    regexp: "^\\s*{{ item.0 }}\\s*$"
+    replace: "#{{ item.0 }}"
+  loop: "{{ printing_sane_disabled_backends | product(printing_sane_dll_d.files | default([])) | list }}"
+  loop_control:
+    label: "{{ item.0 }} in {{ item.1.path | default('unknown') }}"
+  notify: "Restart airsaned"
+
 - name: "Configure the SANE net backend for networked scanners"
   when: printing_sane_net_hosts | length > 0
   block:

@@ -320,20 +320,21 @@ follow-through, and the first item is the one with a trap in it.
 [sane-788]: https://gitlab.com/sane-project/backends/-/issues/788
 [airsane-154]: https://github.com/SimulPiscator/AirSane/issues/154
 
-- **One socket a reload still leaks**, down from 75 descriptors. Measured as
-  sockets going 10 to 11 across a reload with `eventfd` and `timerfd` both
-  flat, so it is not the `libusb` pair and not the same bug. At one a reload
-  the package's own 1024 is 1000 reloads, which is why the item above is safe
-  to do at all.
+- **The last socket a reload was `HP`'s backend, and it is gone.** See the
+  section below; the whole `HPLIP` stack is purged fleet-wide by
+  `sources_absent_packages`.
 - **The `hotplug` path is proved only halfway.** Enumeration still runs and
   the scanner is still found after each one, measured. Unplugging the scanner,
   reloading, plugging it back in and reloading needs hands on the machine and
   has not been done.
-- **The teardown `SEGV` is untouched.** `airsaned` still crashes in
-  `std::thread::join` on the way out, which is why the package stops it with
-  `SIGKILL`; `systemctl` records that as `failed` whatever the 0.4.16-2
-  changelog hoped. The package also ships `--no-start`, so an upgrade leaves
-  the service down until something starts it.
+- **The teardown `SEGV` is avoided rather than fixed**, and the difference
+  matters. It was `HPLIP` too, so with that stack gone `SIGTERM` alone ends
+  `airsaned` in two seconds. The package still ships `KillSignal=SIGKILL`,
+  which `systemctl` records as a `failed` stop every single time - that could
+  now go back to `SIGTERM` and give clean stops, and the reason it has not is
+  that nobody has decided whether to trust one host's measurement for a
+  package. The package also ships `--no-start`, so an upgrade still leaves the
+  service down until something starts it.
 
 ### What is measured
 
@@ -371,6 +372,71 @@ run and really did not release them, which puts the underlying fault in
 `sane-backends` - a backend whose own `sane_exit` leaves its `libusb` context
 behind when `dll` unloads the library, after which the next `sane_init` loads
 a fresh copy with fresh static state and allocates another.
+
+### `HP`'s backend was the rest of it, and `HPLIP` is off the fleet now
+
+**One backend caused both remaining bugs.** `libsane-hpaio` is the only `SANE`
+backend here that links `libcups`, and on every `sane_get_devices` it opened a
+connection to `/run/cups/cups.sock` and never closed it. `cupsd` closes its
+end properly, so nothing else on the host grows and the orphans are visible
+only as a peer of `0` in `ss -x` - which is why looking at other processes
+found nothing.
+
+Measured on `acermagic` 2026-12-15, ten reloads broken down by descriptor
+type, which is what identified it:
+
+| type      | at rest | after ten reloads |
+| --------- | ------- | ----------------- |
+| `eventfd` | 44      | 44                |
+| `timerfd` | 43      | 43                |
+| pipe      | 12      | 12                |
+| `TCP`     | 13      | 13                |
+| `unix`    | 20      | **30**            |
+
+Then `strace` over one reload, matching every `AF_UNIX` socket against its
+`close()`: four to `/run/dbus/system_bus_socket`, all closed, and one to
+`/run/cups/cups.sock`, never closed.
+
+With `#hpaio` the count is **flat** - 118 across four samples - and
+`libcups.so.2` is no longer mapped into the process. `SIGTERM` alone then
+ended the daemon in two seconds, where before it hung to the stop timeout and
+`SEGV`ed in `std::thread::join`. [`HPLIP` bug 1315858][hplip-1315858] explains
+both and is marked **Won't Fix**: `libcups` is not `dlopen`/`dlclose` safe and
+segfaults in `__nptl_deallocate_tsd` when the calling thread is joined.
+
+No host on this fleet has any `HP` hardware - no `HP` on any `USB` bus, no
+`HP` queue in any `cupsd`, checked on all four Linux hosts - and `hplip` was
+`apt-mark manual` on each, so apt was never going to resolve it away. It is
+now in `sources_absent_packages`, which purges `hplip`, `hplip-data`,
+`printer-driver-hpcups`, `libsane-hpaio` and `libhpmud0` and nothing else.
+Done on all four 2026-12-15, with `dpkg` reporting `unknown ok not-installed`
+and `/etc/sane.d/dll.d` down to `airscan` alone.
+
+A list rather than a one-off purge because **it can come back on its own**:
+`kubuntu-desktop` recommends `hplip`. `printing_sane_disabled_backends` on
+`acermagic` is the second line of defence for the window between that and the
+next converge, and the host that scans is the one where it would cost
+something.
+
+#### If an `HP` printer or scanner is ever bought, this bug comes back
+
+**Then it has to be fixed rather than avoided, and nothing upstream is
+coming.** The one report that names the mechanism is closed as Won't Fix, so
+reinstalling `HPLIP` means taking the leak and the teardown crash back with
+it. What that would cost:
+
+- **Scanning.** `libsane-hpaio` leaks a descriptor per `sane_get_devices`,
+  which means per `airsaned` reload, forever. The soft limit is back at 1024,
+  so about 900 reloads.
+- **Stopping.** The `SIGKILL` in the package is not cosmetic while `HPLIP` is
+  installed; it is the only thing that ends the daemon.
+- **The way out, in order of preference:** keep `HPLIP` for printing but
+  disable only the `SANE` backend - `printing_sane_disabled_backends` does
+  that, and it now reaches `dll.d` where `hpaio` is actually declared; patch
+  `libsane-hpaio` to close its `CUPS` connection and carry the patch the way
+  `airsane` carries its own; or confine the `HP` device to its own host.
+
+[hplip-1315858]: https://bugs.launchpad.net/hplip/+bug/1315858
 
 ### What was ruled out along the way
 
