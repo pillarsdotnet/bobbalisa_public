@@ -22,11 +22,40 @@ Description=Point systemd-resolved at the tailnet for its own domains
 After=tailscaled.service systemd-resolved.service NetworkManager.service
 Requires=tailscaled.service
 PartOf=tailscaled.service systemd-resolved.service NetworkManager.service
+#
+# NO START RATE LIMIT, because the dispatcher legitimately asks for several
+# restarts in a row. One "netplan apply" on homelab reports an event per
+# connection, and on 2026-12-14 that queued SIX starts inside one second
+# against the default burst of 5 per 10s: the unit went to start-limit-hit,
+# refused to start, and left tailscale0 with no domains - a worse outcome than
+# the silent drop this is meant to repair, because a refused unit stays
+# refused until somebody runs "systemctl reset-failed". The work is two
+# idempotent resolvectl calls, so running it too often costs nothing and being
+# refused costs the pin.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
+# NO RemainAfterExit, WHICH IT CARRIED UNTIL 2026-12-14. It made the unit read
+# "active (exited)" for as long as it had ever run, which is a claim about the
+# past dressed up as a claim about the present: on 2026-12-14 this unit was
+# active and tailscale0 had no domains, and nothing in "systemctl status" said
+# otherwise. Letting it go inactive after each run means the state means "it
+# ran", a timer can retrigger it, and "systemctl start" from the dispatcher is
+# not silently a no-op on an already-active unit.
+#
+# Long enough for both waits the script can make: up to 60s for the interface
+# to appear, then the settle loop.
+TimeoutStartSec=180
 ExecStart=/usr/local/sbin/tailscale-resolver
 
 [Install]
-WantedBy=multi-user.target
+# THREE WANTS, NOT ONE, and the extra two are what makes the pin come back.
+# PartOf above propagates a stop and a restart and NOTHING ELSE: measured on
+# homelab 2026-12-14, "netplan apply" stopped NetworkManager, systemd stopped
+# this unit in the same second, NetworkManager came back one second later - and
+# this unit stayed down until the next converge restarted it 48 seconds after
+# that. Naming those services here puts a .wants symlink in each of their
+# dependency directories, so each of them STARTING pulls this back in, which is
+# the edge PartOf does not carry.
+WantedBy=multi-user.target NetworkManager.service systemd-resolved.service tailscaled.service

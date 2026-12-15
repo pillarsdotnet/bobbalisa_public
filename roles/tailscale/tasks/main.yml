@@ -229,8 +229,64 @@
             src: "tailscale-resolver.service.j2"
           register: "tailscale_resolver_unit"
 
+        # ENABLE WILL NOT DO THIS. "systemctl enable" is a no-op on a unit that
+        # is already enabled, so an entry ADDED to WantedBy never reaches disk:
+        # measured on homelab 2026-12-14, naming three services there left only
+        # the multi-user.target symlink in place and the pin still did not come
+        # back when NetworkManager started. "reenable" removes the symlinks and
+        # writes them again from the current [Install], and it is the only
+        # command that does. Gated on the template having changed, because it
+        # reports changed every time it runs.
+        - name: "Install the timer that checks it is still in place"
+          ansible.builtin.template:
+            dest: "/etc/systemd/system/tailscale-resolver.timer"
+            group: "root"
+            mode: "u=rw,g=r,o=r"
+            owner: "root"
+            src: "tailscale-resolver.timer.j2"
+          register: "tailscale_resolver_timer"
+
+        - name: "Rewrite the install symlinks when the unit changed"
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+          when:
+            - "not ansible_check_mode"
+            - "tailscale_resolver_unit is changed"
+
+        - name: "Link the unit into every service that should pull it back"
+          ansible.builtin.command:
+            argv: ["systemctl", "reenable", "tailscale-resolver.service"]
+          changed_when: true
+          when:
+            - "not ansible_check_mode"
+            - "tailscale_resolver_unit is changed"
+
+        - name: "Find out whether NetworkManager has a dispatcher here"
+          ansible.builtin.stat:
+            path: "{{ tailscale_resolver_dispatcher_file | dirname }}"
+          register: "tailscale_resolver_dispatcher_dir"
+
+        # The event NetworkManager reports without restarting itself, which is
+        # the one the unit's dependencies cannot see. Skipped where there is no
+        # dispatcher to run it; the unit alone still covers a restart.
+        - name: "Re-apply the pin when NetworkManager reconfigures a link"
+          when: "tailscale_resolver_dispatcher_dir.stat.isdir | default(false)"
+          ansible.builtin.template:
+            dest: "{{ tailscale_resolver_dispatcher_file }}"
+            group: "root"
+            mode: "u=rwx,g=rx,o=rx"
+            owner: "root"
+            src: "tailscale-resolver-dispatcher.sh.j2"
+
         # Not in check mode: the unit only exists there in the report, and
         # systemd is asked about the real machine.
+        #
+        # ENABLED MATTERS MORE THAN IT LOOKS. The unit's WantedBy names
+        # NetworkManager, systemd-resolved and tailscaled as well as
+        # multi-user.target, so it is "systemctl enable" that writes the
+        # symlink into each of their .wants directories - the dependency that
+        # brings the pin back when one of them starts. A unit left merely
+        # started has none of them.
         - name: "Start it, and again whenever it changed"
           ansible.builtin.systemd_service:
             daemon_reload: true
@@ -243,6 +299,16 @@
                  else "started" }}
           when: "not ansible_check_mode"
 
+        - name: "Run the check on a timer as well"
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+            enabled: true
+            name: "tailscale-resolver.timer"
+            state: >-
+              {{ "restarted" if tailscale_resolver_timer is changed
+                 else "started" }}
+          when: "not ansible_check_mode"
+
     # The reverse, so that setting tailscale_accept_dns back to true is a
     # complete undo rather than leaving a unit behind that fights tailscaled
     # for the same link.
@@ -252,9 +318,12 @@
         - name: "Stop and disable the unit"
           ansible.builtin.systemd_service:
             enabled: false
-            name: "tailscale-resolver.service"
+            name: "{{ item }}"
             state: "stopped"
           failed_when: false
+          loop:
+            - "tailscale-resolver.timer"
+            - "tailscale-resolver.service"
 
         - name: "Remove its files"
           ansible.builtin.file:
@@ -262,7 +331,9 @@
             state: "absent"
           loop:
             - "/etc/systemd/system/tailscale-resolver.service"
+            - "/etc/systemd/system/tailscale-resolver.timer"
             - "/usr/local/sbin/tailscale-resolver"
+            - "{{ tailscale_resolver_dispatcher_file }}"
           notify: "Reload the systemd manager"
 
 # Leaving the network. The package stays: it is in the common package list, so

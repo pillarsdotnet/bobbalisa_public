@@ -5,14 +5,30 @@
 # NOT accept the configuration the control server pushes. See
 # tailscale_accept_dns in that role's defaults for why it does not.
 #
-# WAITING FOR THE INTERFACE IS THE WHOLE JOB. resolvectl fails on a link that
+# WAITING FOR THE INTERFACE IS HALF THE JOB. resolvectl fails on a link that
 # does not exist yet, and tailscaled creates tailscale0 some way into its own
 # startup, so ordering this unit after tailscaled.service is necessary and not
 # sufficient. Without the wait this runs once at boot, fails, and the host
 # comes up with no tailnet names and nothing in the journal that says why.
+#
+# CONFIRMING THE SETTING IS THE OTHER HALF, and it is why this does not simply
+# apply and exit. NetworkManager goes on reconfiguring a link for several
+# seconds after it reports "up", and wipes per-link DNS again when it does.
+# Measured on homelab 2026-12-14: one "netplan apply" produced twelve starts of
+# this unit, eight of which ran to completion, and tailscale0 still ended with
+# no domains - the last run finished before NetworkManager had finished. There
+# is no later event to hook, so the fix is to hold on and keep checking for a
+# while rather than to trust a single pass.
 set -eu
 
 iface="{{ tailscale_resolver_interface }}"
+servers="{{ tailscale_resolver_servers | join(' ') }}"
+domains="{{ tailscale_resolver_domains | join(' ') }}"
+
+# How long to keep watching after applying, and how often to look. Fifteen
+# seconds covers what NetworkManager was measured to take; the timer is the
+# backstop for anything slower.
+settle_seconds={{ tailscale_resolver_settle_seconds }}
 
 i=0
 while [ "$i" -lt 60 ]; do
@@ -28,9 +44,49 @@ if [ ! -d "/sys/class/net/$iface" ]; then
     exit 1
 fi
 
-resolvectl dns "$iface" {{ tailscale_resolver_servers | join(' ') }}
-resolvectl domain "$iface" {{ tailscale_resolver_domains | join(' ') }}
+# What resolved currently reports for the link, as a sorted word list, so that
+# a different ORDER does not read as a different setting.
+current_domains() {
+    resolvectl domain "$iface" 2>/dev/null \
+        | sed 's/^[^:]*://' \
+        | tr ' ' '\n' \
+        | sed '/^$/d' \
+        | sort \
+        | tr '\n' ' '
+}
 
-# Report what was applied, so "systemctl status" answers the question rather
-# than only saying the unit succeeded.
-resolvectl domain "$iface"
+wanted_domains="$(printf '%s\n' $domains | sort | tr '\n' ' ')"
+
+apply() {
+    # Unquoted on purpose: both are space-separated lists of arguments.
+    # shellcheck disable=SC2086
+    resolvectl dns "$iface" $servers
+    # shellcheck disable=SC2086
+    resolvectl domain "$iface" $domains
+}
+
+# ALREADY RIGHT MEANS SILENT. The timer runs this often, and a line per run
+# would bury the runs that actually did something.
+if [ "$(current_domains)" = "$wanted_domains" ]; then
+    exit 0
+fi
+
+apply
+applied_again=0
+
+i=0
+while [ "$i" -lt "$settle_seconds" ]; do
+    sleep 1
+    if [ "$(current_domains)" != "$wanted_domains" ]; then
+        apply
+        applied_again=$((applied_again + 1))
+    fi
+    i=$((i + 1))
+done
+
+# Report what was applied, so "systemctl status" and the journal answer the
+# question rather than only saying the unit succeeded. The retry count is the
+# interesting number: a non-zero one means something took the pin away again
+# while this was watching.
+printf '%s re-applied; %s further re-applications during %ss settle: %s\n' \
+    "$iface" "$applied_again" "$settle_seconds" "$(current_domains)"

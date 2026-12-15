@@ -1,0 +1,49 @@
+#!/bin/sh
+# Managed by Ansible (roles/tailscale). Do not edit.
+#
+# Re-applies the tailnet resolver pin when NetworkManager reconfigures a link
+# WITHOUT restarting itself. That case is invisible to systemd: the unit is
+# Type=oneshot with RemainAfterExit, so it still reads "active" while the
+# runtime state it set is gone, and nothing asks it to run again. Measured on
+# homelab 2026-12-14 - tailscale0 with no domains at all and
+# tailscale-resolver.service active, so every .lan name quietly answered with a
+# LAN address. The unit's own WantedBy covers the other case, where
+# NetworkManager stops and starts.
+#
+# NetworkManager runs this with the interface as $1 and the event as $2.
+set -eu
+
+iface="${1:-}"
+action="${2:-}"
+
+# THE PINNED INTERFACE IS NOT A TRIGGER. It is normally unmanaged here, so
+# NetworkManager has no reason to report it, but an event for the very link
+# this restarts would be a loop rather than a repair.
+if [ "$iface" = "{{ tailscale_resolver_interface }}" ]; then
+    exit 0
+fi
+
+# ONLY the two events that follow a link being reconfigured. The dhcp pair and
+# connectivity-change were here first and were dropped: they arrive alongside
+# "up" rather than instead of it, so they multiplied the restarts without
+# catching anything new, and the unit carries no start rate limit now partly
+# because of them. Every other event - down, pre-up, hostname, the vpn pair -
+# either precedes the settings being lost or has nothing to do with them.
+case "$action" in
+    up|reapply) ;;
+    *) exit 0 ;;
+esac
+
+# START, NOT RESTART. The unit has no RemainAfterExit, so it is inactive
+# between runs and "start" does run it - while a run already in progress is
+# left alone instead of being killed, which is what restart did: one "netplan
+# apply" on 2026-12-14 logged three "Failed with result 'signal'" as each
+# dispatcher event SIGTERMed the previous run in the middle of its settle loop.
+# Joining that run is right rather than merely quieter, because its own loop
+# already watches for the change this event is reporting.
+#
+# --no-block, BECAUSE THIS SCRIPT IS IN NETWORKMANAGER'S WAY. The dispatcher
+# runs it synchronously, and the unit is ordered After NetworkManager.service,
+# so waiting for that job to finish can deadlock the thing whose event we are
+# answering. Queue it and get out.
+exec systemctl start --no-block tailscale-resolver.service

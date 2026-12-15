@@ -82,6 +82,29 @@ tailscale_resolver_domains: []
 # only so the unit template has a single place to read it from.
 tailscale_resolver_interface: "tailscale0"
 
+# Where the NetworkManager dispatcher script goes, and the one case the unit's
+# own dependencies cannot see: NetworkManager reconfiguring a link without
+# restarting itself. The unit is Type=oneshot with RemainAfterExit, so it still
+# reads "active" while the runtime pin it set is gone - see the script for what
+# that measured like. Installed only where the dispatcher directory already
+# exists, because a host with no NetworkManager has nothing to answer the
+# event and should not be given the directory as though it had.
+tailscale_resolver_dispatcher_file: "/etc/NetworkManager/dispatcher.d/50-tailscale-resolver"
+
+# How long the script keeps watching after it applies the pin, in seconds.
+# NetworkManager goes on reconfiguring a link after it reports "up" and takes
+# per-link DNS away again when it does, so a single pass loses the race - see
+# the script. Fifteen seconds covers what was measured on homelab; the timer
+# below is what covers anything slower.
+tailscale_resolver_settle_seconds: 15
+
+# The backstop timer. One minute is cheap because the script exits silently
+# when the setting is already right, which is almost every run: the cost is two
+# resolvectl calls and no journal line. OnBootSec is later than the unit's own
+# boot run, which happens through multi-user.target.
+tailscale_resolver_timer_boot_sec: "2min"
+tailscale_resolver_timer_interval: "1min"
+
 # Routes to and from the LAN. Both off: every host here has its own path to
 # the home network already, and a subnet router that nobody needs is a way to
 # send traffic somewhere surprising. Set tailscale_advertise_routes on a host

@@ -1,0 +1,26 @@
+[Unit]
+# Managed by Ansible (roles/tailscale). Do not edit.
+#
+# THE BACKSTOP, not the mechanism. The unit's own WantedBy covers a boot and a
+# restart of NetworkManager, systemd-resolved or tailscaled, and the dispatcher
+# script covers a link being reconfigured without any of those restarting.
+# Neither covers whatever has not been thought of, and on this estate the pin
+# is load-bearing: homelab unseals its OpenBao by resolving a name on the
+# tailnet, so a host whose pin is quietly down is a host that cannot come back
+# from a power cut unattended.
+#
+# The script exits silently when the setting is already right, so a run that
+# finds nothing to do costs two resolvectl calls and writes nothing to the
+# journal.
+Description=Check the tailnet resolver pin is still in place
+
+[Timer]
+OnBootSec={{ tailscale_resolver_timer_boot_sec }}
+OnUnitInactiveSec={{ tailscale_resolver_timer_interval }}
+# A minute of slack, so this coalesces with other timers instead of waking the
+# machine on its own account.
+AccuracySec=1min
+Unit=tailscale-resolver.service
+
+[Install]
+WantedBy=timers.target

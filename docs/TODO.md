@@ -400,25 +400,6 @@ regenerates, so removing them means removing them from the connection
 Worth doing in the same pass: that file also held the wireless passphrase in
 cleartext, and the two copies in `/root` still do.
 
-## The `tailnet` resolver pin does not survive `netplan apply`
-
-`tailscale-resolver.service` applies the `tailnet`'s domains to `tailscale0` with
-`resolvectl`, which sets **runtime** state. Anything that reconfigures the link
-drops it, and every `.lan` name then quietly resolves to a `LAN` address
-instead of a `tailnet` one - no error, just the wrong answer.
-
-`PartOf=tailscaled.service systemd-resolved.service NetworkManager.service`
-covers a restart of any of those three, and that is most of it. It does **not**
-cover `netplan apply`, which was observed twice on 2026-12-14 leaving
-`tailscale0` with no domains at all and needing
-`systemctl restart tailscale-resolver` by hand afterwards.
-
-Options, none of them tried yet: a `networkd-dispatcher` hook, a `systemd.path`
-unit watching the interface, or a periodic timer that reapplies and is cheap
-enough to run often. The check that would catch it in the meantime already
-exists - `resolver_verify_names` with `expect:` set fails loudly on exactly
-this, which is how it was found both times.
-
 ## Give `bobse16` a public name, or decide it should not have one
 
 `homelab.bobbalisa.org` and `acermagic.bobbalisa.org` resolve to the router's
