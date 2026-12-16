@@ -53,19 +53,33 @@ for arg in $(cat /proc/cmdline 2>/dev/null); do
         esac
 done
 
-# EVERY REAL SERIAL PORT, NOT JUST THE CONSOLE. stdout reaches /dev/console,
-# which is the LAST console= on the command line that actually registered - and
-# a port can be perfectly usable while never registering as a console. Measured
-# on the home server 2026-12-15: the command line named ttyS4 and ttyS5, only
-# ttyS4 appeared in /sys/class/tty/console/active, yet a plain write to
-# /dev/ttyS5 still came out of the port. With one adapter on one of two
-# headers, guessing which is which is how a run ends up invisible, so this
-# writes to both and the choice stops mattering.
+# EVERY REAL SERIAL PORT, NOT JUST THE CONSOLE, because a port can carry the
+# kernel's messages and still not be where this script's own output goes.
+#
+# PRINTK CONSOLES ARE NOT /dev/console. /sys/class/tty/console/active lists
+# every console the kernel prints to; only its LAST entry is the one
+# /dev/console - and therefore stdout - is connected to. Skipping every name in
+# that file skips ports that stdout does not cover.
+#
+# THIS COST A WHOLE RUN ON THE HOME SERVER, 2026-12-15. The file read
+# "ttyS4 tty0", so /dev/console was tty0, the monitor; ttyS4 was a printk
+# console and the only header with a cable on it. Every say() went to a screen
+# nobody was watching, while this scan excluded ttyS4 for appearing in the file
+# at all and wrote to ttyS0 and ttyS5, which had nothing attached. The kernel
+# narrated the boot over the cable and the script said not one word. Proved
+# afterwards on the booted host: a marker written to /dev/console never reached
+# the cable, the same marker written to /dev/ttyS4 arrived at once.
 #
 # A port is real when it has a base address and a known type; the dozens of
-# stub ttyS* a kernel registers all read port 0x0 and type 0. Ports already
-# carrying the console are skipped, because stdout covers them and a doubled
-# line reads like the script ran twice.
+# stub ttyS* a kernel registers all read port 0x0 and type 0. Only the port
+# stdout already reaches is skipped, because a doubled line reads like the
+# script ran twice.
+#
+# clocal AND -crtscts ARE NOT COSMETIC. Opening a serial port whose carrier is
+# low blocks until it rises, and an unused header has no carrier; with hardware
+# flow control on, a write to one waits for a CTS that never comes. These two
+# are what make an open of an empty header return. The driver saves termios on
+# last close, so setting them here holds for the writes below.
 EXTRA_TTYS=""
 scan_serial_ports() {
     EXTRA_TTYS=""
@@ -74,11 +88,13 @@ scan_serial_ports() {
         [ "$(cat "$_t/port" 2>/dev/null)" = "0x0" ] && continue
         [ "$(cat "$_t/type" 2>/dev/null)" = "0" ] && continue
         _n="${_t##*/}"
-        case " $(cat /sys/class/tty/console/active 2>/dev/null) " in
-            *" $_n "*) continue ;;
-        esac
+        # The last field, not any field: see above.
+        _stdout_tty="$(cat /sys/class/tty/console/active 2>/dev/null)"
+        _stdout_tty="${_stdout_tty##* }"
+        [ "$_n" = "$_stdout_tty" ] && continue
         [ -w "/dev/$_n" ] || continue
-        stty -F "/dev/$_n" 115200 cs8 -cstopb -parenb 2>/dev/null || true
+        stty -F "/dev/$_n" 115200 cs8 -cstopb -parenb clocal -crtscts \
+            2>/dev/null || true
         EXTRA_TTYS="$EXTRA_TTYS /dev/$_n"
     done
 }
@@ -90,11 +106,25 @@ scan_serial_ports() {
 # cable on it.
 scan_serial_ports
 
+# UNDER timeout, BELT AND BRACES. clocal above should stop an open of an empty
+# header from blocking, but a say() that hangs takes the whole run with it and
+# there is nobody at the console to notice - which is exactly the failure this
+# image exists to avoid. Two seconds a port, and the message goes through the
+# environment so no quoting of "$*" has to survive a nested shell.
 say() {
     echo "enable-quota: $*"
     echo "enable-quota: $*" >> "$LOG" 2>/dev/null || true
     for _d in $EXTRA_TTYS; do
-        echo "enable-quota: $*" > "$_d" 2>/dev/null || true
+        # IN A SUBSHELL WITH ITS STDERR REDIRECTED, not just the command's:
+        # "Terminated" for a signalled child is printed by the shell that waits
+        # on it, not by the child, so redirecting the child alone still puts
+        # that word on the console every time the guard fires. Measured with
+        # the image's own busybox: the subshell form prints nothing.
+        # shellcheck disable=SC2016  # single quotes are the point: the inner
+        # shell expands these from its own environment, which is how the
+        # message gets there without this quoting having to survive twice.
+        ( _MSG="enable-quota: $*" _DEV="$_d" \
+            timeout 2 sh -c 'echo "$_MSG" > "$_DEV"' ) 2>/dev/null || true
     done
 }
 

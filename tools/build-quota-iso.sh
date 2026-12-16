@@ -156,8 +156,11 @@ done < <(
 #     have been noticed until the day sysrq was unavailable.
 #   * setsid and cttyhack give quota=manual a shell with a controlling
 #     terminal, so job control works instead of "can't access tty".
+#   * timeout bounds every write to a serial port that is not stdout. An open
+#     of a header with no carrier blocks until one appears, so without this one
+#     unused port can hang a run that nobody is watching.
 for applet in sh ash mount umount sleep echo cat grep sed tee mkdir ls dmesg \
-    poweroff reboot sync insmod printf stty setsid cttyhack; do
+    poweroff reboot sync insmod printf stty setsid cttyhack timeout; do
     ln -sf busybox "$root/bin/$applet"
 done
 
