@@ -286,13 +286,22 @@
   # The regexp matches only an uncommented name on a line of its own, so a
   # backend already commented out is not counted as enabled and does not get
   # commented twice.
+  #
+  # ONE BACKSLASH, because this is a folded scalar. YAML does no escape
+  # processing in > or |, so what is written here is what Jinja's lexer gets,
+  # and Jinja leaves \\s as a literal backslash followed by s - a regexp that
+  # matches nothing. In a "quoted" scalar it would have to be doubled, because
+  # there YAML consumes one level first. Written doubled here on 2026-12-16 the
+  # allow-list silently collapsed: every backend matched nothing, difference
+  # returned an empty list, and the trim became just the deny-list, so the host
+  # kept all 77 backends and the play still reported ok.
   ansible.builtin.set_fact:
     printing_sane_trim: >-
       {{ printing_sane_disabled_backends
          if printing_sane_enabled_backends | length == 0
          else (printing_sane_dll_contents.results
                | map(attribute="content") | map("b64decode")
-               | map("regex_findall", "(?m)^\\s*([A-Za-z0-9_]+)\\s*$")
+               | map("regex_findall", "(?m)^\s*([A-Za-z0-9_]+)\s*$")
                | flatten | unique
                | difference(printing_sane_enabled_backends)
                | union(printing_sane_disabled_backends) | sort) }}
