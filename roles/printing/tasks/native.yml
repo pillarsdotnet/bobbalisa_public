@@ -496,6 +496,7 @@
           RANDOM_PATHS=false
           COMPATIBLE_PATH=true
           OPTIONS_FILE=/etc/airsane/options.conf
+          PERSISTENT_SANE_INIT={{ printing_airsane_persistent_sane_init | bool | lower }}
           ACCESS_FILE=/etc/airsane/access.conf
           IGNORE_LIST=/etc/airsane/ignore.conf
         dest: "/etc/default/airsane"

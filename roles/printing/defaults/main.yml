@@ -332,15 +332,38 @@ printing_airsane_restart: "on-failure"
 # application retries in, which is the thing that matters.
 printing_airsane_restart_sec: 10
 
+# Keep one SANE initialisation for the process lifetime rather than cycling it
+# on every reload. THIS IS WHAT MAKES THE SOFT LIMIT BELOW SAFE, and it is a
+# default of this role rather than of the package, which is the whole reason
+# it has to be written down here.
+#
+# It was unconditional until 2026-12-16, when the airsane package stopped
+# carrying the fix as a quilt patch and started carrying upstream's own tree
+# with the change as an opt-in --persistent-sane-init. Upstream declined the
+# unconditional version for a good reason: AirSane issue 149 is a Canon
+# DR-2010C that bands and discolours every scan after the first unless
+# sane_exit() runs between scans, so some backends need the cycling this
+# turns off. The package therefore ships it false, as upstream does, and this
+# role turns it on - which left a window where the new package was installed
+# and nothing set the variable, measured at 29.6 leaked descriptors a reload
+# against the 1024 limit below.
+#
+# TURN THIS OFF for a host whose scanner is one of the affected ones. The
+# cost is the leak coming back, so pair it with raising
+# printing_airsane_limit_nofile again.
+printing_airsane_persistent_sane_init: true
+
 # Soft descriptor limit for airsaned. 1024 is systemd's own default, and
 # restoring it is the point: this is no longer load-bearing.
 #
-# THE LEAK IT WAS SIZED FOR IS FIXED. airsane 0.4.16-3 holds one SANE
-# initialisation for the process lifetime instead of cycling it per reload,
-# so a reload leaks one descriptor rather than 75 - and a socket rather than
-# the libusb pair, which is a different and far smaller bug. Measured on
-# acermagic 2026-12-15 against the published package: 120 descriptors at rest
-# and 121, 122, 123 over three reloads.
+# THE LEAK IT WAS SIZED FOR IS FIXED, BY THE OPTION ABOVE AND NOT BY THE
+# PACKAGE. With printing_airsane_persistent_sane_init true, one SANE
+# initialisation is held for the process lifetime instead of being cycled per
+# reload. Measured on acermagic 2026-12-15 against the published package, when
+# the fix was still a patch and unconditional: 120 descriptors at rest and
+# 121, 122, 123 over three reloads. Re-measured 2026-12-16 against the
+# upstream-source package, 77 backends, 10 reloads: +0 a reload with the
+# option on, +22.2 with it off.
 #
 # 1024 against 120 at rest is about 900 reloads, which is the survivability
 # 65536 bought BEFORE the fix. Carrying a sixty-four-fold override for a bug
