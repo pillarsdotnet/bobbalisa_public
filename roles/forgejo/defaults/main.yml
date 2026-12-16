@@ -685,6 +685,138 @@ forgejo_runner_valid_volumes: []
 # The home server never hit it: it is a desktop, so the keyring really does answer.
 forgejo_runner_docker_credstore: ""
 
+# ---------------------------------------------------------------- CI image
+# Whether this runner host builds the image Actions jobs run in.
+#
+# WHY IT EXISTS. Every one of the forty-seven repositories on this forge began
+# its jobs with the same apt-get: pre-commit in forty-six of them,
+# ca-certificates and git in forty-three, curl in forty-one, dpkg-dev in
+# forty, devscripts in thirty-three. On a stock ubuntu image that download is
+# paid on every run of every repository, and the bill scales with jobs rather
+# than with repositories. Paying it once when the image is built is strictly
+# cheaper.
+#
+# WHY THE RUNNER HOST BUILDS IT. container.docker_host is "-", so a job has no
+# docker socket and cannot build an image - deliberately, so that a workflow
+# needing to build one is given that rather than every job holding the keys to
+# the host. container.force_pull is false, so an image that exists locally is
+# used as it stands: building here means no registry and no registry
+# credentials anywhere in the path.
+forgejo_runner_ci_image_enabled: true
+
+# The image's name. Unqualified on purpose, so nothing tries to resolve it
+# against a registry; it exists only on the hosts that build it.
+#
+# A MISSING IMAGE FAILS A JOB AT PULL TIME with a confusing reference to
+# Docker Hub, which is the cost of an unqualified name. The alternative,
+# prefixing "localhost/", is worse: docker reads that as a registry at
+# localhost and tries to reach it.
+forgejo_runner_ci_image_name: "bobbalisa-ci"
+
+# Ubuntu releases to build it for, which must cover every release named by a
+# workflow's matrix. As of 2026-12-16: 24.04 in thirteen workflows, 26.04 in
+# twenty-eight, 26.10 in thirty-six.
+#
+# A RELEASE MISSING FROM HERE IS NOT A SILENT FALLBACK - the job fails trying
+# to pull an image that was never built. Adding a release to a matrix means
+# adding it here in the same change.
+forgejo_runner_ci_image_releases:
+  - "24.04"
+  - "26.04"
+  - "26.10"
+
+# Rebuild an image this many days old even when nothing else changed.
+#
+# NOT HOUSEKEEPING. The image carries real packages, and a job's own "apt-get
+# update" refreshes the index without upgrading anything already installed -
+# so a curl or git in here stays the version it was built with until something
+# rebuilds it. Seven days bounds how far behind a security update the
+# pre-installed copy can be, without rebuilding on every converge.
+forgejo_runner_ci_image_max_age_days: 7
+
+# What the image carries.
+#
+# GENEROUS ON PURPOSE. A package here is downloaded once per rebuild; a
+# package a workflow installs is downloaded once per run. So the test for
+# inclusion is "does any workflow want it", not "do most of them". Omitted
+# deliberately are the heavy and narrowly used ones - dotnet-sdk, powershell,
+# clang-format-21, nodejs - which belong to one repository each and would cost
+# every other repository's image size for nothing.
+forgejo_runner_ci_image_packages:
+  # Needed by nearly every workflow here.
+  - "ca-certificates"
+  - "curl"
+  - "git"
+  - "pre-commit"
+  # Debian packaging, which is what most of these repositories are for.
+  - "build-essential"
+  - "debhelper"
+  - "devscripts"
+  - "dh-debputy"
+  - "dpkg-dev"
+  - "equivs"
+  - "fakeroot"
+  - "lintian"
+  # The mirror workflows rewrite history on the way out.
+  - "git-filter-repo"
+  # runuser comes from util-linux and useradd from passwd: registry-upload
+  # builds as an unprivileged user and needs both.
+  - "passwd"
+  - "util-linux"
+  # Compiler cache. Every registry-upload in the estate installs this itself
+  # when ccache.bobbalisa.org answers, so it is paid per run today.
+  - "ccache"
+  # Small and generally useful: jq for reading API replies, xz-utils for
+  # upstream tarballs, patch for quilt, and the three below for the
+  # autotools builds that some upstreams still need.
+  - "jq"
+  - "xz-utils"
+  - "patch"
+  - "help2man"
+  - "pkg-config"
+  # Python, for the hooks pre-commit runs and for the language server protocol
+  # types that dh-debputy's own checks import.
+  - "python3"
+  - "python3-lsprotocol"
+  - "python3-venv"
+
+# Binaries the image must actually provide, checked by running the image once
+# after a rebuild.
+#
+# A BUILD THAT SUCCEEDS IS NOT AN IMAGE THAT WORKS: a renamed package installs
+# nothing useful and the failure then surfaces as "command not found" in
+# whichever repository runs next, far from the cause. These are the commands
+# the workflows call by name.
+forgejo_runner_ci_image_required_tools:
+  - "curl"
+  - "dch"
+  - "dpkg-buildpackage"
+  - "dpkg-parsechangelog"
+  - "equivs-build"
+  - "fakeroot"
+  - "git"
+  - "git-filter-repo"
+  - "jq"
+  - "lintian"
+  - "mk-build-deps"
+  - "pre-commit"
+  - "python3"
+  - "runuser"
+  - "useradd"
+
+# Hash of the image specification, used to decide whether the image on the
+# host still matches this configuration.
+#
+# IT HASHES THE TEMPLATE, NOT THE RENDERED Dockerfile, because the render
+# carries the hash as a label and hashing that would be circular. Covering the
+# template source together with the package list and the release catches every
+# change that can alter the image.
+forgejo_runner_ci_image_spec_hash: >-
+  {{ (lookup("ansible.builtin.file",
+             role_path ~ "/templates/ci-image.Dockerfile.j2")
+      ~ (forgejo_runner_ci_image_packages | join(","))
+      ~ ci_image_release | default("")) | hash("sha256") }}
+
 # ---------------------------------------------------------------------------
 # The tarpit: a generated link maze that identifies robots by behaviour, so
 # the repositories can be PUBLIC without feeding the crawl.

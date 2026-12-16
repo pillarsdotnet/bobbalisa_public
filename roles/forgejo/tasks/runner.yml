@@ -396,3 +396,13 @@
     enabled: true
     name: "forgejo-runner"
     state: "started"
+
+# AFTER the runner is up, not before: building three images takes minutes, and
+# a job arriving meanwhile runs on whatever image it already has. The images
+# are an optimisation, so nothing here should delay the daemon doing the work.
+- name: "Build the images Actions jobs run in"
+  when: "forgejo_runner_ci_image_enabled | bool"
+  ansible.builtin.include_tasks: "ci-image.yml"
+  loop: "{{ forgejo_runner_ci_image_releases }}"
+  loop_control:
+    loop_var: "ci_image_release"

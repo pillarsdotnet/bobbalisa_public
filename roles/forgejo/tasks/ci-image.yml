@@ -1,0 +1,130 @@
+---
+# Build one release's CI image on this runner host. Included once per entry in
+# forgejo_runner_ci_image_releases, with ci_image_release set.
+#
+# THE IMAGE IS NEVER PUSHED ANYWHERE. The runner sets container.force_pull to
+# false, so an image that exists locally is used as it stands; building it here
+# means no registry, no registry credentials, and nothing to go stale in a
+# registry after a runner is retired. The cost is that each runner host builds
+# its own copy, which is two hosts and a few minutes.
+#
+# community.docker is deliberately not used. It is not in requirements.yml, and
+# the comment there explains why that matters: a collection present from apt on
+# a workstation but absent from CI's venv fails the syntax check and nothing
+# else. One command module with an explicit argv avoids adding a dependency for
+# a single task.
+
+- name: "Render the Dockerfile for {{ ci_image_release }}"
+  # THE SPEC HASH COVERS THE TEMPLATE, NOT THE RENDER, because the render
+  # contains the hash and hashing it would be circular. Hashing the template
+  # source together with the package list and the release catches every change
+  # that could alter the image: a new package, a dropped one, or any edit to
+  # the Dockerfile itself.
+  ansible.builtin.template:
+    src: "ci-image.Dockerfile.j2"
+    dest: "{{ forgejo_runner_home }}/ci-image-{{ ci_image_release }}.Dockerfile"
+    owner: "root"
+    group: "root"
+    mode: "u=rw,g=r,o=r"
+  vars:
+    ci_image_spec_hash: "{{ forgejo_runner_ci_image_spec_hash }}"
+  register: "forgejo_runner_ci_dockerfile"
+
+- name: "Read the spec hash of the image already here, for {{ ci_image_release }}"
+  ansible.builtin.command:
+    argv:
+      - "docker"
+      - "image"
+      - "inspect"
+      - "--format"
+      - '{{ "{{" }} index .Config.Labels "org.bobbalisa.ci-image.spec" {{ "}}" }}'
+      - "{{ forgejo_runner_ci_image_name }}:{{ ci_image_release }}"
+  register: "forgejo_runner_ci_image_current"
+  changed_when: false
+  failed_when: false
+  # Read-only, so it runs under --check as well: without this a --check run
+  # cannot say whether the image would be rebuilt, which is the one thing it
+  # was asked.
+  check_mode: false
+
+- name: "Read when the image was built, for {{ ci_image_release }}"
+  ansible.builtin.command:
+    argv:
+      - "docker"
+      - "image"
+      - "inspect"
+      - "--format"
+      - '{{ "{{" }} .Created {{ "}}" }}'
+      - "{{ forgejo_runner_ci_image_name }}:{{ ci_image_release }}"
+  register: "forgejo_runner_ci_image_created"
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: "Build the CI image for {{ ci_image_release }}"
+  # REBUILT ON THREE CONDITIONS, and the third is the one that is easy to leave
+  # out. Missing and changed are obvious. Stale matters because the image
+  # carries real packages: a job's own "apt-get update" refreshes the index but
+  # upgrades nothing already installed, so a curl or git in here goes on being
+  # the version it was built with until something rebuilds it. An age ceiling
+  # bounds that without anyone having to watch for it, and --pull means the
+  # rebuild starts from a current base rather than a cached one.
+  when: >-
+    forgejo_runner_ci_image_current.rc != 0
+    or forgejo_runner_ci_image_current.stdout | trim
+       != forgejo_runner_ci_image_spec_hash
+    or forgejo_runner_ci_image_created.rc != 0
+    or (
+      (forgejo_runner_ci_image_created.stdout | trim)[:19] | to_datetime('%Y-%m-%dT%H:%M:%S')
+      < ('%Y-%m-%dT%H:%M:%S' | strftime(
+          ansible_date_time.epoch | int
+          - (forgejo_runner_ci_image_max_age_days | int * 86400)))
+         | to_datetime('%Y-%m-%dT%H:%M:%S')
+    )
+  ansible.builtin.command:
+    argv:
+      - "docker"
+      - "build"
+      - "--pull"
+      - "--tag"
+      - "{{ forgejo_runner_ci_image_name }}:{{ ci_image_release }}"
+      - "--file"
+      - "{{ forgejo_runner_home }}/ci-image-{{ ci_image_release }}.Dockerfile"
+      - "{{ forgejo_runner_home }}"
+  register: "forgejo_runner_ci_image_build"
+  changed_when: "forgejo_runner_ci_image_build.rc == 0"
+  # Long enough for an apt upgrade and fifteen packages over a domestic link,
+  # and short enough that a wedged build does not hold the play for an hour.
+  timeout: 1800
+
+- name: "Prove the image carries the tools, for {{ ci_image_release }}"  # noqa: no-handler
+  # A BUILD THAT SUCCEEDS IS NOT THE SAME AS AN IMAGE THAT IS USABLE. The
+  # packages could install and still leave a job reaching for something this
+  # list does not name, and the failure would then show up as a confusing
+  # "command not found" in whichever repository ran next rather than here.
+  # Checking the binaries exist is cheap and names the problem on the host that
+  # built the image.
+  #
+  # noqa: no-handler - a handler is the usual answer to "runs when changed" and
+  # is wrong here. Handlers run at the end of the play, so a broken image would
+  # be reported after every other task had already used it, and a handler
+  # cannot see which release changed: this file is included once per release
+  # and the check belongs beside the build it checks.
+  when: forgejo_runner_ci_image_build is changed
+  ansible.builtin.command:
+    argv:
+      - "docker"
+      - "run"
+      - "--rm"
+      - "{{ forgejo_runner_ci_image_name }}:{{ ci_image_release }}"
+      - "bash"
+      - "-c"
+      - >-
+        set -e;
+        for tool in {{ forgejo_runner_ci_image_required_tools | join(' ') }};
+        do command -v "$tool" >/dev/null
+        || { echo "missing: $tool" >&2; exit 1; }; done;
+        echo ok
+  register: "forgejo_runner_ci_image_probe"
+  changed_when: false
+  timeout: 300

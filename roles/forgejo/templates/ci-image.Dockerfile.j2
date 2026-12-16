@@ -1,0 +1,49 @@
+{{ ansible_managed | comment }}
+#
+# The image Actions jobs run in, with the Debian build tools already present.
+#
+# WHY AN IMAGE AND NOT AN apt-get STEP. Every one of the forty-seven
+# repositories on this forge began its jobs by installing the same handful of
+# packages - pre-commit in forty-six of them, ca-certificates and git in
+# forty-three, curl in forty-one, dpkg-dev in forty - so a stock ubuntu image
+# meant paying for that download on every run of every repository. Paying once
+# when the image is built is strictly cheaper, and the saving scales with the
+# number of jobs rather than with the number of repositories.
+#
+# WHY IT IS BUILT ON THE RUNNER HOST. The runner sets container.docker_host to
+# "-", so a job gets no docker socket and cannot build an image. That is
+# deliberate, and the comment beside it in forgejo-runner-config.yml.j2 says
+# why: a workflow that needs to build an image should be given that
+# deliberately rather than every job running with the keys to the host. So
+# Ansible builds this on each runner host instead, where force_pull being
+# false means the local image is used as it stands and no registry, and no
+# registry credentials, come into it.
+FROM ubuntu:{{ ci_image_release }}
+
+# Non-interactive for the build only. A job that needs it sets its own.
+ARG DEBIAN_FRONTEND=noninteractive
+
+# Current as of the build rather than as of the base image's snapshot. The
+# base is pulled fresh on every rebuild, but it is still a point in time, and
+# a pre-installed curl that is three weeks behind on a security update is
+# worse than no pre-installed curl: a job's own "apt-get update" refreshes the
+# index without upgrading what is already there.
+#
+# ONE LAYER, because each RUN is a layer and the apt lists have to be removed
+# in the same one they were created in or they stay in the image.
+RUN apt-get update \
+ && apt-get -y --no-install-recommends upgrade \
+ && apt-get -y --no-install-recommends install \
+{% for package in forgejo_runner_ci_image_packages %}
+      {{ package }} \
+{% endfor %}
+ && apt-get -y clean \
+ && rm -rf /var/lib/apt/lists/*
+
+# What this image is and what it was built from, so Ansible can tell whether
+# the one on the host still matches this file without keeping a record of its
+# own beside it. The spec hash covers the rendered Dockerfile, so changing the
+# package list or any line here is enough to make the next converge rebuild.
+LABEL org.bobbalisa.ci-image="forgejo-runner"
+LABEL org.bobbalisa.ci-image.release="{{ ci_image_release }}"
+LABEL org.bobbalisa.ci-image.spec="{{ ci_image_spec_hash }}"
