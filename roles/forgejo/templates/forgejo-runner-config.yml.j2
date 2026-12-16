@@ -2,7 +2,15 @@
    unit's MemoryMax does not. See defaults/main.yml. #}
 {% set memory_option = ("--memory=" ~ forgejo_runner_container_memory)
                        if forgejo_runner_container_memory | length > 0 else "" %}
-{% set container_options = [memory_option, forgejo_runner_container_options]
+{# The trivy database, read-only, in every job. It is mounted at the "db"
+   subdirectory of trivy's cache rather than at the cache itself, because
+   trivy writes its scan cache alongside and only the database can be
+   read-only. Jobs reach it through TRIVY_CACHE_DIR below. #}
+{% set trivy_mount = ("--volume " ~ forgejo_runner_trivy_db_dir ~ ":"
+                      ~ forgejo_runner_trivy_cache_dir ~ "/db:ro")
+                     if forgejo_runner_trivy_db_enabled | bool else "" %}
+{% set container_options = [memory_option, trivy_mount,
+                            forgejo_runner_container_options]
                            | select | join(" ") | trim %}
 # Managed by Ansible (roles/forgejo). Do not edit by hand.
 #
@@ -19,10 +27,28 @@ log:
 runner:
   file: ".runner"
   capacity: {{ forgejo_runner_capacity }}
-  # Empty on purpose. Job environment comes from .env, which this role owns:
-  # until 2026-11-22 the home server injected the two A_TEST_ENV_NAME_* examples that
-  # generate-config ships here into every job it ran.
+  # Only what a job cannot be told any other way. Job environment otherwise
+  # comes from .env, which this role owns: until 2026-11-22 the home server
+  # injected the two A_TEST_ENV_NAME_* examples that generate-config ships
+  # here into every job it ran.
+  #
+  # THE TRIVY PAIR IS HERE RATHER THAN IN .env BECAUSE .env HAS DRIFTED. It is
+  # written with force:false, so Ansible creates it once and never reconciles
+  # it: measured 2026-12-16, homelab carried a documented file with
+  # FORGEJO_RUNNER_ENV_PROBE while acermagic had only the header comment.
+  # Putting these there would mean either overwriting homelab's file or
+  # setting them on one host only. This field is templated on both.
+  #
+  # TRIVY_SKIP_DB_UPDATE is what makes the read-only mount usable: without it
+  # trivy reads the database's own NextUpdate, finds it expired within a day
+  # of being built, and tries to write a new one where it cannot write.
+{% if forgejo_runner_trivy_db_enabled | bool %}
+  envs:
+    TRIVY_CACHE_DIR: "{{ forgejo_runner_trivy_cache_dir }}"
+    TRIVY_SKIP_DB_UPDATE: "true"
+{% else %}
   envs: {}
+{% endif %}
   env_file: ".env"
   timeout: "{{ forgejo_runner_timeout }}"
   # Let a job finish when the daemon is asked to stop, rather than cancelling
@@ -72,7 +98,17 @@ container:
   privileged: false
   options: {{ container_options | to_json }}
   workdir_parent:
-  valid_volumes: {{ forgejo_runner_valid_volumes | to_json }}
+{# The trivy database is mounted by container.options above. The runner's own
+   documentation gives "--volume /etc/ssl/certs:/etc/ssl/certs:ro" as the
+   example for that field, so options is the supported route - but the binary
+   also carries "--volume options (only bind)" strings beside ValidVolumes,
+   and whether an options-supplied volume is checked against this list is not
+   something the documentation settles. Listing it costs nothing and removes
+   the question. #}
+{% set volumes = forgejo_runner_valid_volumes
+                 + ([forgejo_runner_trivy_db_dir]
+                    if forgejo_runner_trivy_db_enabled | bool else []) %}
+  valid_volumes: {{ volumes | to_json }}
   # No docker socket inside the job container. A workflow that needs to build
   # an image has to be given that deliberately, rather than every job running
   # with the keys to the host.

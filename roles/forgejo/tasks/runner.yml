@@ -139,6 +139,58 @@
     path: "{{ forgejo_runner_home }}"
     state: "directory"
 
+# BEFORE THE CONFIGURATION, because the configuration mounts this directory
+# into every job and docker would create a missing one as empty. See the
+# comment at the top of trivy-db.yml.
+- name: "Keep a local trivy database for jobs to mount"
+  when: "forgejo_runner_trivy_db_enabled | bool"
+  ansible.builtin.import_tasks: "trivy-db.yml"
+
+# The images the labels name, so that a job does not have to fetch them.
+#
+# force_pull is false precisely so a job uses what is already on the host, but
+# nothing was putting the images there - they arrived only as a side effect of
+# some earlier job pulling them. Measured 2026-12-16: acermagic had both
+# pinned images and homelab had neither, so the same workflow reached for
+# ghcr.io or Docker Hub on one host and not the other, and a rate limit or an
+# outage would have failed jobs on one runner while the other was fine.
+- name: "Work out which images the runner's labels name"
+  ansible.builtin.set_fact:
+    forgejo_runner_label_images: >-
+      {{ (forgejo_runner_labels + forgejo_runner_extra_labels)
+         | select("search", "docker://")
+         | map("regex_replace", "^.*docker://", "")
+         | reject("equalto", "-") | unique | list }}
+
+- name: "Check which of them this host already has"
+  ansible.builtin.command:
+    argv: ["docker", "image", "inspect", "--format", "present", "{{ item }}"]
+  loop: "{{ forgejo_runner_label_images }}"
+  register: "forgejo_runner_label_image_check"
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: "Pull the label images this host is missing"
+  ansible.builtin.command:
+    argv: ["docker", "pull", "{{ item.item }}"]
+  loop: >-
+    {{ forgejo_runner_label_image_check.results
+       | rejectattr("rc", "defined") | list
+       + forgejo_runner_label_image_check.results
+       | selectattr("rc", "defined") | selectattr("rc", "ne", 0) | list }}
+  loop_control:
+    label: "{{ item.item }}"
+  register: "forgejo_runner_label_image_pull"
+  changed_when: "forgejo_runner_label_image_pull.rc == 0"
+  # Pulled over the public internet, unlike everything else here, so it gets
+  # the same retry the image build has: a registry rate limit or a transient
+  # 503 should not fail the play.
+  until: "forgejo_runner_label_image_pull.rc == 0"
+  retries: 2
+  delay: 30
+  timeout: 900
+
 - name: "Write the runner configuration"
   ansible.builtin.template:
     dest: "{{ forgejo_runner_home }}/config.yml"

@@ -685,6 +685,59 @@ forgejo_runner_valid_volumes: []
 # The home server never hit it: it is a desktop, so the keyring really does answer.
 forgejo_runner_docker_credstore: ""
 
+# ------------------------------------------------------- trivy database
+# Whether this runner host keeps a local copy of the trivy vulnerability
+# database and mounts it into every job read-only.
+#
+# WHY. Measured 2026-12-16: the database is 142 MB compressed in the registry
+# and 1,915 MiB once trivy inflates it. Every job was paying that - 142 MB
+# over the network, 1.9 GiB written to the container's writable layer, and
+# 4.56 s of CPU (3.65 user, 0.91 sys) to decompress - and then throwing it
+# away when the container died. On a C source tree it is worse than it sounds:
+# trivy finds no package manifests, looks nothing up, and the whole 1.9 GiB is
+# materialised unread.
+#
+# WHY A HOST COPY AND NOT A NETWORK MOUNT. NFS would work - trivy opens the
+# database O_RDONLY and maps it, so a reader faults in only the pages it
+# touches - but with two runner hosts a local copy costs 1.9 GiB each and
+# removes the network from the path entirely, and it does not make one host a
+# single point of failure for every build on the estate. NFS starts winning
+# when there are enough runners that storing it everywhere hurts. WebDAV would
+# be worse than doing nothing: davfs2 has no partial-file access and would
+# fetch all 1.9 GiB uncompressed per host.
+forgejo_runner_trivy_db_enabled: true
+
+# Where the published copy lives on the host, and where it is mounted inside a
+# job. The mount is the "db" subdirectory of trivy's cache directory, not the
+# cache directory itself: trivy writes its scan cache alongside, so only the
+# database subdirectory can be read-only.
+forgejo_runner_trivy_db_dir: "/var/lib/forgejo-runner/trivy-db"
+forgejo_runner_trivy_cache_dir: "/var/cache/trivy"
+
+# The OCI repository holding the mirrored database, and the pinned binary used
+# to fetch it. Both are this instance's own mirror, kept fresh twice a day by
+# the trivy-mirror repository, so nothing here reaches the public internet.
+#
+# THE PIN MUST MATCH WHAT THE JOBS RUN. All fifteen registry-upload scripts in
+# the estate pin 0.77.0, and the database is tagged by schema version - a job
+# running a trivy that wants a different schema would not read this copy.
+forgejo_runner_trivy_db_repository: "forgejo.bobbalisa.org/pillarsdotnet/trivy-db"
+forgejo_runner_trivy_version: "0.77.0"
+forgejo_runner_trivy_sha256: "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+forgejo_runner_trivy_mirror: "https://forgejo.bobbalisa.org/api/packages/pillarsdotnet/generic/trivy"
+
+# When to refresh. The mirror next door runs at 06:40 and 18:40 UTC, which is
+# 01:40 and 13:40 here, so these sit shortly after each of those.
+#
+# LOCAL TIME, and the forge's cron is UTC, so the gap between them moves by an
+# hour across a daylight saving change. That is harmless: refreshing twice a
+# day means a run that lands before the mirror's simply picks the database up
+# at the next one.
+forgejo_runner_trivy_db_oncalendar: "*-*-* 02,14:10:00"
+
+# Spread across this window, so two runner hosts do not pull together.
+forgejo_runner_trivy_db_splay: 1800
+
 # ---------------------------------------------------------------- CI image
 # Whether this runner host builds the image Actions jobs run in.
 #

@@ -1,0 +1,85 @@
+---
+# Keep a copy of the trivy vulnerability database on this runner host, for
+# jobs to mount read-only. See forgejo_runner_trivy_db_enabled in
+# defaults/main.yml for the measurements that justify it.
+#
+# ORDERED BEFORE THE RUNNER CONFIGURATION IS WRITTEN, deliberately. The config
+# adds a bind mount of this directory into every job, and docker creates a
+# missing bind source as an empty directory rather than refusing - so a job
+# running with the mount but without the database would find an empty
+# directory, and with skip-db-update set it would fail rather than fetch one.
+# Populating first means the mount is never configured ahead of its contents.
+
+- name: "Create the trivy database directory"
+  ansible.builtin.file:
+    path: "{{ forgejo_runner_trivy_db_dir }}"
+    state: "directory"
+    owner: "root"
+    group: "root"
+    # World-readable: the mount is read-only and a job may run as any user.
+    mode: "u=rwx,g=rx,o=rx"
+
+- name: "Install the trivy database refresh script"
+  ansible.builtin.template:
+    src: "forgejo-trivy-db.j2"
+    dest: "/usr/local/sbin/forgejo-trivy-db"
+    owner: "root"
+    group: "root"
+    mode: "u=rwx,g=rx,o=rx"
+
+- name: "Install the trivy database refresh unit"
+  ansible.builtin.template:
+    src: "forgejo-trivy-db.service.j2"
+    dest: "/etc/systemd/system/forgejo-trivy-db.service"
+    owner: "root"
+    group: "root"
+    mode: "u=rw,g=r,o=r"
+  register: "forgejo_trivy_unit"
+
+- name: "Install the trivy database refresh timer"
+  ansible.builtin.template:
+    src: "forgejo-trivy-db.timer.j2"
+    dest: "/etc/systemd/system/forgejo-trivy-db.timer"
+    owner: "root"
+    group: "root"
+    mode: "u=rw,g=r,o=r"
+  register: "forgejo_trivy_timer"
+
+- name: "Enable the trivy database refresh timer"
+  ansible.builtin.systemd_service:
+    daemon_reload: "{{ (forgejo_trivy_unit is changed
+                        or forgejo_trivy_timer is changed) | bool }}"
+    name: "forgejo-trivy-db.timer"
+    enabled: true
+    state: "started"
+
+- name: "Find out whether the database is here yet"
+  ansible.builtin.stat:
+    path: "{{ forgejo_runner_trivy_db_dir }}/trivy.db"
+    get_checksum: false
+  register: "forgejo_trivy_db_file"
+  check_mode: false
+
+# SYNCHRONOUSLY, and only when there is nothing there. The timer alone would
+# leave the first converge finishing with the mount configured and the
+# directory empty, which breaks every job until the next scheduled run. After
+# that the timer owns it and this never fires again.
+- name: "Fetch the database now, the first time"
+  when: "not forgejo_trivy_db_file.stat.exists"
+  ansible.builtin.systemd_service:
+    name: "forgejo-trivy-db.service"
+    state: "started"
+  register: "forgejo_trivy_first_fetch"
+  # Two gigabytes over a domestic link, with a slow mirror as the bad case.
+  timeout: 1800
+
+- name: "Prove the database is readable before any job depends on it"
+  when: "forgejo_runner_trivy_db_enabled | bool"
+  ansible.builtin.stat:
+    path: "{{ forgejo_runner_trivy_db_dir }}/trivy.db"
+    get_checksum: false
+  register: "forgejo_trivy_db_final"
+  failed_when: >-
+    not forgejo_trivy_db_final.stat.exists
+    or forgejo_trivy_db_final.stat.size < 100000000
+  check_mode: false

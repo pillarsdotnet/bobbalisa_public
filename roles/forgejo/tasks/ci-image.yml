@@ -93,8 +93,20 @@
       - "{{ forgejo_runner_home }}"
   register: "forgejo_runner_ci_image_build"
   changed_when: "forgejo_runner_ci_image_build.rc == 0"
-  # Long enough for an apt upgrade and fifteen packages over a domestic link,
-  # and short enough that a wedged build does not hold the play for an hour.
+  # RETRIED, because this fails for reasons that have nothing to do with the
+  # image. The first run of it died on both hosts at once with "File has
+  # unexpected size (1915025 != 1915045). Mirror sync in progress?" - an apt
+  # index fetched from archive.ubuntu.com mid-publish, where the index the
+  # mirror served no longer matched the size its own metadata claimed. The
+  # workflow step this image replaces carried the same retry for the same
+  # reason, and dropping it here would simply move a known flake from CI,
+  # where it failed one job, into the converge, where it fails the play.
+  until: "forgejo_runner_ci_image_build.rc == 0"
+  retries: 2
+  delay: 30
+  # Per attempt. Long enough for an apt upgrade and two dozen packages over a
+  # domestic link, short enough that a wedged build does not hold the play for
+  # an hour.
   timeout: 1800
 
 - name: "Prove the image carries the tools, for {{ ci_image_release }}"  # noqa: no-handler

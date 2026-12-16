@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Refresh the local trivy vulnerability database for Actions jobs
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Explanatory prose stays HERE and never inside the ExecStart continuation
+ExecStart=/usr/local/sbin/forgejo-trivy-db
+# The database is nearly two gigabytes and the download is a single stream, so
+# a slow link needs room; a wedged run should still not hold the timer open.
+TimeoutStartSec=1800
+Nice=10
+IOSchedulingClass=idle

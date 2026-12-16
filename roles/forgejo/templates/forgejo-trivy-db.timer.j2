@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Refresh the local trivy vulnerability database twice a day
+
+[Timer]
+OnCalendar={{ forgejo_runner_trivy_db_oncalendar }}
+# Spread, so two runner hosts do not pull the same two gigabytes together.
+RandomizedDelaySec={{ forgejo_runner_trivy_db_splay }}
+# Catch up after the host was off. Without this a machine that is down at
+# 02:10 and 14:10 waits a full day, and the database trivy finds is a day
+# older than the mirror's.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

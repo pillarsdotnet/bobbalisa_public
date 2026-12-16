@@ -1,0 +1,52 @@
+#!/bin/sh
+# {{ ansible_managed }}
+#
+# Refresh this host's copy of the trivy vulnerability database, which every
+# Actions job mounts read-only. See forgejo_runner_trivy_db_enabled in
+# roles/forgejo/defaults/main.yml for why the copy exists at all.
+set -eu
+
+db_dir="{{ forgejo_runner_trivy_db_dir }}"
+repository="{{ forgejo_runner_trivy_db_repository }}"
+version="{{ forgejo_runner_trivy_version }}"
+sha256="{{ forgejo_runner_trivy_sha256 }}"
+mirror="{{ forgejo_runner_trivy_mirror }}"
+
+# STAGED INSIDE THE TARGET DIRECTORY, not in /tmp, so that installing the
+# result below is a rename within one filesystem. A rename is atomic: a job
+# starting mid-refresh sees either the whole old database or the whole new
+# one, never a half-written file. Across filesystems "mv" copies instead, and
+# the guarantee is lost.
+stage="$db_dir/.stage.$$"
+cleanup() { rm -rf "$stage"; }
+trap cleanup EXIT INT TERM HUP
+rm -rf "$stage"
+mkdir -p "$stage"
+
+# The pinned binary, from this instance's own mirror rather than from GitHub,
+# and checked before it runs.
+tarball="trivy_${version}_Linux-64bit.tar.gz"
+curl -fsSL --max-time 600 -o "$stage/$tarball" "$mirror/$version/$tarball"
+echo "$sha256  $stage/$tarball" | sha256sum -c - >/dev/null
+tar -xzf "$stage/$tarball" -C "$stage" trivy
+
+# A cache directory of its own, thrown away with the stage. trivy decides for
+# itself whether the database it finds is current, and an empty cache means it
+# always fetches - which is what a refresh is for.
+"$stage/trivy" --cache-dir "$stage/cache" image \
+  --download-db-only --db-repository "$repository"
+
+[ -f "$stage/cache/db/trivy.db" ] || {
+    echo "no database was downloaded; leaving the existing copy alone" >&2
+    exit 1
+}
+
+# INSTALLED LAST AND ONE FILE AT A TIME. Everything above can fail without
+# touching what jobs are reading: the existing database stays in place and the
+# next run tries again. A job that already has the old file mapped keeps its
+# inode, because a rename replaces the directory entry and not the contents.
+chmod a+r "$stage/cache/db/trivy.db" "$stage/cache/db/metadata.json"
+mv -f "$stage/cache/db/metadata.json" "$db_dir/metadata.json"
+mv -f "$stage/cache/db/trivy.db" "$db_dir/trivy.db"
+
+echo "installed $(du -h "$db_dir/trivy.db" | cut -f1) database from $repository"
