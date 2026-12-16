@@ -20,6 +20,11 @@
           tune2fs -l "$dev" | sed -n 's/^Filesystem features:[[:space:]]*//p'
         executable: "/bin/bash"
       changed_when: false
+      # READ-ONLY, SO IT RUNS UNDER --check TOO. Without this the probe is
+      # skipped in check mode, the assert below sees an empty feature list,
+      # and "--check" fails on a host that is in fact correctly set up - which
+      # is the one run that should be safe to make at any time.
+      check_mode: false
       register: "quota_root_probe"
 
     - name: "Refuse to pretend a quota exists without the features"

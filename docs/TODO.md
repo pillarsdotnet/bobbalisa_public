@@ -3,100 +3,15 @@
 Work that is planned, understood, and waiting on something this repository
 cannot do by itself - a reboot, a hardware change, an upstream release.
 
-## Add `project` and `quota` to the root filesystem on the home server
+## Give the forge's archive directory a project quota instead of a loop image
 
-**The VPS is done, 2026-12-15.** `/dev/vda2` carries both features, the
-filesystem is clean, and `repquota -P /` accounts real usage per project id.
-`roles/quota` now owns the rest of it and `host_vars/racknerd.yml` turns it on.
-
-What that cost, and what it taught, because the home server has the same two
-traps ahead of it:
-
-- **The provider never presented the `ISO` to the guest.** `/dev/sr0` reported
-  no medium before a reboot and after it, with the image supposedly attached:
-  no size from `blockdev`, no `ID_CDROM_MEDIA` from `udev`, zero bytes read. A
-  guest-initiated reboot does not relaunch `QEMU`, so a panel attach may need a
-  full stop and start. The way through was to skip virtual media entirely -
-  copy the image's kernel and 2 MiB `initramfs` into `/boot`, add a **one-shot**
-  `GRUB` entry, and `grub-reboot` it. The entry file is numbered **45**, after
-  `10_linux`, because `GRUB_DEFAULT=0` takes the first entry and a lower number
-  would make the enabler the default on every boot.
-- **`quota=reboot` is what made it unattended.** The image powers off by
-  default, which is right for removable media and wrong for a guest whose power
-  button lives in a control panel. With a one-shot entry a reboot is safe, and
-  the host came back by itself in 168 seconds.
-- **The command line was never read before this.** `quota=manual` had been in
-  the boot menu since the image was first built, and the init never looked at
-  `/proc/cmdline`, so the entry offering "touch nothing automatically" enabled
-  the features exactly like the default one. Every test had taken the default.
-- **Accounting is not enforcement, and this is the trap to remember.** With
-  both features present and `prjquota` in `fstab`, `repquota` reported usage
-  correctly while an unprivileged writer put 6148 blocks into a project whose
-  hard limit was 2048 - `conv=fsync`, exit 0, no error. `quotaon -P /` fixed it
-  at once: the same write then failed with `dd: IO error: Disk quota exceeded`
-  after 1 MiB. `ext4` separates the two, and on a host whose kernel command
-  line says `root=UUID=... ro` the option only ever arrives on the **remount**
-  that `systemd-remount-fs.service` performs - which enables usage and not
-  limits. `rootflags=` does not help, because that first mount is read-only.
-  `roles/quota` ships a unit that runs `quotaon -P /` for exactly this reason.
-- **`ansible.posix.mount` writes `0` for `dump` and `passno` when they are
-  omitted**, which turned `/dev/vda2 / ext4 defaults 0 1` into `... 0 0` and
-  quietly took the root filesystem out of the boot-time `fsck`. The role sets
-  both explicitly now.
-
-Two checks that are worth repeating on any host: `/tmp` is `tmpfs`, so a
-`chattr -p` test there fails with "Operation not supported" and proves nothing;
-and root holds `CAP_SYS_RESOURCE`, so an enforcement test must run as an
-unprivileged user or it writes straight through the limit.
-
-### What is already known about the home server
-
-Measured 2026-12-15, once the host was back from its `CPU` replacement:
-
-|                   |                                         |
-| ----------------- | --------------------------------------- |
-| root device       | `/dev/mapper/lab-root`, `ext4`, 7.3 TiB |
-| filesystem `UUID` | `ceefb970-17c0-4159-aae6-8e2b5e092ee1`  |
-| `inode` size      | 256 bytes                               |
-| `project` feature | absent                                  |
-| `quota` feature   | absent                                  |
-| `quota` package   | not installed                           |
-| mount options     | `rw,relatime,errors=remount-ro`         |
-| release           | `Ubuntu` 26.10, kernel 7.3.0            |
-
-The 256-byte `inode` size was inferred before it could be measured, from what
-`e2fsprogs` 1.47.0 defaults to; the measurement agrees, so no reformat is
-needed here either.
-
-**The root filesystem is on `LVM`, unlike the one on the VPS.** A rescue
-environment will not see `/dev/mapper/lab-root` until the volume group is
-activated, so `vgchange -ay` comes before step 3 and the device path is the
-mapper name rather than a partition. `findmnt` also reports `needs_recovery`
-in the feature list, which is what a mounted `ext4` always shows - the
-`fsck -f` in step 3 is what settles whether that means anything.
-
-### Procedure, as it actually ran on the VPS
-
-Steps 2 to 5 are the image's own work; nothing is typed at a console.
-
-1. Note the root device and `UUID` from the running system, before rebooting -
-   a rescue environment may enumerate devices differently.
-2. Boot the image. On the home server that is the `USB` stick. If a guest
-   cannot be made to boot removable media, copy `/boot/vmlinuz` and
-   `/boot/initrd.img` out of the `ISO` into the host's own `/boot`, add a
-   `GRUB` entry numbered above `10_linux` passing `quota=reboot`, and arm it
-   for one boot with `grub-reboot <id>`.
-3. `fsck -f` the root filesystem. `tune2fs` will refuse a filesystem it
-   considers unclean, and this also makes the before state explicit.
-4. `tune2fs -O project,quota /dev/...`
-5. `fsck -f` again, which is what writes the new quota `inodes`.
-6. Back in the installed system, confirm both features are present and the
-   filesystem is clean.
-7. Set `quota_enabled` and `quota_root_fstab_options` for the host and run
-   `--tags quota`. Do not stop at `repquota` reporting usage: write past a
-   hard limit **as an unprivileged user** and confirm it fails.
-
-### What changes in this repository afterwards
+**Both hosts now carry the features, so this is no longer blocked.** The VPS
+was done 2026-12-15 and the home server the same evening;
+`/dev/mapper/lab-root` and `/dev/vda2` both report `project` and `quota`, both
+run the `quotaon` unit, and on both an unprivileged write past a 2048-block
+hard limit fails with `dd: IO error: Disk quota exceeded` after 1 MiB. What
+each one cost is in `roles/quota/defaults/main.yml` and in the comments of
+`tools/quota-iso-init.sh`, next to the code the lesson applies to.
 
 `roles/forgejo` is the only consumer. `forgejo_archive_fs_enabled` stays as the
 fallback for a host without the feature, and a second mechanism is added that
