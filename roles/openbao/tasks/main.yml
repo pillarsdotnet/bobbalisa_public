@@ -317,14 +317,56 @@
             openbao_listen_address: "127.0.0.1:0"
           changed_when: false
 
-        - name: "Let OpenBao judge it"
-          ansible.builtin.command:
-            argv:
-              - "/usr/bin/bao"
-              - "server"
-              - "-config={{ openbao_validate_dir }}/openbao.hcl"
-              - "-test-verify-only"
+        # THE SEAL STANZA IS NOT INERT. -test-verify-only configures the seal,
+        # and for a transit seal that means a real encrypt against the transit
+        # server, so the check needs the same token the unit is given or it
+        # fails with 'Error configuring seal "transit" ... Code: 403 ...
+        # permission denied' and takes the converge down with it. That is what
+        # homelab did from 2026-12-14, when its seal became transit, until
+        # 2026-12-16: the token was valid the whole time - 31.9 days left on a
+        # 32-day period, and an encrypt with it succeeded by hand - it simply
+        # was not in this command's environment. Measured both ways on the same
+        # minimal config: 403 without it, past the seal with it.
+        - name: "Find out whether the transit token has arrived yet"
+          ansible.builtin.stat:
+            path: "{{ openbao_transit_token_file }}"
+          register: "openbao_transit_token_here"
           changed_when: false
+          when: "openbao_seal == 'transit'"
+
+        - name: "Let OpenBao judge it"
+          # THE TOKEN NEVER PASSES THROUGH ANSIBLE. Sourcing on the host the
+          # same file systemd reads keeps it out of the task arguments, the
+          # fact cache and anything -v would print; handing it over through
+          # "environment:" would put it in all three.
+          ansible.builtin.shell:
+            cmd: |
+              set -eu
+              {% if openbao_seal == 'transit' %}
+              . {{ openbao_transit_token_file }}
+              export VAULT_TRANSIT_SEAL_TOKEN
+              {% endif %}
+              exec /usr/bin/bao server \
+                -config={{ openbao_validate_dir }}/openbao.hcl \
+                -test-verify-only
+          changed_when: false
+          when: >-
+            openbao_seal != 'transit'
+            or openbao_transit_token_here.stat.exists | default(false)
+
+        # Said out loud, because a check that silently does not run is worth
+        # less than no check: this is the first converge of a transit-sealed
+        # host, before roles/openbao_transit has minted it a token.
+        - name: "Say why the configuration went unchecked here"
+          ansible.builtin.debug:
+            msg: >-
+              The seal is transit and {{ openbao_transit_token_file }} is not
+              on this host yet, so -test-verify-only could only fail on a 403.
+              The check resumes once roles/openbao_transit has delivered a
+              token.
+          when:
+            - "openbao_seal == 'transit'"
+            - "not openbao_transit_token_here.stat.exists | default(false)"
       always:
         - name: "Take the check directory away again"
           ansible.builtin.file:
