@@ -47,16 +47,23 @@
   # was asked.
   check_mode: false
 
-- name: "Read when the image was built, for {{ ci_image_release }}"
-  ansible.builtin.command:
-    argv:
-      - "docker"
-      - "image"
-      - "inspect"
-      - "--format"
-      - '{{ "{{" }} .Created {{ "}}" }}'
-      - "{{ forgejo_runner_ci_image_name }}:{{ ci_image_release }}"
-  register: "forgejo_runner_ci_image_created"
+- name: "Read how old the image is, for {{ ci_image_release }}"
+  # THE ARITHMETIC HAPPENS ON THE HOST, not in a Jinja expression. The first
+  # version of this compared the image's RFC3339 timestamp against
+  # ansible_date_time inside the build task's "when", and it worked until an
+  # image was both present and current - at which point the condition stopped
+  # short-circuiting on an earlier term, reached the comparison, and failed
+  # the play with "ansible_date_time is undefined". Doing it here also avoids
+  # a quieter bug: to_datetime gives a naive datetime, and Jinja would then
+  # read a UTC timestamp as local time, five hours out on this fleet.
+  ansible.builtin.shell:
+    cmd: |
+      created=$(docker image inspect \
+        --format '{{ "{{" }} .Created {{ "}}" }}' \
+        {{ forgejo_runner_ci_image_name }}:{{ ci_image_release }} 2>/dev/null) \
+        || exit 1
+      expr "$(date -u +%s)" - "$(date -u -d "$created" +%s)"
+  register: "forgejo_runner_ci_image_age"
   changed_when: false
   failed_when: false
   check_mode: false
@@ -73,14 +80,9 @@
     forgejo_runner_ci_image_current.rc != 0
     or forgejo_runner_ci_image_current.stdout | trim
        != forgejo_runner_ci_image_spec_hash
-    or forgejo_runner_ci_image_created.rc != 0
-    or (
-      (forgejo_runner_ci_image_created.stdout | trim)[:19] | to_datetime('%Y-%m-%dT%H:%M:%S')
-      < ('%Y-%m-%dT%H:%M:%S' | strftime(
-          ansible_date_time.epoch | int
-          - (forgejo_runner_ci_image_max_age_days | int * 86400)))
-         | to_datetime('%Y-%m-%dT%H:%M:%S')
-    )
+    or forgejo_runner_ci_image_age.rc != 0
+    or forgejo_runner_ci_image_age.stdout | trim | int
+       > forgejo_runner_ci_image_max_age_days | int * 86400
   ansible.builtin.command:
     argv:
       - "docker"
