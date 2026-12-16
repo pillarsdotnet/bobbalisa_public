@@ -773,6 +773,13 @@ forgejo_runner_ci_image_name: "bobbalisa-ci"
 # A RELEASE MISSING FROM HERE IS NOT A SILENT FALLBACK - the job fails trying
 # to pull an image that was never built. Adding a release to a matrix means
 # adding it here in the same change.
+# The build context, a directory of its own rather than the runner's home.
+# The home is 3.1 GB - trivy-db alone is 1.9 GB of it - and docker ships the
+# whole context to the daemon before it reads the first line of the
+# Dockerfile, so building three images there sent 9 GB nowhere useful.
+# Measured 2026-12-16, after the database landed beside it.
+forgejo_runner_ci_image_dir: "{{ forgejo_runner_home }}/ci-image"
+
 forgejo_runner_ci_image_releases:
   - "24.04"
   - "26.04"
@@ -855,6 +862,7 @@ forgejo_runner_ci_image_required_tools:
   - "pre-commit"
   - "python3"
   - "runuser"
+  - "trivy"
   - "useradd"
 
 # Hash of the image specification, used to decide whether the image on the
@@ -868,6 +876,8 @@ forgejo_runner_ci_image_spec_hash: >-
   {{ (lookup("ansible.builtin.file",
              role_path ~ "/templates/ci-image.Dockerfile.j2")
       ~ (forgejo_runner_ci_image_packages | join(","))
+      ~ forgejo_runner_trivy_version
+      ~ forgejo_runner_trivy_sha256
       ~ ci_image_release | default("")) | hash("sha256") }}
 
 # ---------------------------------------------------------------------------

@@ -14,6 +14,55 @@
 # else. One command module with an explicit argv avoids adding a dependency for
 # a single task.
 
+- name: "Make a build context of its own for {{ ci_image_release }}"
+  ansible.builtin.file:
+    path: "{{ forgejo_runner_ci_image_dir }}"
+    state: "directory"
+    owner: "root"
+    group: "root"
+    mode: "u=rwx,g=rx,o=rx"
+
+# FETCHED ON THE HOST, because the build cannot fetch it itself: see the COPY
+# in the Dockerfile template. get_url verifies the digest before the file is
+# put in place, so a tarball that does not match never reaches the context.
+- name: "Fetch the pinned trivy tarball for {{ ci_image_release }}"
+  ansible.builtin.get_url:
+    url: >-
+      {{ forgejo_runner_trivy_mirror }}/{{ forgejo_runner_trivy_version
+      }}/trivy_{{ forgejo_runner_trivy_version }}_Linux-64bit.tar.gz
+    dest: "{{ forgejo_runner_home }}/trivy-{{ forgejo_runner_trivy_version }}.tar.gz"
+    checksum: "sha256:{{ forgejo_runner_trivy_sha256 }}"
+    owner: "root"
+    group: "root"
+    mode: "u=rw,g=r,o=r"
+  register: "forgejo_runner_ci_image_trivy_tgz"
+  until: "forgejo_runner_ci_image_trivy_tgz is succeeded"
+  retries: 2
+  delay: 15
+
+- name: "Unpack trivy beside the tarball for {{ ci_image_release }}"
+  ansible.builtin.unarchive:
+    src: "{{ forgejo_runner_home }}/trivy-{{ forgejo_runner_trivy_version }}.tar.gz"
+    dest: "{{ forgejo_runner_home }}"
+    remote_src: true
+    include: ["trivy"]
+    owner: "root"
+    group: "root"
+    mode: "u=rwx,g=rx,o=rx"
+    creates: "{{ forgejo_runner_home }}/trivy"
+
+# A copy rather than unpacking straight into the context, so that a version
+# bump actually replaces the binary: unarchive's "creates" would find the old
+# one and do nothing, where copy compares the content it is given.
+- name: "Put trivy in the build context for {{ ci_image_release }}"
+  ansible.builtin.copy:
+    src: "{{ forgejo_runner_home }}/trivy"
+    dest: "{{ forgejo_runner_ci_image_dir }}/trivy"
+    remote_src: true
+    owner: "root"
+    group: "root"
+    mode: "u=rwx,g=rx,o=rx"
+
 - name: "Render the Dockerfile for {{ ci_image_release }}"
   # THE SPEC HASH COVERS THE TEMPLATE, NOT THE RENDER, because the render
   # contains the hash and hashing it would be circular. Hashing the template
@@ -22,7 +71,7 @@
   # the Dockerfile itself.
   ansible.builtin.template:
     src: "ci-image.Dockerfile.j2"
-    dest: "{{ forgejo_runner_home }}/ci-image-{{ ci_image_release }}.Dockerfile"
+    dest: "{{ forgejo_runner_ci_image_dir }}/Dockerfile-{{ ci_image_release }}"
     owner: "root"
     group: "root"
     mode: "u=rw,g=r,o=r"
@@ -91,8 +140,8 @@
       - "--tag"
       - "{{ forgejo_runner_ci_image_name }}:{{ ci_image_release }}"
       - "--file"
-      - "{{ forgejo_runner_home }}/ci-image-{{ ci_image_release }}.Dockerfile"
-      - "{{ forgejo_runner_home }}"
+      - "{{ forgejo_runner_ci_image_dir }}/Dockerfile-{{ ci_image_release }}"
+      - "{{ forgejo_runner_ci_image_dir }}"
   register: "forgejo_runner_ci_image_build"
   changed_when: "forgejo_runner_ci_image_build.rc == 0"
   # RETRIED, because this fails for reasons that have nothing to do with the

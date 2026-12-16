@@ -40,6 +40,21 @@ RUN apt-get update \
  && apt-get -y clean \
  && rm -rf /var/lib/apt/lists/*
 
+# TRIVY IS COPIED IN, NOT DOWNLOADED HERE. A build container on homelab has no
+# route to the forge: curl to forgejo.bobbalisa.org:443 times out after ten
+# seconds, with or without the --add-host a job container is given, because
+# 10.0.0.2 is homelab's own address and the bridge is blocked reaching it.
+# acermagic has no such trouble, the traffic leaving the box. So ansible
+# fetches the pinned tarball on the host, checks its sha256 and leaves the
+# binary in the build context, which works on both and leaves the build itself
+# needing nothing from the forge.
+#
+# Every job used to fetch this for itself - 50 MB over the wire and a sha256 to
+# check, per job, for a binary that does not change between releases.
+COPY trivy /usr/local/bin/trivy
+RUN chmod 0755 /usr/local/bin/trivy \
+ && trivy --version
+
 # What this image is and what it was built from, so Ansible can tell whether
 # the one on the host still matches this file without keeping a record of its
 # own beside it. The spec hash covers the rendered Dockerfile, so changing the
