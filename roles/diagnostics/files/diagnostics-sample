@@ -42,6 +42,66 @@
 #   core count is the die getting hot, while package events with no core
 #   events mean something off-die is asserting PROCHOT.
 #
+#   Core voltage and the per-core frequencies, which are the pair the Vmin
+#   Shift question actually turns on. Degradation there is a shortfall of
+#   voltage margin at a requested frequency, so neither reading answers
+#   anything on its own: a volts figure means nothing without the frequency
+#   it was serving, and the VRM supplies one rail to every core, so the
+#   frequency that sets the operating point is the highest one any core is
+#   asking for. mhz_max is therefore recorded beside the full list rather
+#   than left to be derived. All of it was absent until 2026-12-16, which
+#   made four days of history unable to answer the one question it was
+#   being kept for.
+#
+#   Voltage is taken twice, because the two readings are different
+#   quantities and the gap between them is the interesting one:
+#
+#     vid   - IA32_PERF_STATUS (MSR 0x198), bits 47:32 over 8192. What the
+#             package is *asking* for at its current operating point. This
+#             comes from the processor, so it is right on any Intel host
+#             and needs no per-board knowledge.
+#     vcore - the voltage the VRM is actually *delivering*, read from the
+#             Super I/O chip. vid minus vcore is load-line droop, and it is
+#             delivered voltage, not requested, that either does or does
+#             not meet what the silicon needs.
+#
+#   Read the droop only on sustained load. The two numbers come from
+#   different places at different rates - the MSR is current the instant it
+#   is read, the Super I/O chip refreshes on its own cadence of a few
+#   hundred milliseconds - so during a fast ramp they describe different
+#   moments. Measured on the step above: while the rail still read 0.704 V
+#   the MSR had already gone to 1.410 V, and the apparent -0.706 V droop in
+#   that sample is an artefact of the skew, not a measurement. Once the
+#   load settled the two sat within 20 mV of each other. A sample where the
+#   frequency or the wattage is still moving is not one to draw a droop
+#   figure from.
+#
+#   Which Super I/O rail is the core rail has to be configured, via
+#   DIAGNOSTICS_VCORE_LABEL, and the reason is worth stating plainly: on
+#   this board the driver's own labelling is wrong. Measured 2026-12-16 on
+#   the MAG Z790 TOMAHAWK WIFI, across an idle-to-253 W step -
+#
+#     in4, labelled "CPU Vcore":  0.558 -> 0.560 V   (+0.002, flat)
+#     in3, labelled "CPU Soc":    0.900 -> 1.210 V   (+0.310)
+#     MSR 0x198 VID:              0.705 -> 1.200 V
+#
+#   - so the rail the driver calls Vcore does not move under full load,
+#   while the one it calls CPU Soc tracks the processor's own VID to within
+#   about 10 mV, which is this chip's resolution. The nct668x label map is
+#   generic across MSI boards and does not match this one. Trusting the
+#   label would have logged a constant 0.558 V through every load the
+#   machine ever sees, which is worse than logging nothing: it looks like
+#   an answer. Hence a configured label and no default - a host that has
+#   not had its rails checked against the MSR reports NA rather than a
+#   plausible-looking number nobody has verified.
+#
+#   Per-core frequency is published by node-exporter's own cpufreq collector
+#   as well, and that is not a reason to drop it here. Prometheus samples on
+#   the scraper's schedule, over the network, into a database on another
+#   host; this file is fdatasync'd every second on the machine itself. The
+#   fault under investigation takes power away without warning, and the
+#   seconds immediately before it are exactly the ones a scrape loses.
+#
 # A second argument, if given, is a node-exporter textfile-collector
 # directory; the same sample is published there for ad-hoc inspection with
 # curl. That file is written and renamed, never appended, because
@@ -59,6 +119,14 @@ export LC_ALL=C TZ=UTC
 log="${1:?usage: $0 <history-file> [textfile-collector-dir] [interval-seconds]}"
 textfile_dir="${2:-}"
 interval="${3:-1}"
+
+# Which Super I/O rail is the core rail, by its lm-sensors label. Empty
+# means the rails on this host have not been identified against the MSR, so
+# vcore is reported NA; see the note above on why no default is safe.
+# Whitespace is collapsed to underscores to match how the parser normalises
+# labels, so "CPU Soc" and "CPU_Soc" are both accepted.
+vcore_label="${DIAGNOSTICS_VCORE_LABEL:-}"
+vcore_label="${vcore_label// /_}"
 
 # `sensors -u` groups subfeatures under a feature label, and feature labels
 # under a chip, by indentation:
@@ -89,10 +157,17 @@ parse_sample='
       fans = fans sprintf("%s=%.0f ", f, $2)
     } else if ($1 ~ /^temp[0-9]+_input:$/) {
       fans = fans sprintf("%s=%.1f ", label, $2)
+    } else if (vlabel != "" && label == vlabel && $1 ~ /^in[0-9]+_input:$/) {
+      # Matched on the label rather than on an input number, because the
+      # rail-to-input mapping is a property of the board. Three decimals:
+      # the chip resolves about 8 mV and the shifts being looked for are
+      # tens of millivolts.
+      vcore = sprintf("%.3f", $2)
     }
   }
   END {
-    print (pkg == "" ? "NA" : pkg), (hottest > 0 ? sprintf("%.1f", hottest) : "NA")
+    print (pkg == "" ? "NA" : pkg), (hottest > 0 ? sprintf("%.1f", hottest) : "NA"), \
+      (vcore == "" ? "NA" : vcore)
     print fans
     # The counter wraps, so a negative delta is reported as NA rather than
     # as a spike; so is the first sample, which has nothing to subtract.
@@ -110,6 +185,55 @@ parse_sample='
 notify() {
   [ -n "${NOTIFY_SOCKET:-}" ] && systemd-notify "$@" || true
 }
+
+# One logical CPU per physical core, resolved once at startup because the
+# topology does not change while the daemon runs.
+#
+# SMT siblings share a core and therefore a frequency, so sampling both
+# halves of a pair doubles the width of every line to say the same thing
+# twice. A core is taken when the first entry of its sibling list is the CPU
+# itself. That list is a range, "0-1", not the comma list the name suggests,
+# so the separator class has to carry both: splitting on the comma alone
+# matches nothing on a P-core and silently drops all eight of them, leaving
+# a log that looks complete and covers only the E-cores.
+#
+# Counting up from zero rather than globbing: cpu[0-9]* sorts cpu10 before
+# cpu2, and the list is written to the log in this order.
+cores=()
+ncpu="$(nproc --all)"
+for ((n = 0; n < ncpu; n++)); do
+  siblings="/sys/devices/system/cpu/cpu$n/topology/thread_siblings_list"
+  if [ -r "$siblings" ]; then
+    read -r sibling_list < "$siblings"
+    [ "${sibling_list%%[-,]*}" = "$n" ] || continue
+  fi
+  cores+=("$n")
+done
+
+# Frequency is read straight from sysfs with the shell's own read, which
+# measured 0.66 ms for all 24 cores against 5.4 ms for one awk over
+# /proc/cpuinfo - the difference is the fork, not the kernel. Either is
+# small beside the 30 ms sensors(1) call already in the loop, but this runs
+# every second forever.
+#
+# Checked for readability once, here: a host with no cpufreq driver reports
+# NA for the whole field rather than testing every path every second.
+freq_paths=()
+have_freq=1
+for n in "${cores[@]}"; do
+  path="/sys/devices/system/cpu/cpu$n/cpufreq/scaling_cur_freq"
+  [ -r "$path" ] || { have_freq=0; break; }
+  freq_paths+=("$path")
+done
+
+# The processor's own requested voltage, probed once so the per-sample path
+# does not re-test a capability that cannot appear at runtime. Needs the msr
+# module and msr-tools; absent either, vid is NA and the Super I/O rail
+# carries the voltage on its own.
+have_vid=0
+if [ -r /dev/cpu/0/msr ] && command -v rdmsr > /dev/null 2>&1; then
+  rdmsr -f 47:32 -d 0x198 > /dev/null 2>&1 && have_vid=1
+fi
 
 prev_e=""
 prev_t=""
@@ -132,9 +256,10 @@ while true; do
   sensors_out="$(sensors -u 2>/dev/null || true)"
   parsed="$(
     awk -v e="$energy_uj" -v p="${prev_e:-}" -v t="$now" -v q="${prev_t:-}" \
+      -v vlabel="$vcore_label" \
       "$parse_sample" <<< "$sensors_out"
   )"
-  { read -r pkg hottest; IFS= read -r fans; read -r watts; } <<< "$parsed"
+  { read -r pkg hottest vcore; IFS= read -r fans; read -r watts; } <<< "$parsed"
 
   prev_e="$energy_uj"
   prev_t="$now"
@@ -147,14 +272,63 @@ while true; do
     < /sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_count || true
   read -r load1 load5 _ < /proc/loadavg
 
+  # Bits 47:32 of IA32_PERF_STATUS are the current voltage in 1/8192 V. The
+  # fork costs 0.55 ms, measured, against the 30 ms sensors(1) call already
+  # in this loop.
+  vid="NA"
+  if [ "$have_vid" = 1 ]; then
+    vid_raw="$(rdmsr -f 47:32 -d 0x198 2> /dev/null || true)"
+    if [ -n "$vid_raw" ]; then
+      vid="$(awk -v r="$vid_raw" 'BEGIN { printf "%.3f", r / 8192 }')"
+    fi
+  fi
+
+  # Integer MHz, because the kHz the kernel reports is a decimal rendering
+  # of a ratio against the bus clock and its last three digits are noise.
+  mhz="NA"
+  mhz_max="NA"
+  if [ "$have_freq" = 1 ]; then
+    mhz=""
+    highest=0
+    for path in "${freq_paths[@]}"; do
+      # Guarded rather than bare, as the throttle counters are: the loop
+      # runs under set -e, a read that returns EOF returns 1, and a sampler
+      # that exits on one unreadable core is worse than one reporting NA
+      # for it. The variable is cleared first so a failed read cannot carry
+      # the previous core's frequency into this one's slot.
+      khz=""
+      read -r khz < "$path" || true
+      if [ -z "$khz" ]; then
+        mhz="$mhz,NA"
+        continue
+      fi
+      core_mhz=$((khz / 1000))
+      [ "$core_mhz" -gt "$highest" ] && highest="$core_mhz"
+      mhz="$mhz,$core_mhz"
+    done
+    mhz="${mhz#,}"
+    # A plain if, not "[ ] && mhz_max=", because this is the last command in
+    # the block: the && form leaves the whole if-statement returning 1 on
+    # the all-NA path, and that is a set -e exit in the one case the branch
+    # exists to survive.
+    if [ "$highest" -gt 0 ]; then
+      mhz_max="$highest"
+    fi
+  fi
+
   # ISO-8601 with milliseconds, so the last sample before a reset can be
   # lined up against the journal and against sar. Built from EPOCHREALTIME
   # rather than date(1): the seconds go through printf's own strftime and
   # the fraction is truncated to three digits.
   frac="${now#*.}000"
-  printf '%(%Y-%m-%dT%H:%M:%S)T.%sZ pkg=%s hottest=%s watts=%s %score_thr=%s pkg_thr=%s load=%s/%s\n' \
+  # The two voltages sit together beside watts, with the rest of the
+  # package's electrical state, so the droop between them reads at a
+  # glance. The per-core list goes last, on its own, because it is as long
+  # as everything before it put together and a line is read left to right.
+  printf '%(%Y-%m-%dT%H:%M:%S)T.%sZ pkg=%s hottest=%s watts=%s vid=%s vcore=%s %score_thr=%s pkg_thr=%s load=%s/%s mhz_max=%s mhz=%s\n' \
     "${now%%.*}" "${frac:0:3}" \
-    "$pkg" "$hottest" "$watts" "$fans" "$core_thr" "$pkg_thr" "$load1" "$load5" \
+    "$pkg" "$hottest" "$watts" "$vid" "$vcore" "$fans" "$core_thr" "$pkg_thr" \
+    "$load1" "$load5" "$mhz_max" "$mhz" \
     >> "$log"
   sync --data "$log"
   written=$((written + 1))
@@ -174,6 +348,19 @@ while true; do
       echo "# HELP node_rapl_package_watts Package power over the last sample interval."
       echo "# TYPE node_rapl_package_watts gauge"
       [ "$watts" != "NA" ] && echo "node_rapl_package_watts $watts"
+      echo "# HELP node_cpu_vid_volts Core voltage the package is requesting (MSR 0x198)."
+      echo "# TYPE node_cpu_vid_volts gauge"
+      [ "$vid" != "NA" ] && echo "node_cpu_vid_volts $vid"
+      echo "# HELP node_cpu_vcore_volts Core voltage the VRM is delivering, from the Super I/O chip."
+      echo "# TYPE node_cpu_vcore_volts gauge"
+      [ "$vcore" != "NA" ] && echo "node_cpu_vcore_volts $vcore"
+      # The per-core frequencies are not republished here: node-exporter's
+      # cpufreq collector already has them, and this file exists to carry
+      # what nothing else does. Only the maximum is, because it is the one
+      # that pairs with the rail above and no collector derives it.
+      echo "# HELP node_cpu_frequency_max_mhz Highest frequency any physical core is at."
+      echo "# TYPE node_cpu_frequency_max_mhz gauge"
+      [ "$mhz_max" != "NA" ] && echo "node_cpu_frequency_max_mhz $mhz_max"
       # The sampler's own health. A scrape that sees the timestamp stop
       # advancing knows the history has a hole in it, which is otherwise
       # indistinguishable from an idle machine.

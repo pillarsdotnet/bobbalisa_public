@@ -1,0 +1,92 @@
+#!/bin/bash
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+#
+# Find which Super I/O rail is the CPU core rail, so diagnostics_vcore_label
+# can be set from a measurement rather than from a label.
+#
+# The labels cannot be trusted. The nct668x driver carries one generic map
+# for MSI boards, and on the MAG Z790 TOMAHAWK WIFI it is wrong: measured
+# 2026-12-16 across an idle-to-253 W step, the rail it calls "CPU Vcore"
+# moved 0.558 -> 0.560 V, while the one it calls "CPU Soc" moved
+# 0.900 -> 1.210 V. The second is the core rail.
+#
+# The reference the rails are judged against is the processor's own
+# requested voltage, IA32_PERF_STATUS (MSR 0x198) bits 47:32 over 8192.
+# That comes from the silicon, so it is correct regardless of the board,
+# and the core rail is the one that follows it.
+#
+# This loads every core for a few seconds. Do not run it on a host that is
+# doing something that matters, and do not run it to decide whether a
+# machine is stable - it is a wiring check, not a stress test.
+set -euo pipefail
+export LC_ALL=C
+
+chip="${1:-}"
+seconds="${2:-8}"
+
+if [ -z "$chip" ]; then
+  echo "usage: $0 <sensors-chip> [load-seconds]" >&2
+  echo "chips on this host:" >&2
+  sensors -u 2>/dev/null |
+    awk '/^[^[:space:]]/ && $0 !~ /:$/ && $1 != "Adapter:" { print "  " $0 }' >&2
+  exit 2
+fi
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "$0: must run as root, to read the MSR" >&2
+  exit 1
+fi
+
+modprobe msr 2> /dev/null || true
+if ! rdmsr -f 47:32 -d 0x198 > /dev/null 2>&1; then
+  echo "$0: cannot read MSR 0x198 - install msr-tools and load the msr module" >&2
+  exit 1
+fi
+
+rails() {
+  sensors -u "$chip" 2>/dev/null | awk '
+    /^[^[:space:]].*:$/ { lbl = $0; sub(/:$/, "", lbl); next }
+    /in[0-9]+_input:/   { key = $1; sub(/_input:$/, "", key)
+                          printf "%s|%s|%s\n", key, lbl, $2 }'
+}
+
+vid() { awk -v r="$(rdmsr -f 47:32 -d 0x198)" 'BEGIN { printf "%.3f", r / 8192 }'; }
+
+idle_file="$(mktemp)"
+load_file="$(mktemp)"
+trap 'rm -f "$idle_file" "$load_file"' EXIT
+
+rails | sort -t'|' -k1,1 > "$idle_file"
+idle_vid="$(vid)"
+
+# Every logical CPU, because the operating point that matters is the one an
+# all-core load asks for. Detached so the burst outlives the subshell.
+for _ in $(seq "$(nproc --all)"); do
+  (timeout "$seconds" awk 'BEGIN { for (i = 0; i < 400000000; i++) x += i }' \
+    > /dev/null 2>&1 &)
+done
+sleep "$(( seconds > 4 ? seconds - 3 : 1 ))"
+
+rails | sort -t'|' -k1,1 > "$load_file"
+load_vid="$(vid)"
+
+printf '%-6s %-16s %9s %9s %9s\n' RAIL LABEL IDLE LOAD DELTA
+join -t'|' -j1 "$idle_file" "$load_file" |
+  awk -F'|' -v iv="$idle_vid" -v lv="$load_vid" '
+    {
+      delta = $5 - $3
+      # The core rail is the one that both moves and lands where the
+      # processor said it would. A rail can move for other reasons - the
+      # 12 V input sags slightly under any load - so agreement with VID at
+      # the loaded end is what distinguishes it, not movement alone.
+      near = (($5 - lv) < 0.05 && ($5 - lv) > -0.05)
+      mark = (delta > 0.05 && near) ? "  <== core rail" : \
+             (delta > 0.05)         ? "  (moves)"       : ""
+      printf "%-6s %-16s %9.3f %9.3f %+9.3f%s\n", $1, $2, $3, $5, delta, mark
+    }'
+
+printf '\nMSR 0x198 VID    idle=%s V    load=%s V\n' "$idle_vid" "$load_vid"
+printf 'Set diagnostics_vcore_label to the label marked "core rail".\n'
+printf 'If nothing is marked, leave it "" - vid alone beats a wrong vcore.\n'
+
+wait 2> /dev/null || true

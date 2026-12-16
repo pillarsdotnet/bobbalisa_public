@@ -39,6 +39,7 @@ diagnostics_enabled: false
 diagnostics_packages:
   - "kdump-tools"
   - "lm-sensors"
+  - "msr-tools"
   - "prometheus-node-exporter"
   - "rasdaemon"
   - "smartmontools"
@@ -102,6 +103,29 @@ diagnostics_node_exporter_textfile_dir: "/var/lib/prometheus/node-exporter"
 diagnostics_sample_interval: 1
 diagnostics_sample_log: "/var/log/diagnostics-sample.log"
 diagnostics_sample_log_keep: 7
+
+# The lm-sensors label of the rail that feeds the CPU cores, used to record
+# the voltage the VRM actually delivers. "" leaves it out of the sample.
+#
+# There is deliberately no default, because the obvious one is wrong. The
+# nct668x driver carries a generic label map for MSI boards, and on the MAG
+# Z790 TOMAHAWK WIFI it misnames the rails: the input it calls "CPU Vcore"
+# sat at 0.558 V through an idle-to-253 W step on 2026-12-16 and never
+# moved, while "CPU Soc" went 0.900 -> 1.210 V and tracked the processor's
+# own VID from MSR 0x198 to within about 10 mV.
+#
+# So identify the rail before setting this, rather than trusting the label.
+# Load the host, read every in*_input across the step, and take the one
+# that moves with MSR 0x198. diagnostics-vcore-probe, which this role
+# installs, does exactly that and prints the label to use. A
+# rail that does not move under load is not the one, whatever it is called,
+# and a wrong value here is worse than none: a constant logged every second
+# looks exactly like a measurement.
+#
+# The requested voltage, vid, needs no configuration - it comes from the
+# processor rather than the board. It does need msr-tools and the msr
+# module, both of which this role installs.
+diagnostics_vcore_label: ""
 
 # How long the kernel may hold a dirty page before writing it back. The
 # default is 3000 (30 s), which is how much of sysstat's history a power cut

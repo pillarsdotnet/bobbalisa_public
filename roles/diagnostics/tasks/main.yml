@@ -47,6 +47,28 @@
         params: "{{ diagnostics_hwmon_options }}"
         state: "present"
 
+    # The processor's requested core voltage comes from IA32_PERF_STATUS,
+    # which needs this module. It is loaded on the home server already, but only
+    # as a side effect of libvirt's own modules-load.d drop-in - so the
+    # sampler would lose the reading on any host without libvirt, and on
+    # this one the day libvirt goes away. Own the dependency here.
+    - name: "Load the MSR driver at boot"
+      ansible.builtin.copy:
+        content: |
+          # Managed by ansible (roles/diagnostics).
+          # IA32_PERF_STATUS carries the core voltage the package is
+          # requesting, which is half of the Vmin Shift question.
+          msr
+        dest: "/etc/modules-load.d/diagnostics-msr.conf"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+        owner: "root"
+
+    - name: "Load the MSR driver now"
+      community.general.modprobe:
+        name: "msr"
+        state: "present"
+
     - name: "Create the systemd drop-in directories"
       ansible.builtin.file:
         group: "root"
@@ -142,6 +164,16 @@
         path: "{{ diagnostics_node_exporter_textfile_dir }}"
         state: "directory"
 
+    # Not run by anything: a hand tool, installed beside the sampler so it
+    # is on the host where the question comes up. See diagnostics_vcore_label.
+    - name: "Install the rail-identification probe"
+      ansible.builtin.copy:
+        dest: "/usr/local/sbin/diagnostics-vcore-probe"
+        group: "root"
+        mode: "u=rwx,g=rx,o=rx"
+        owner: "root"
+        src: "diagnostics-vcore-probe"
+
     - name: "Install the sampler"
       ansible.builtin.copy:
         dest: "/usr/local/sbin/diagnostics-sample"
@@ -204,6 +236,7 @@
           Type=notify
           NotifyAccess=all
           WatchdogSec=30s
+          Environment=DIAGNOSTICS_VCORE_LABEL={{ diagnostics_vcore_label | quote }}
           ExecStart=/usr/local/sbin/diagnostics-sample \
             {{ diagnostics_sample_log }} \
             {{ diagnostics_node_exporter_textfile_dir }} \
