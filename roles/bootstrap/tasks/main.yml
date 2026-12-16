@@ -99,6 +99,11 @@
     state: "directory"
 - name: "Hold services this host should not run"
   ansible.builtin.import_tasks: "disabled_services.yml"
+  # Tagged so a unit can be added to bootstrap_disabled_services and held
+  # without running the whole bootstrap play, which prompts for an ssh port
+  # and a public key. The file reads the unit list it needs itself, so it
+  # stands alone under the tag.
+  tags: ["disabled_services"]
 
 - name: "Stop systemd retrying KDE's crash-handler socket for system users"
   ansible.builtin.import_tasks: "drkonqi_uphold.yml"
