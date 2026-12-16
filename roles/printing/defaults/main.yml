@@ -372,16 +372,26 @@ printing_airsane_persistent_sane_init: true
 # Written out rather than left to the default because the hard limit below
 # has to be written, and a bare LimitNOFILE= would set both.
 #
-# NARROWING printing_sane_disabled_backends USED TO BUY SEVENTY-FIVE-FOLD and
-# now buys nothing - the win was per backend per reload, so it went away with
-# the leak. The reason not to reach for it outlives the reason to: saned
-# enumerates with local_only, a host whose only scanner arrives over eSCL
-# then has an empty local list, and saned SEGVs in sane_dll_get_devices on it
-# rather than returning nothing - so every client pointed at this host
-# through the net backend loses its WHOLE device list, not just this scanner,
-# and scanimage -L there prints not even "No scanners were identified".
-# Measured 2026-12-11: nine core dumps, and the scanner still reachable by
-# explicit device name throughout, which is what hid it.
+# NARROWING THE BACKENDS USED TO BUY SEVENTY-FIVE-FOLD here and now buys
+# nothing for descriptors - the win was per backend per reload, so it went
+# away with the leak. It is still worth doing for its own sake, which is what
+# printing_sane_enabled_backends is for: fewer backends mean fewer libraries
+# dlopened on every enumeration and nothing offering a device the host does
+# not have.
+#
+# THE CRASH THAT BLOCKED IT IS FIXED, and the fix is in the library rather
+# than in any list. saned enumerates with local_only, a host whose only
+# scanner arrives over eSCL then has an empty local list, and
+# sane_dll_get_devices in 1.4.0 SEGVs on it rather than returning nothing -
+# so every client pointed at such a host through the net backend lost its
+# WHOLE device list, not just that scanner, and scanimage -L printed not even
+# "No scanners were identified". Measured 2026-12-11: nine core dumps, with
+# the scanner still reachable by explicit device name throughout, which is
+# what hid it.
+#
+# Reproduced both ways on 2026-12-16 rather than taken on trust, and the
+# allow-list asserts the fixed version is installed before it trims. See
+# printing_sane_dll_empty_list_fixed_version.
 printing_airsane_limit_nofile: 1024
 
 # Hard descriptor limit, which is the ceiling the soft limit above can be
@@ -444,6 +454,42 @@ printing_airscan_discovery: "enable"
 # enables; removing the package instead is the other way, and is better when
 # the hardware it serves is not on the host at all.
 printing_sane_disabled_backends: []
+
+# SANE backends to KEEP, with everything else commented out of dll.conf and
+# out of the dll.d drop-ins. Empty means no allow-list and
+# printing_sane_disabled_backends alone decides, which is right for an
+# ordinary client.
+#
+# WHY BOTH FORMS EXIST. A deny-list is right for removing one backend from an
+# otherwise sensible set - "v4l" on a laptop, "hpaio" where the Won't Fix
+# crash bites. An allow-list is right for a host that serves exactly one
+# scanner, because it is the only form that stays correct when a package
+# upgrade ADDS a backend: a deny-list silently lets the new one through, and
+# the complement of this estate's seventy-seven is not a list anyone will
+# keep by hand.
+#
+# NAME EVERY BACKEND THE HOST ACTUALLY USES, including the ones that come
+# from a dll.d drop-in rather than from dll.conf. Leaving "airscan" out of
+# the list disables sane-airscan's drop-in, which on acermagic is one of the
+# two paths to the only scanner.
+#
+#   printing_sane_enabled_backends:
+#     - "escl"
+#     - "airscan"
+printing_sane_enabled_backends: []
+
+# The sane-backends version where sane_dll_get_devices stopped segfaulting on
+# an empty local_only list. The assert in tasks/native.yml refuses to apply
+# an allow-list on a saned host running anything older, because the trim is
+# what produces that empty list.
+#
+# NOT A GUESS AND NOT A CHANGELOG READING. Reproduced both ways on
+# 2026-12-16: one sane_init/sane_get_devices(local_only)/sane_exit against a
+# dll.conf holding only "escl" segfaults in sane_dll_get_devices on
+# 1.4.0-1ubuntu2 and returns SANE_STATUS_GOOD with an empty list on this
+# build. The crash frame is the one saned's nine core dumps named on
+# 2026-12-11.
+printing_sane_dll_empty_list_fixed_version: "1.4.0+git20261216153956.1bf3f0a-1"
 
 # Base URL AirSane announces, or empty for upstream's behaviour.
 #

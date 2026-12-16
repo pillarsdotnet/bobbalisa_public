@@ -245,8 +245,137 @@
   tags:
     - "requires_systemd"
 
+- name: "List the dll.d drop-ins, which also enable backends"
+  # MOVED AHEAD of the disable tasks, because both of them now need it. A
+  # backend is not always named in dll.conf: sane-dll reads every file in
+  # /etc/sane.d/dll.d as well, libsane-hpaio ships one holding "hpaio" and
+  # sane-airscan another holding "airscan".
+  when: >-
+    printing_sane_disabled_backends | length > 0
+    or printing_sane_enabled_backends | length > 0
+  ansible.builtin.find:
+    paths: "/etc/sane.d/dll.d"
+    file_type: "file"
+  register: "printing_sane_dll_d"
+  changed_when: false
+
+- name: "Read every file that enables a SANE backend"
+  # Only for the allow-list: the deny-list names its backends outright and
+  # needs no inventory of what is enabled.
+  when: printing_sane_enabled_backends | length > 0
+  ansible.builtin.slurp:
+    src: "{{ sane_dll_file }}"
+  register: "printing_sane_dll_contents"
+  changed_when: false
+  loop: >-
+    {{ ["/etc/sane.d/dll.conf"]
+       + (printing_sane_dll_d.files | default([]) | map(attribute="path") | list) }}
+  loop_control:
+    loop_var: "sane_dll_file"
+
+- name: "Work out which SANE backends to disable"
+  # ONE LIST FEEDS BOTH TASKS BELOW, whichever way the host asked for it.
+  #
+  # The deny-list names what to switch off and says nothing about the rest.
+  # The allow-list names what to KEEP and everything else goes, which is the
+  # only form that stays correct when a package upgrade adds a backend: a
+  # deny-list would silently let the new one through, and on this estate the
+  # list is seventy-seven entries long, so maintaining its complement by hand
+  # is not a real option.
+  #
+  # The regexp matches only an uncommented name on a line of its own, so a
+  # backend already commented out is not counted as enabled and does not get
+  # commented twice.
+  ansible.builtin.set_fact:
+    printing_sane_trim: >-
+      {{ printing_sane_disabled_backends
+         if printing_sane_enabled_backends | length == 0
+         else (printing_sane_dll_contents.results
+               | map(attribute="content") | map("b64decode")
+               | map("regex_findall", "(?m)^\\s*([A-Za-z0-9_]+)\\s*$")
+               | flatten | unique
+               | difference(printing_sane_enabled_backends)
+               | union(printing_sane_disabled_backends) | sort) }}
+
+- name: "Refuse to trim the backends while saned would crash on the result"
+  # THE TRIM TO "escl" ONLY CRASHED THIS HOST ON 2026-12-11 and the crash is
+  # in the library, not in the configuration. saned enumerates with
+  # local_only; a host whose only scanner arrives over eSCL then has an empty
+  # local list, and sane_dll_get_devices in sane-backends 1.4.0 SEGVs on it
+  # instead of returning nothing. Nine core dumps, and every client pointed
+  # here through the net backend lost its WHOLE device list - scanimage -L
+  # printed not even "No scanners were identified" - while the scanner stayed
+  # reachable by explicit device name, which is what hid it.
+  #
+  # Upstream fixed it after 1.4.0. Reproduced in ten lines on 2026-12-16 to
+  # confirm the fix rather than assume it: the same call that segfaults
+  # against 1.4.0-1ubuntu2 returns SANE_STATUS_GOOD and an empty list against
+  # the build this estate now publishes, with the same backend set and the
+  # same SANE_CONFIG_DIR.
+  #
+  # So the guard is the LIBRARY VERSION and not the backend list. It fires
+  # only where the empty list can actually be enumerated - saned - because a
+  # host without saned never asks for local_only and was never at risk.
+  when:
+    - printing_sane_enabled_backends | length > 0
+    - printing_saned_enabled | bool
+  block:
+    - name: "Read the installed libsane version"
+      ansible.builtin.command:
+        argv:
+          - "dpkg-query"
+          - "-W"
+          - "-f=${Version}"
+          - "libsane1"
+      register: "printing_sane_libsane_version"
+      changed_when: false
+      failed_when: false
+      # READ-ONLY, SO IT RUNS UNDER --check TOO. Without this the probe is
+      # skipped there, the assert below has no result to read, and a --check
+      # run fails on an undefined variable instead of reporting whether the
+      # trim would be allowed - which is the one thing it was asked.
+      check_mode: false
+
+    - name: "Compare it against the version that fixed the empty-list crash"
+      # dpkg's own comparison and not Ansible's version test, because the
+      # versions this estate publishes carry a "+git<stamp>.<sha>" that only
+      # dpkg orders correctly.
+      ansible.builtin.command:
+        argv:
+          - "dpkg"
+          - "--compare-versions"
+          - "{{ printing_sane_libsane_version.stdout | default('0') }}"
+          - "ge"
+          - "{{ printing_sane_dll_empty_list_fixed_version }}"
+      register: "printing_sane_libsane_fixed"
+      changed_when: false
+      failed_when: false
+      # READ-ONLY, SO IT RUNS UNDER --check TOO. Without this the probe is
+      # skipped there, the assert below has no result to read, and a --check
+      # run fails on an undefined variable instead of reporting whether the
+      # trim would be allowed - which is the one thing it was asked.
+      check_mode: false
+
+    - name: "Stop if the installed libsane still has the crash"
+      ansible.builtin.assert:
+        that: "printing_sane_libsane_fixed.rc == 0"
+        fail_msg: >-
+          Refusing to trim this host's SANE backends: libsane1
+          {{ printing_sane_libsane_version.stdout | default('(not installed)') }}
+          predates {{ printing_sane_dll_empty_list_fixed_version }}, which is
+          where sane_dll_get_devices stopped crashing on the empty local_only
+          list that this trim produces. A FULL CONVERGE FIXES THIS BY ITSELF:
+          roles/sources runs long before this one and does a full upgrade,
+          and the estate's registry is pinned above the archive, so the fixed
+          libsane1 is installed by then. Running with --tags printing skips
+          that, which is the usual way to see this message. Otherwise publish
+          the fixed libsane1, or set printing_saned_enabled to false.
+        success_msg: >-
+          libsane1 {{ printing_sane_libsane_version.stdout }} carries the
+          empty-list fix, so the trim is safe here.
+
 - name: "Stop unwanted SANE backends offering devices"
-  when: printing_sane_disabled_backends | length > 0
+  when: printing_sane_trim | length > 0
   ansible.builtin.lineinfile:
     path: "/etc/sane.d/dll.conf"
     regexp: "^\\s*#?\\s*{{ sane_backend }}\\s*$"
@@ -255,45 +384,30 @@
     owner: "root"
     group: "root"
     mode: "u=rw,g=r,o=r"
-  loop: "{{ printing_sane_disabled_backends }}"
+  loop: "{{ printing_sane_trim }}"
   loop_control:
     loop_var: "sane_backend"
   # dll.conf decides what airsaned enumerates, and it reads it only when it
   # starts or reloads - so without this a trim applies to the file and not to
-  # the running daemon, which keeps the descriptors it already leaked and goes
-  # on leaking at the old rate. The handler is guarded on
-  # printing_airsane_enabled, so this is a no-op on a host that has no
-  # AirSane but does disable a backend, which is bobse16's case.
+  # the running daemon. The handler is guarded on printing_airsane_enabled,
+  # so this is a no-op on a host that has no AirSane but does disable a
+  # backend, which is bobse16's case.
   notify: "Restart airsaned"
 
-- name: "List the dll.d drop-ins that could re-enable a backend"
-  when: printing_sane_disabled_backends | length > 0
-  ansible.builtin.find:
-    paths: "/etc/sane.d/dll.d"
-    file_type: "file"
-  register: "printing_sane_dll_d"
-  changed_when: false
-
 - name: "Stop unwanted SANE backends that a dll.d drop-in enables"
-  # A BACKEND IS NOT ALWAYS NAMED IN dll.conf, and the task above is blind to
-  # the ones that are not. sane-dll reads every file in /etc/sane.d/dll.d as
-  # well, libsane-hpaio ships one holding "hpaio" and sane-airscan ships
-  # another holding "airscan" - so commenting a name in dll.conf alone
-  # disabled NOTHING while reporting success.
-  #
-  # Measured 2026-12-15, which is how this was found: hpaio went on opening a
-  # CUPS connection per airsaned reload and never closing it, with "#hpaio"
-  # written to dll.conf exactly as asked.
-  #
   # "replace" and not "lineinfile", because this must act only where the name
   # is ALREADY present: lineinfile with state=present would append "#hpaio"
   # to every drop-in that does not mention it, which is most of them.
-  when: printing_sane_disabled_backends | length > 0
+  #
+  # Found on 2026-12-15 the expensive way: hpaio went on opening a CUPS
+  # connection per airsaned reload and never closing it, while "#hpaio" sat
+  # in dll.conf looking like the job was done.
+  when: printing_sane_trim | length > 0
   ansible.builtin.replace:
     path: "{{ item.1.path }}"
     regexp: "^\\s*{{ item.0 }}\\s*$"
     replace: "#{{ item.0 }}"
-  loop: "{{ printing_sane_disabled_backends | product(printing_sane_dll_d.files | default([])) | list }}"
+  loop: "{{ printing_sane_trim | product(printing_sane_dll_d.files | default([])) | list }}"
   loop_control:
     label: "{{ item.0 }} in {{ item.1.path | default('unknown') }}"
   notify: "Restart airsaned"
