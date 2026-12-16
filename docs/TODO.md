@@ -3,23 +3,6 @@
 Work that is planned, understood, and waiting on something this repository
 cannot do by itself - a reboot, a hardware change, an upstream release.
 
-## Give the forge's archive directory a project quota instead of a loop image
-
-**Both hosts now carry the features, so this is no longer blocked.** The VPS
-was done 2026-12-15 and the home server the same evening;
-`/dev/mapper/lab-root` and `/dev/vda2` both report `project` and `quota`, both
-run the `quotaon` unit, and on both an unprivileged write past a 2048-block
-hard limit fails with `dd: IO error: Disk quota exceeded` after 1 MiB. What
-each one cost is in `roles/quota/defaults/main.yml` and in the comments of
-`tools/quota-iso-init.sh`, next to the code the lesson applies to.
-
-`roles/forgejo` is the only consumer. `forgejo_archive_fs_enabled` stays as the
-fallback for a host without the feature, and a second mechanism is added that
-sets a project id on the archive directory with the inherit flag, plus a block
-limit from the same percentage-of-disk calculation and the same minimum-free
-floor that the image sizing uses today. Hosts migrate one at a time: unmount
-the image, set the project id, delete the image, flip the variable.
-
 ## Decide how the VPS resolves names before `headscale` is up
 
 `headscale` could not start after the 2026-12-15 reboot, and could not have

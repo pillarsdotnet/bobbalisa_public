@@ -1,0 +1,313 @@
+---
+# Bound the repository-archive cache with an ext4 project quota, so a crawl
+# cannot spend the host's free space.
+#
+# THIS IS THE MECHANISM archive-fs.yml WAS STANDING IN FOR. That file explains
+# why a loop image came first: a directory-scoped quota needs the "project"
+# and "quota" features, tune2fs refuses to add them to a mounted filesystem,
+# and a root filesystem cannot be unmounted on a running host. Both hosts were
+# given the features on 2026-12-15 by booting what tools/build-quota-iso.sh
+# builds, so the quota is available now and the image stays as the fallback
+# for a host that still lacks them.
+#
+# WHAT A QUOTA BUYS OVER THE IMAGE. The image preallocates: a 20 GiB cap costs
+# 20 GiB of free space the moment it exists, whether the cache holds 1.4 GiB or
+# 20. A quota is a ceiling rather than an allocation, so the space is only
+# spent when it is used. It also removes a loop device, an fstab entry, a
+# weekly argument with fstrim.timer (see archive-fs.yml on X-fstrim.notrim),
+# and a filesystem that has to be resized to change the cap - here the cap is
+# one setquota away.
+#
+# ACCOUNTING IS NOT ENFORCEMENT, which is the trap worth knowing about before
+# reading the check below. On ext4 the mount option buys usage reporting and
+# "quotaon -P" buys limits, and a filesystem with the first and not the second
+# reports a cache growing past its cap while refusing nothing. roles/quota
+# ships the unit that runs quotaon; this file asserts the result rather than
+# assuming the role ran.
+#
+# WHEN IT FILLS, archive generation fails and that download returns an error -
+# the same trade the image made. Forgejo's own hourly cleanup still owns
+# deletion, so rows and files stay in step; nothing here ever unlinks an
+# archive behind it.
+
+- name: "Bound the archive cache with a project quota"
+  become: true
+  vars:
+    forgejo_archive_dir: "{{ forgejo_home }}/data/repo-archive"
+    forgejo_archive_fs_mount: "{{ forgejo_archive_host_fs.stdout.split()[0] }}"
+    # setquota counts in 1 KiB blocks, whatever the filesystem's block size.
+    forgejo_archive_quota_kib: "{{ (forgejo_archive_fs_bytes | int) // 1024 }}"
+  block:
+
+    - name: "Read whether this filesystem enforces project quotas"
+      # quotaon -p, NOT the feature flags. dumpe2fs would say the features are
+      # present, and present is not on: see the note above. This answers the
+      # only question that matters - will a write past the cap be refused.
+      ansible.builtin.command:
+        argv: ["quotaon", "-p", "-P", "{{ forgejo_archive_fs_mount }}"]
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      register: "forgejo_archive_quotaon"
+
+    - name: "Refuse to pretend a cap exists that would not be enforced"
+      # NOT A STYLE CHECK, and the same reasoning as the assert in
+      # roles/quota: with enforcement off every task below still succeeds. The
+      # project id is set, setquota records a limit, repquota reports usage
+      # against it, and nothing ever refuses a write. That is worse than no
+      # cap, because the host looks protected.
+      ansible.builtin.assert:
+        fail_msg: >-
+          Project quota is not enforced on {{ forgejo_archive_fs_mount }}
+          ({{ forgejo_archive_quotaon.stdout | default('quotaon said nothing')
+             | trim }}).
+          roles/quota owns this: set quota_enabled and
+          quota_root_fstab_options for the host and run --tags quota. If the
+          filesystem lacks the "project" and "quota" features it is an
+          attended reboot first - tools/build-quota-iso.sh, and the procedure
+          roles/quota/defaults/main.yml describes. Leave
+          forgejo_archive_fs_enabled on until then.
+        quiet: true
+        that:
+          - "forgejo_archive_quotaon.stdout is search('is on')"
+
+    - name: "Find out whether the archive path is still on its own filesystem"
+      # Reads only, so it runs under --check too; the migration below is gated
+      # on what it finds, and a dry run should be able to say whether one is
+      # pending.
+      ansible.builtin.command:
+        argv: ["findmnt", "--noheadings", "--target", "{{ forgejo_archive_dir }}"]
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      register: "forgejo_archive_mounted"
+
+    - name: "Look for an image this cache still has to come off"
+      # THE GATE IS THE IMAGE, NOT THE MOUNT, because the migration has more
+      # than two states. A first attempt here unmounted the image and then
+      # failed before copying anything out of it, leaving the cache inside a
+      # file that nothing mounts - and a gate on "is it mounted" would have
+      # called that done and deleted nothing, with 20 GiB and the live cache
+      # stranded. While the image exists there is work to do.
+      ansible.builtin.stat:
+        get_checksum: false
+        path: "{{ forgejo_archive_fs_image }}"
+      check_mode: false
+      register: "forgejo_archive_image_before"
+
+    - name: "Say that a migration is pending"
+      ansible.builtin.debug:
+        msg: >-
+          {{ forgejo_archive_fs_image }} is still here
+          ({{ 'mounted at ' ~ forgejo_archive_dir
+              if forgejo_archive_mounted.stdout is search('repo-archive')
+              else 'not mounted' }}).
+          Forgejo will be stopped, the cache copied onto the host filesystem,
+          the image unmounted and deleted, and the cap applied as a project
+          quota.
+      when: "forgejo_archive_image_before.stat.exists"
+
+    - name: "Take the archive cache off its own filesystem"
+      # NOT dry-runnable, and skipped under --check rather than failing there,
+      # for the same reason archive-fs.yml skips its own build: the steps act
+      # on a mount that check mode has not changed, and reporting what they
+      # would do is worth more than failing.
+      #
+      # THE CACHE IS COPIED, NOT DISCARDED, even though every file in it
+      # expires within the hour. Forgejo's repo_archiver table carries one row
+      # per file, so deleting files behind it leaves rows pointing at nothing
+      # and those downloads fail until the hourly cleanup prunes them. Copying
+      # costs a few seconds and avoids an hour of errors that would look like
+      # a broken forge.
+      when:
+        - "not ansible_check_mode"
+        - "forgejo_archive_image_before.stat.exists"
+      block:
+
+        - name: "Stop Forgejo for the swap"
+          # Stopped for the same reason archive-fs.yml stops it going the
+          # other way: a bundle written during the copy would be left with a
+          # row and no file.
+          ansible.builtin.systemd_service:
+            name: "forgejo"
+            state: "stopped"
+
+        - name: "Unmount the image"
+          # unmounted, NOT absent. "absent" unmounts, drops the fstab line AND
+          # rmdirs the mount point - and the directory under this one is not
+          # empty, so it fails there having already done the first two. That
+          # is how the first attempt stopped half way. The fstab line comes
+          # out separately below, with the module's own verb for it.
+          when: "forgejo_archive_mounted.stdout is search('repo-archive')"
+          ansible.posix.mount:
+            path: "{{ forgejo_archive_dir }}"
+            src: "{{ forgejo_archive_fs_image }}"
+            state: "unmounted"
+
+        - name: "Take the image out of fstab"
+          ansible.posix.mount:
+            path: "{{ forgejo_archive_dir }}"
+            src: "{{ forgejo_archive_fs_image }}"
+            state: "absent_from_fstab"
+
+        - name: "Mount the image somewhere neutral to read it"
+          ansible.posix.mount:
+            fstype: "ext4"
+            opts: "loop"
+            path: "/mnt/forgejo-archive-staging"
+            src: "{{ forgejo_archive_fs_image }}"
+            state: "mounted"
+
+        - name: "Copy the cache back onto the host filesystem"
+          # --delete, and the reason is measured rather than tidy-minded. What
+          # a mount point hides does not stop existing: on the home server the
+          # directory under this image held 1.4 GiB of archives dated 16 to 25
+          # November, left there when the image went on top on 12 December.
+          # Forgejo deletes an archive by expiring its repo_archiver row, so a
+          # file with no row is never collected - those 1.4 GiB would have sat
+          # there for good, and merging would have doubled the cache with a
+          # copy nothing can reach. The image's contents are the live cache;
+          # they are what this directory should hold.
+          ansible.builtin.command:
+            argv:
+              - "rsync"
+              - "-a"
+              - "--delete"
+              - "--exclude=lost+found"
+              - "/mnt/forgejo-archive-staging/"
+              - "{{ forgejo_archive_dir }}/"
+          changed_when: true
+
+        - name: "Take the staging mount away again"
+          ansible.posix.mount:
+            path: "/mnt/forgejo-archive-staging"
+            src: "{{ forgejo_archive_fs_image }}"
+            state: "absent"
+
+        - name: "Delete the image"
+          # Last, and only once the copy above has returned. Until this runs
+          # the migration is reversible by flipping the variables back.
+          ansible.builtin.file:
+            path: "{{ forgejo_archive_fs_image }}"
+            state: "absent"
+
+    - name: "Make sure the archive directory exists and is Forgejo's"
+      # After the unmount, because what the mount point was hiding may be a
+      # root-owned directory from before the image, or nothing at all.
+      ansible.builtin.file:
+        group: "{{ forgejo_group }}"
+        mode: "u=rwx,g=rx,o="
+        owner: "{{ forgejo_user }}"
+        path: "{{ forgejo_archive_dir }}"
+        state: "directory"
+
+    - name: "Put every archive in the project"
+      # TWO COMMANDS, BECAUSE +P IS A DIRECTORY-ONLY ATTRIBUTE. The obvious
+      # one-liner, "chattr -R -p <id> +P <dir>", fails: chattr answers
+      # "Operation not supported while setting flags" on every regular file it
+      # reaches. Measured here 2026-12-16 - it set the id and the flag on all
+      # 52 directories, refused both on all 1314 bundles, and exited 1, which
+      # left the cache's directories in the project and its CONTENTS, the only
+      # part with any size, counting against project 0 and its absent limit.
+      #
+      # So: -p recursively, which regular files do accept, and +P on
+      # directories alone.
+      #
+      # UNCONDITIONAL, and reporting no change, which is a deliberate trade.
+      # It is a convergence - an ioctl per inode, milliseconds for a cache
+      # this size - and the cheap conditions are all wrong. Checking the top
+      # directory says nothing about the files beneath it, which is exactly
+      # the state the failed run above left behind; checking every file costs
+      # more than just setting them. Its normal outcome is no change, and the
+      # one run where it does something is a migration, which the tasks around
+      # it report.
+      ansible.builtin.command:
+        argv:
+          - "chattr"
+          - "-R"
+          - "-p"
+          - "{{ forgejo_archive_project_id }}"
+          - "{{ forgejo_archive_dir }}"
+      changed_when: false
+
+    - name: "Make archives written later inherit it"
+      # Every directory, not just the top one. +P makes what is created inside
+      # a directory inherit both the project id and the flag, so a new subtree
+      # looks after itself - but the subdirectories Forgejo already made do
+      # not have it, and a bundle written into one of those would land in
+      # project 0 with nothing to stop it.
+      #
+      # find -exec ... + rather than a shell pipeline: one chattr for all of
+      # them, and no shell to quote paths for.
+      ansible.builtin.command:
+        argv:
+          - "find"
+          - "{{ forgejo_archive_dir }}"
+          - "-type"
+          - "d"
+          - "-exec"
+          - "chattr"
+          - "+P"
+          - "{}"
+          - "+"
+      changed_when: false
+
+    - name: "Read what that project is capped at now"
+      # -O csv so this parses a format meant for machines. The columns are
+      # Project,BlockStatus,FileStatus,BlockUsed,BlockSoftLimit,BlockHardLimit,
+      # ... so the hard limit is field 6, in 1 KiB blocks.
+      ansible.builtin.command:
+        argv: ["repquota", "-P", "-O", "csv", "{{ forgejo_archive_fs_mount }}"]
+      changed_when: false
+      check_mode: false
+      register: "forgejo_archive_repquota"
+
+    - name: "Cap the project"
+      # Read first and set only on a difference, because setquota always exits
+      # 0 and reports nothing, so a task that just ran it would say "changed"
+      # on every converge - and a play that always reports a change is a play
+      # nobody reads.
+      #
+      # Block limits only. An inode limit would cap the NUMBER of archives
+      # rather than their size, which is not what filled the disk, and a cache
+      # of many small bundles would hit it while using almost no space.
+      when: >-
+        ((forgejo_archive_repquota.stdout_lines
+          | select('match', '^#' ~ (forgejo_archive_project_id | string) ~ ',')
+          | list | first | default('x,x,x,x,x,0')).split(',')[5] | int)
+        != (forgejo_archive_quota_kib | int)
+      ansible.builtin.command:
+        argv:
+          - "setquota"
+          - "-P"
+          - "{{ forgejo_archive_project_id }}"
+          - "0"
+          - "{{ forgejo_archive_quota_kib }}"
+          - "0"
+          - "0"
+          - "{{ forgejo_archive_fs_mount }}"
+      changed_when: true
+
+    - name: "Start Forgejo again"
+      # Only where the migration above stopped it. A converge that found
+      # nothing to migrate must not start a service the operator stopped on
+      # purpose.
+      when:
+        - "not ansible_check_mode"
+        - "forgejo_archive_image_before.stat.exists"
+      ansible.builtin.systemd_service:
+        name: "forgejo"
+        state: "started"
+
+    - name: "Report the cap"
+      # "would be" under --check, because the tasks that apply it are skipped
+      # there and a dry run that reports the end state as fact is a dry run
+      # that cannot be trusted to report anything else either.
+      ansible.builtin.debug:
+        msg: >-
+          {{ forgejo_archive_dir }}
+          {{ 'would be' if ansible_check_mode else 'is' }} project
+          {{ forgejo_archive_project_id }}, capped at
+          {{ (forgejo_archive_fs_bytes | int / 1073741824) | round(2) }} GiB on
+          {{ forgejo_archive_fs_mount }}, enforced. Read it with
+          "repquota -P {{ forgejo_archive_fs_mount }}".

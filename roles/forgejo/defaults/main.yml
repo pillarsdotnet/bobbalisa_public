@@ -250,18 +250,48 @@ forgejo_archive_cleanup_older_than: "1h"
 # error". With the archives on their own filesystem the same crawl fills that
 # filesystem and nothing else, which costs archive downloads and no more.
 #
-# roles/forgejo/tasks/archive-fs.yml explains why this is an image and not an
-# ext4 project quota, and docs/TODO.md tracks giving both hosts the filesystem
-# features that would make the quota possible. Size as a percentage rather
-# than an absolute so it
-# travels between hosts of different disk sizes; set forgejo_archive_fs_size
-# to override with something like "6G". The percentage is checked against
-# min_free_percent before anything is allocated.
+# THE IMAGE IS NOW THE FALLBACK. Both hosts were given the ext4 "project" and
+# "quota" features on 2026-12-15, so forgejo_archive_quota_enabled below is the
+# mechanism to reach for; this one is for a host whose filesystem still lacks
+# them. roles/forgejo/tasks/archive-fs.yml explains why the image came first.
+# Set exactly one: the role refuses both at once, because two caps on one
+# cache is two answers to the same question.
+#
+# Size as a percentage rather than an absolute so it travels between hosts of
+# different disk sizes; set forgejo_archive_fs_size to override with something
+# like "6G". The percentage is checked against min_free_percent first. All
+# three size BOTH mechanisms - archive-size.yml is shared - so the names keep
+# the fs_ prefix they were introduced with rather than churning two host_vars
+# files to rename a variable that already means the right thing.
 forgejo_archive_fs_enabled: false
 forgejo_archive_fs_size: ""
 forgejo_archive_fs_size_percent: 5
 forgejo_archive_fs_min_free_percent: 20
 forgejo_archive_fs_image: "{{ forgejo_home }}/data/repo-archive.img"
+
+# Bound the same cache with an ext4 project quota instead, which is the better
+# tool wherever the filesystem supports it: a ceiling rather than a 20 GiB
+# preallocation, no loop device, no fstab entry, no weekly argument with
+# fstrim.timer, and a cap that changes with one setquota rather than a resize.
+#
+# Enabling this on a host that currently uses the image MIGRATES it, once:
+# Forgejo stops, the cache is copied onto the host filesystem, the image is
+# unmounted, taken out of fstab and deleted, the project id and cap are
+# applied, and Forgejo starts. Until the delete the change is reversible by
+# setting these back.
+#
+# The role refuses to enable it where the filesystem would not enforce it.
+# Accounting and enforcement are separate on ext4, and a cap that reports
+# usage while refusing nothing is worse than no cap, so it asserts on
+# "quotaon -p -P" rather than on the feature flags.
+forgejo_archive_quota_enabled: false
+
+# Project ids are one flat 32-bit namespace per filesystem, shared by every
+# consumer on it, so they are handed out by name here rather than computed.
+# Project 0 means "no project" and is not available. Allocated so far:
+#
+#   1001  the forge's repository-archive cache
+forgejo_archive_project_id: 1001
 forgejo_archive_cleanup_schedule: "@every 1h"
 
 # Hourly robot blocker. Identification is behavioural - a (source, agent) pair

@@ -509,6 +509,34 @@
           ansible.builtin.debug:
             msg: "{{ forgejo_ci_watch_seed.stdout_lines | default([]) }}"
 
+    - name: "Refuse two caps on one archive cache"
+      # They would both work and disagree. The image enforces by being full;
+      # the quota enforces by refusing a write. A host with both gets the
+      # smaller of the two at an unpredictable moment, and whichever one bites
+      # is not the one anybody reading host_vars would expect.
+      ansible.builtin.assert:
+        fail_msg: >-
+          forgejo_archive_fs_enabled and forgejo_archive_quota_enabled are
+          both set. Pick one: the project quota where the filesystem carries
+          the "project" and "quota" features, the image where it does not.
+        quiet: true
+        that:
+          - >-
+            not (forgejo_archive_fs_enabled | bool
+                 and forgejo_archive_quota_enabled | bool)
+
+    - name: "Size the archive cache"
+      # Shared by both mechanisms below, and imported only when one of them
+      # is on, because it costs a findmnt and defines facts nothing else reads.
+      when: >-
+        forgejo_archive_fs_enabled | bool
+        or forgejo_archive_quota_enabled | bool
+      ansible.builtin.import_tasks: "archive-size.yml"
+
+    - name: "Bound the archive cache with a project quota"
+      when: "forgejo_archive_quota_enabled | bool"
+      ansible.builtin.import_tasks: "archive-quota.yml"
+
     - name: "Bound the archive cache on a filesystem of its own"
       when: "forgejo_archive_fs_enabled | bool"
       ansible.builtin.import_tasks: "archive-fs.yml"
