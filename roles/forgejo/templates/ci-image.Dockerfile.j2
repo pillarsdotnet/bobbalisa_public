@@ -60,6 +60,30 @@ COPY trivy /usr/local/bin/trivy
 RUN chmod 0755 /usr/local/bin/trivy \
  && trivy --version
 
+{% if ci_image_release in forgejo_runner_ci_image_golang_series %}
+# THE GO TOOLCHAIN, PRE-INSTALLED. Ansible fetched this .deb from the
+# estate's own registry and checked its sha256 before putting it here, for
+# the same reason trivy is copied rather than downloaded: a docker build gets
+# no --add-host, so the forge's name is one this build cannot resolve.
+#
+# IT IS NOT A PIN. A job still runs "apt-get build-dep", which still adds the
+# registry and still upgrades this to whatever the registry now carries - so
+# a 1.27.6 published tomorrow is taken by the next job rather than waiting
+# for the next image rebuild. All this layer does is take the common case,
+# 49 MB of compiler, off the wire.
+#
+# "apt-get install ./file.deb" rather than dpkg, so the toolchain's own
+# dependencies are resolved rather than left for a job to discover.
+COPY golang-toolchain.deb /tmp/golang-toolchain.deb
+RUN apt-get update \
+ && apt-get -y --no-install-recommends install /tmp/golang-toolchain.deb \
+ && rm -f /tmp/golang-toolchain.deb \
+ && apt-get -y clean \
+ && rm -rf /var/lib/apt/lists/* \
+ && /usr/lib/go-{{ forgejo_runner_ci_image_golang_package
+      | regex_replace("^golang-", "") }}/bin/go version
+
+{% endif %}
 # What this image is and what it was built from, so Ansible can tell whether
 # the one on the host still matches this file without keeping a record of its
 # own beside it. The spec hash covers the rendered Dockerfile, so changing the

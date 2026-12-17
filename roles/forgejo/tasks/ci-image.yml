@@ -63,6 +63,42 @@
     group: "root"
     mode: "u=rwx,g=rx,o=rx"
 
+# ONLY FOR THE SERIES THE REGISTRY SERVES. The mapping in defaults is the
+# gate: a release absent from it gets no Go layer and no download, which is
+# what keeps the 24.04 image buildable while golang-toolchain-debian
+# publishes for resolute and stonking alone.
+#
+# FETCHED ON THE HOST for the same reason trivy is - see the COPY in the
+# Dockerfile template - and verified before it lands: get_url checks the
+# digest, so a .deb that does not match never reaches the build context.
+- name: "Fetch the Go toolchain package for {{ ci_image_release }}"
+  when: "ci_image_release in forgejo_runner_ci_image_golang_series"
+  ansible.builtin.get_url:
+    url: >-
+      {{ forgejo_runner_debian_registry | trim }}/pool/{{
+      forgejo_runner_ci_image_golang_series[ci_image_release] }}/main/{{
+      forgejo_runner_ci_image_golang_package }}_{{
+      forgejo_runner_ci_image_golang_version }}_amd64.deb
+    dest: "{{ forgejo_runner_ci_image_dir }}/golang-toolchain.deb"
+    checksum: "sha256:{{ forgejo_runner_ci_image_golang_sha256 | trim }}"
+    owner: "root"
+    group: "root"
+    mode: "u=rw,g=r,o=r"
+  register: "forgejo_runner_ci_image_golang_deb"
+  until: "forgejo_runner_ci_image_golang_deb is succeeded"
+  retries: 2
+  delay: 15
+
+# A RELEASE THAT NO LONGER TAKES THE TOOLCHAIN MUST LOSE THE FILE, or the
+# build context keeps a stale .deb that the Dockerfile no longer copies and
+# nothing ever cleans. The spec hash covers the mapping, so dropping a
+# release from it rebuilds the image; this makes the context match.
+- name: "Remove the Go toolchain package where it does not belong, for {{ ci_image_release }}"
+  when: "ci_image_release not in forgejo_runner_ci_image_golang_series"
+  ansible.builtin.file:
+    path: "{{ forgejo_runner_ci_image_dir }}/golang-toolchain.deb"
+    state: "absent"
+
 - name: "Render the Dockerfile for {{ ci_image_release }}"
   # THE SPEC HASH COVERS THE TEMPLATE, NOT THE RENDER, because the render
   # contains the hash and hashing it would be circular. Hashing the template

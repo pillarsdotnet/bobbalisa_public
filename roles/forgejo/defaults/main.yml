@@ -947,7 +947,55 @@ forgejo_runner_ci_image_spec_hash: >-
       ~ (forgejo_runner_ci_image_packages | join(","))
       ~ forgejo_runner_trivy_version
       ~ forgejo_runner_trivy_sha256
+      ~ forgejo_runner_ci_image_golang_package
+      ~ forgejo_runner_ci_image_golang_version
+      ~ forgejo_runner_ci_image_golang_sha256
+      ~ (forgejo_runner_ci_image_golang_series | to_json)
       ~ ci_image_release | default("")) | hash("sha256") }}
+
+# ------------------------------------------- the Go toolchain in the image
+# The upstream Go toolchain, pre-installed, so a Go package's build does not
+# download 49 MB of compiler before it starts.
+#
+# WHY IT IS HERE AND NOT ONLY IN THE BUILD. Each Go repository already asks
+# for this package in debian/control and .forgejo/registry-upload already
+# adds the registry that serves it, so a job would install it anyway. The
+# same trade the package list above records applies: a package here is
+# downloaded once per image rebuild, a package a job installs is downloaded
+# once per run. Four Go repositories across two series is eight jobs a push.
+#
+# IT CANNOT GO STALE, which is what makes this safe rather than a second
+# place to keep in step. The job's own "apt-get build-dep" still runs and
+# still points at the registry, and apt upgrades an installed package to the
+# candidate version - so a 1.27.6 in the registry is taken on the next job,
+# not on the next image rebuild. This only moves the common case off the
+# wire.
+#
+# THE .deb IS FETCHED BY ANSIBLE AND COPIED IN, exactly as trivy is, for the
+# reason the Dockerfile's own comment gives: a docker build gets no
+# --add-host, so the forge's name is one the build cannot be relied on to
+# resolve. get_url checks the digest before the file reaches the context.
+# The estate's own apt registry, which is also what roles/sources points
+# every host at and what .forgejo/registry-upload adds inside a build
+# container. Named here so the pool URL below has one source.
+forgejo_runner_debian_registry: >-
+  https://forgejo.bobbalisa.org/api/packages/pillarsdotnet/debian
+forgejo_runner_ci_image_golang_package: "golang-1.27"
+forgejo_runner_ci_image_golang_version: "1.27.5-1"
+# From the registry's own Packages index. ONE FILE SERVES BOTH SUITES - the
+# same .deb is uploaded to each pool, so the digest is the same in both,
+# checked 2026-12-17.
+forgejo_runner_ci_image_golang_sha256: >-
+  15ab006f83f3b06b422b4e4fd9575732206fd8a236c2d426d14e8bd10372cad2
+
+# WHICH IMAGES GET IT, as release to the pool the .deb sits in. 24.04 is
+# absent deliberately: golang-toolchain-debian publishes for resolute and
+# stonking alone, no host this estate configures runs noble, and the only
+# thing still building on 24.04 is PSScriptAnalyzer, which needs no Go. An
+# entry here for a series the registry does not serve would fail the build.
+forgejo_runner_ci_image_golang_series:
+  "26.04": "resolute"
+  "26.10": "stonking"
 
 # ---------------------------------------------------------------------------
 # The tarpit: a generated link maze that identifies robots by behaviour, so
