@@ -174,6 +174,60 @@
         owner: "root"
         src: "diagnostics-vcore-probe"
 
+    # Before the sampler, so the first sample it takes already has them.
+    - name: "Install the DIMM sensor binder"
+      ansible.builtin.copy:
+        dest: "/usr/local/sbin/diagnostics-dimm-sensors"
+        group: "root"
+        mode: "u=rwx,g=rx,o=rx"
+        owner: "root"
+        src: "diagnostics-dimm-sensors"
+      notify: "Rebind the DIMM sensors"
+      when: "diagnostics_dimm_temps | bool"
+
+    - name: "Load the DDR5 SPD hub driver at boot"
+      ansible.builtin.copy:
+        content: |
+          # Managed by ansible (roles/diagnostics).
+          # The on-DIMM thermal sensor. Loading it is not enough on its own -
+          # see /usr/local/sbin/diagnostics-dimm-sensors.
+          spd5118
+        dest: "/etc/modules-load.d/diagnostics-spd5118.conf"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+        owner: "root"
+      when: "diagnostics_dimm_temps | bool"
+
+    - name: "Install the DIMM sensor unit"
+      ansible.builtin.copy:
+        content: |
+          # Managed by ansible (roles/diagnostics).
+          # See diagnostics_dimm_temps for why the hubs need instantiating.
+          [Unit]
+          Description=Bind the DDR5 on-module thermal sensors
+          Before=diagnostics-sample.service
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStartPre=/sbin/modprobe spd5118
+          ExecStart=/usr/local/sbin/diagnostics-dimm-sensors
+          [Install]
+          WantedBy=multi-user.target
+        dest: "/etc/systemd/system/diagnostics-dimm-sensors.service"
+        group: "root"
+        mode: "u=rw,g=r,o=r"
+        owner: "root"
+      notify: "Rebind the DIMM sensors"
+      when: "diagnostics_dimm_temps | bool"
+
+    - name: "Enable the DIMM sensors"
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+        enabled: true
+        name: "diagnostics-dimm-sensors"
+        state: "started"
+      when: "diagnostics_dimm_temps | bool"
+
     - name: "Install the sampler"
       ansible.builtin.copy:
         dest: "/usr/local/sbin/diagnostics-sample"

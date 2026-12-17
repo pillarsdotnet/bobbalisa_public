@@ -1,0 +1,59 @@
+#!/bin/bash
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+#
+# Bind the DDR5 on-module thermal sensors so the sampler can record them.
+#
+# Every DDR5 DIMM carries an SPD5118 hub with a temperature sensor in it, and
+# the kernel has had a driver for it since 6.12. Neither fact is enough on
+# this board: the hub sits on the i801 SMBus, which does not enumerate, so
+# the driver loads and binds nothing. Measured on homelab 2026-12-17 -
+# modprobe spd5118 succeeded, dmesg said nothing and no hwmon device
+# appeared, while i2cdetect found all four hubs answering at 0x50-0x53. The
+# devices have to be instantiated by hand, which is what this does.
+#
+# Why it matters here rather than being a curiosity: on this chassis one DIMM
+# sits UNDER the CPU cooler and the other three are immediately beside it, so
+# they are downwind of the hottest component and have no fan of their own.
+# A DDR5 module throttles at its high limit and corrupts well before its
+# 85 C critical, and memory that fails that way takes the machine down with
+# no MCE and no panic - which is exactly the fault this whole role exists to
+# catch, and the one thing that was never being measured.
+#
+# The bus number is looked up rather than hardcoded. i915 registers a gmbus
+# adapter per display output before i801 appears, so the SMBus landed at
+# i2c-17 on the boot this was written on and will not stay there.
+set -euo pipefail
+
+bus=""
+for d in /sys/bus/i2c/devices/i2c-*; do
+  [ -r "$d/name" ] || continue
+  case "$(cat "$d/name")" in
+    *i801*|*I801*) bus="${d##*/i2c-}"; break ;;
+  esac
+done
+
+if [ -z "$bus" ]; then
+  echo "diagnostics-dimm-sensors: no i801 SMBus adapter found" >&2
+  exit 1
+fi
+
+# 0x50-0x57 is the SPD address range: eight slots' worth, and a board with
+# four populated answers on four of them. Anything already bound is left
+# alone, so this is safe to run again.
+bound=0
+for addr in 50 51 52 53 54 55 56 57; do
+  dev="/sys/bus/i2c/devices/${bus}-00${addr}"
+  if [ -e "$dev" ]; then
+    continue
+  fi
+  # i2cget rather than i2cdetect: a quick-write probe is what i2cdetect
+  # defaults to and it can confuse some devices, while a byte read of
+  # register 0 is what the driver itself does first.
+  if i2cget -y "$bus" "0x${addr}" 0x00 b >/dev/null 2>&1; then
+    if echo "spd5118 0x${addr}" > "/sys/bus/i2c/devices/i2c-${bus}/new_device" 2>/dev/null; then
+      bound=$((bound + 1))
+    fi
+  fi
+done
+
+echo "diagnostics-dimm-sensors: SMBus i2c-${bus}, ${bound} DIMM sensor(s) bound"

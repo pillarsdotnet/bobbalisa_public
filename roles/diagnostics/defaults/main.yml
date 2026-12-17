@@ -101,6 +101,25 @@ diagnostics_node_exporter_textfile_dir: "/var/lib/prometheus/node-exporter"
 # Fractions are allowed; below about 0.1 s the fdatasync below starts to be
 # the limit.
 diagnostics_sample_interval: 1
+# Bind the DDR5 on-module thermal sensors and record them in the sample.
+#
+# Off by default because it is board-specific work: the SPD5118 hubs sit on
+# the i801 SMBus, which does not enumerate, so the driver binds nothing until
+# the devices are instantiated by hand. diagnostics-dimm-sensors does that at
+# every boot, looking the bus up rather than trusting a number.
+#
+# Turn it on where the DIMMs are in the CPU cooler's shadow. On homelab one
+# module sits under the cooler and three are beside it, none with a fan of
+# their own, and nothing was measuring them: lm-sensors showed coretemp, the
+# NVMe drives and the Super I/O and no memory at all. A DDR5 module throttles
+# at its high limit, 55 C, and corrupts before its 85 C critical - a failure
+# that takes the host down with no MCE and no panic, which is the signature
+# this role was built for.
+#
+# Costs an i2cget probe of eight addresses once per boot, and four more
+# fields per sample.
+diagnostics_dimm_temps: false
+
 diagnostics_sample_log: "/var/log/diagnostics-sample.log"
 diagnostics_sample_log_keep: 7
 

@@ -169,6 +169,22 @@ parse_sample='
     if (label == "Package_id_0" && $1 == "temp1_input:") pkg = sprintf("%.1f", $2)
     if ($1 ~ /_input:$/ && $2 + 0 > hottest) hottest = $2 + 0
   }
+  # Every DDR5 module has a sensor of its own, one chip instance each,
+  # named by
+  # its SMBus address so a field maps back to a physical slot. Appended to
+  # the thermistor string rather than printed as a line of its own, so the
+  # shell side and the log format are unchanged and a host without the
+  # sensors bound simply has four fewer fields.
+  #
+  # Deliberately NOT folded into "hottest", which stays a die measurement:
+  # a DIMM at 60 C and a package at 50 C are not comparable numbers and one
+  # figure covering both would hide each of them.
+  chip ~ /^spd5118-/ {
+    if ($1 == "temp1_input:") {
+      slot = chip; sub(/.*-/, "", slot)
+      fans = fans sprintf("dimm_%s=%.1f ", slot, $2)
+    }
+  }
   chip ~ /^nct668[0-9]/ {
     if ($1 ~ /^fan[0-9]+_input:$/) {
       f = $1; sub(/_input:$/, "", f)
