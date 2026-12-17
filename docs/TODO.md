@@ -310,3 +310,59 @@ Worth keeping, because each of these looked right first:
   changed nothing. Only a reload leaked.
 - **The `mDNS` publisher.** `MdnsPublisher` is a member of `Server`, so its
   `avahi_threaded_poll` is created once for the process.
+
+## Package a fixed `Go` and `golang.org/x/net`, then bake both into the `CI` image
+
+Four repositories cannot publish until the estate has a `Go` newer than any
+`Ubuntu` archive carries. `helm`, `oauth2-proxy`, `vale` and `forgejo` each
+fail the pre-upload scan on eight `HIGH` findings, and the fix exists only
+upstream.
+
+Build and package both, and pre-install them into the runner image, so a job
+compiles against a fixed `stdlib` without fetching anything mid-build.
+
+### What is actually broken
+
+The eight findings split in two, and only one half is a compiler problem:
+
+- **Six are `stdlib`** - `CVE-2026-97044`, `97047`, `97048`, `97049`, `97050`
+  and `97053` - fixed in `1.26.12` and `1.27.5`.
+- **Two are `golang.org/x/net` `v0.63.0`**, fixed in `0.64.0`. No compiler
+  change touches these: the version is a module requirement that upstream
+  declares.
+
+Both fixed versions were released upstream and neither has reached an archive.
+`26.10` carries `1.27.1`, `24.04` carries `1.22` with a `1.26.8` backport.
+
+### The builds already download a compiler, which is the opening
+
+The scan reports `helm (gobinary)`, meaning it reads the build information
+embedded in the finished binary rather than any manifest. It names `stdlib`
+`1.27.4` on a job whose own archive `Go` is `1.22`, so the build is already
+fetching a compiler that the container never installed - upstream's `go.mod`
+asks for one and `Go` obliges.
+
+So `GOTOOLCHAIN=go1.27.5` would clear the six `stdlib` findings today, by the
+same mechanism that is fetching `1.27.4` now. That is the quick fix and not
+the right one: every job would then pull a compiler over the public internet,
+against a rule this estate already keeps everywhere else - `trivy` and its
+database come from the instance's own registry precisely so a build does not
+depend on `ghcr.io` or `github.com` being up.
+
+### Do not patch `go.mod` to declare a version the build does not use
+
+The scan reads the binary. Declaring a fixed version in `go.mod` while
+compiling with the old one would turn the gate green and leave the binary
+exactly as vulnerable, which is worse than a red build: it removes the signal
+without removing the defect.
+
+### Open questions
+
+- Whether a newer compiler raises the minimum `golang.org/x` versions on its
+  own, or whether each repository needs its own `golang.org/x/net` bump.
+- Whether to ship the compiler as a package into the instance's registry, as
+  everything else here is shipped, or to unpack it into the image directly.
+  The first is consistent and slower to build; the second has nothing to
+  check a checksum against later.
+- Whether `1.26.12` is needed as well as `1.27.5`, which depends on whether
+  any repository pins a `1.26` series compiler.
