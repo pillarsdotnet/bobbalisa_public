@@ -79,7 +79,7 @@
       forgejo_runner_ci_image_golang_series[ci_image_release] }}/main/{{
       forgejo_runner_ci_image_golang_package }}_{{
       forgejo_runner_ci_image_golang_version }}_amd64.deb
-    dest: "{{ forgejo_runner_ci_image_dir }}/golang-toolchain.deb"
+    dest: "{{ forgejo_runner_ci_image_dir }}/golang-toolchain-{{ ci_image_release }}.deb"
     checksum: "sha256:{{ forgejo_runner_ci_image_golang_sha256 | trim }}"
     owner: "root"
     group: "root"
@@ -93,8 +93,24 @@
 # build context keeps a stale .deb that the Dockerfile no longer copies and
 # nothing ever cleans. The spec hash covers the mapping, so dropping a
 # release from it rebuilds the image; this makes the context match.
+#
+# THE FILENAME CARRIES THE RELEASE, and that is not cosmetic. With one shared
+# name this file is included once per release and the iterations overwrote
+# each other: 24.04 comes first in the list, so its remove deleted the file
+# that 26.04 then re-fetched, and every converge paid 49 MB to end up exactly
+# where it started. Measured on acermagic 2026-12-17, which is how it was
+# found. One file per release makes each iteration touch only its own.
 - name: "Remove the Go toolchain package where it does not belong, for {{ ci_image_release }}"
   when: "ci_image_release not in forgejo_runner_ci_image_golang_series"
+  ansible.builtin.file:
+    path: "{{ forgejo_runner_ci_image_dir }}/golang-toolchain-{{ ci_image_release }}.deb"
+    state: "absent"
+
+# TRANSITIONAL, and safe to delete once every runner host has converged past
+# 2026-12-17. The first version of this used one shared filename for all
+# releases; the per-release names above replaced it, which leaves 49 MB of
+# orphan behind on a host that ran the old version. Nothing reads it.
+- name: "Drop the shared-name toolchain package the per-release names replaced"
   ansible.builtin.file:
     path: "{{ forgejo_runner_ci_image_dir }}/golang-toolchain.deb"
     state: "absent"

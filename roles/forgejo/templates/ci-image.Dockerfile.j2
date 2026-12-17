@@ -74,7 +74,7 @@ RUN chmod 0755 /usr/local/bin/trivy \
 #
 # "apt-get install ./file.deb" rather than dpkg, so the toolchain's own
 # dependencies are resolved rather than left for a job to discover.
-COPY golang-toolchain.deb /tmp/golang-toolchain.deb
+COPY golang-toolchain-{{ ci_image_release }}.deb /tmp/golang-toolchain.deb
 RUN apt-get update \
  && apt-get -y --no-install-recommends install /tmp/golang-toolchain.deb \
  && rm -f /tmp/golang-toolchain.deb \
