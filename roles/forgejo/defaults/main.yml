@@ -1426,6 +1426,30 @@ forgejo_jobs_page_interval: 10
 forgejo_jobs_page_recent_seconds: 1800
 forgejo_jobs_page_limit: 200
 
+# THE TOP BAR, duplicated because this page is not a Forgejo page. nginx
+# serves it from disk as a static file, so Forgejo's own templates - and the
+# navbar among them - never run for it, and a visitor who followed the
+# "Running" link had no way back but the browser's own button.
+#
+# SO THESE ARE A COPY, and a copy can drift: Forgejo moving one of these
+# routes leaves a dead link here and nothing complains. They were each
+# checked against the live instance on 2026-12-17 - every one answered 303
+# (signed out, so a redirect to the login page) or 200, where a route that
+# does not exist answers 404, which is how "/-/admin" was caught and
+# corrected to "/admin".
+#
+# Order follows Forgejo's own navbar, left group then right.
+forgejo_jobs_page_navlinks:
+  - {label: "Dashboard", href: "/"}
+  - {label: "Issues", href: "/issues"}
+  - {label: "Pull requests", href: "/pulls"}
+  - {label: "Milestones", href: "/milestones"}
+  - {label: "Explore", href: "/explore/repos"}
+  - {label: "Notifications", href: "/notifications"}
+  - {label: "New repository", href: "/repo/create"}
+  - {label: "Settings", href: "/user/settings"}
+  - {label: "Admin", href: "/admin"}
+
 # WHO MAY READ IT. The page names private repositories and their workflows,
 # and nginx's credential test does not gate it - that test counts any cookie
 # at all as credentials, which is adequate against a crawler and not against a
