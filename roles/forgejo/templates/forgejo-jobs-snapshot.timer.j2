@@ -1,0 +1,15 @@
+# Managed by ansible (roles/forgejo). Do not edit by hand.
+[Unit]
+Description=Refresh the Running page's job list every {{ forgejo_jobs_page_interval }}s
+
+[Timer]
+# AccuracySec IS NOT OPTIONAL HERE. systemd's default is one minute, so a
+# timer asking for {{ forgejo_jobs_page_interval }}s would be coalesced to roughly a minute and the
+# page would show a job as running long after it finished.
+OnBootSec=30s
+OnUnitActiveSec={{ forgejo_jobs_page_interval }}s
+AccuracySec=1s
+Unit=forgejo-jobs-snapshot.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,18 @@
+# Managed by ansible (roles/forgejo). Do not edit by hand.
+[Unit]
+Description=Snapshot the instance-wide action job list for the Running page
+Documentation=file:///usr/local/sbin/forgejo-jobs-snapshot
+After=forgejo.service
+
+[Service]
+Type=oneshot
+# root, because the database is forgejo-owned and 0600. The script opens it
+# read-only through a mode=ro URI, so this cannot write to it however it
+# fails.
+User=root
+ExecStart=/usr/local/sbin/forgejo-jobs-snapshot
+# One line per run, every {{ forgejo_jobs_page_interval }} seconds, would bury the journal
+# in a day. Only failures are worth a line.
+StandardOutput=null
+Nice=10
+IOSchedulingClass=idle

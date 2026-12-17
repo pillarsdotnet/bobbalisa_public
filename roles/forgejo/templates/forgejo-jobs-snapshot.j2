@@ -1,0 +1,73 @@
+#!/bin/sh
+# Managed by ansible (roles/forgejo). Do not edit by hand.
+#
+# Write the instance-wide list of action jobs as JSON, for the page at
+# {{ forgejo_jobs_page_location }}.
+#
+# WHY THE DATABASE AND NOT THE API. /api/v1/admin/actions/runners/jobs would
+# answer this exactly, but api/v1 on this build refuses a session cookie -
+# "token is required" - so a browser page would need a token of its own, and
+# a token in a browser is a credential this host would then be handing out.
+# Reading the database needs none.
+#
+# READ-ONLY, AND SAFE AGAINST A LIVE WRITER. The URI opens with mode=ro and
+# the journal is WAL, so this never blocks forgejo and forgejo never blocks
+# this. A snapshot that is a few seconds stale is the point of the exercise.
+set -eu
+
+db="{{ forgejo_home }}/data/forgejo.db"
+out="{{ forgejo_jobs_page_dir }}/jobs.json"
+
+[ -r "$db" ] || { echo "cannot read $db" >&2; exit 1; }
+
+# json_object escapes for us. Hand-built JSON here would break on the first
+# repository with a quote in its description.
+#
+# WHAT IS LISTED: everything not finished, plus whatever finished recently,
+# so the page shows what is running now and what just stopped - the question
+# "is anything stuck?" needs both.
+tmp="$(mktemp "$out.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+
+sqlite3 -readonly "file:$db?mode=ro" >"$tmp" <<'SQL'
+.timeout 5000
+select json_object(
+  'generated', strftime('%s','now'),
+  'jobs', coalesce((select json_group_array(json_object(
+      'runner',   coalesce(rn.name, ''),
+      'repo',     r.name,
+      'owner',    o.name,
+      'workflow', ar.workflow_id,
+      'run',      ar."index",
+      'job',      arj.name,
+      'status',   case arj.status
+                    when 0 then 'unknown'  when 1 then 'success'
+                    when 2 then 'failure'  when 3 then 'cancelled'
+                    when 4 then 'skipped'  when 5 then 'waiting'
+                    when 6 then 'running'  when 7 then 'blocked'
+                    else 'status ' || arj.status end,
+      'started',  arj.started,
+      'stopped',  arj.stopped,
+      'secs',     case when arj.stopped > arj.started then arj.stopped - arj.started
+                       when arj.started > 0 then strftime('%s','now') - arj.started
+                       else 0 end,
+      'url',      '/' || o.name || '/' || r.name || '/actions/runs/' || ar."index"
+    ))
+    from action_run_job arj
+    join action_run ar   on ar.id = arj.run_id
+    join repository r    on r.id  = ar.repo_id
+    join user o          on o.id  = r.owner_id
+    left join action_task at on at.job_id = arj.id and at.attempt = arj.attempt
+    left join action_runner rn on rn.id = at.runner_id
+    where arj.status in (5, 6, 7)
+       or arj.stopped > strftime('%s','now') - {{ forgejo_jobs_page_recent_seconds }}
+    order by (arj.status in (5,6,7)) desc, arj.started desc, arj.id desc
+    limit {{ forgejo_jobs_page_limit }}
+  ), json_array())
+);
+SQL
+
+# Atomic, so the page never fetches a half-written file.
+chmod 0644 "$tmp"
+mv -f "$tmp" "$out"
+trap - EXIT

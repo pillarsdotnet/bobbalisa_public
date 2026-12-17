@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<!-- Managed by ansible (roles/forgejo). Do not edit by hand. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Running actions</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<style>
+ :root { color-scheme: light dark; }
+ body { font: 14px/1.45 system-ui, sans-serif; margin: 1.5rem; }
+ h1 { font-size: 1.15rem; margin: 0 0 .25rem; }
+ .age { color: #888; font-size: .85rem; margin-bottom: 1rem; }
+ table { border-collapse: collapse; width: 100%; }
+ th, td { text-align: left; padding: .3rem .6rem; border-bottom: 1px solid #8884; white-space: nowrap; }
+ th { font-weight: 600; font-size: .8rem; text-transform: uppercase; color: #888; }
+ td.job { white-space: normal; }
+ tr.active { font-weight: 600; }
+ .s { padding: .05rem .45rem; border-radius: 999px; font-size: .78rem; }
+ .running  { background: #1f6feb33; color: #1f6feb; }
+ .waiting,
+ .blocked  { background: #9e6a0333; color: #bb8009; }
+ .success  { background: #23863633; color: #2ea043; }
+ .failure  { background: #da363333; color: #f85149; }
+ .cancelled, .skipped { background: #8884; color: #888; }
+ a { color: inherit; text-decoration: none; }
+ a:hover { text-decoration: underline; }
+ .none { color: #888; padding: 1rem 0; }
+</style>
+</head>
+<body>
+<h1>Running actions</h1>
+<div class="age" id="age">loading…</div>
+<table>
+ <thead><tr>
+  <th>Status</th><th>Runner</th><th>Repository</th><th>Workflow</th><th>Job</th><th>Elapsed</th>
+ </tr></thead>
+ <tbody id="rows"></tbody>
+</table>
+<div class="none" id="none" hidden>Nothing running, and nothing finished recently.</div>
+<script>
+// The snapshot is written by forgejo-jobs-snapshot every {{ forgejo_jobs_page_interval }}s. Polling it
+// twice that often keeps the clock honest without hammering the file.
+const ACTIVE = ['running', 'waiting', 'blocked'];
+
+function hms(s) {
+  s = Math.max(0, s | 0);
+  const h = (s / 3600) | 0, m = ((s % 3600) / 60) | 0;
+  if (h) return h + 'h' + String(m).padStart(2, '0') + 'm';
+  if (m) return m + 'm' + String(s % 60).padStart(2, '0') + 's';
+  return s + 's';
+}
+
+function text(tag, cls, s) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  e.textContent = s;
+  return e;
+}
+
+async function tick() {
+  let d;
+  try {
+    d = await (await fetch('jobs.json?t=' + Date.now(), { cache: 'no-store' })).json();
+  } catch (e) {
+    document.getElementById('age').textContent = 'snapshot unreachable: ' + e;
+    return;
+  }
+  // The elapsed time of a running job is counted from the browser's clock
+  // against the snapshot's, so a stalled snapshot shows as a growing age
+  // rather than as jobs that mysteriously stop ticking.
+  const skew = Math.floor(Date.now() / 1000) - Number(d.generated);
+  const rows = document.getElementById('rows');
+  rows.replaceChildren();
+  for (const j of d.jobs) {
+    const tr = document.createElement('tr');
+    if (ACTIVE.includes(j.status)) tr.className = 'active';
+    const td = document.createElement('td');
+    td.appendChild(text('span', 's ' + j.status, j.status));
+    tr.appendChild(td);
+    tr.appendChild(text('td', '', j.runner || '—'));
+    const rt = document.createElement('td');
+    const a = document.createElement('a');
+    a.href = j.url;
+    a.textContent = j.repo;
+    rt.appendChild(a);
+    tr.appendChild(rt);
+    tr.appendChild(text('td', '', j.workflow));
+    tr.appendChild(text('td', 'job', j.job));
+    tr.appendChild(text('td', '', hms(ACTIVE.includes(j.status) ? j.secs + skew : j.secs)));
+    rows.appendChild(tr);
+  }
+  const n = d.jobs.filter(j => ACTIVE.includes(j.status)).length;
+  document.getElementById('none').hidden = d.jobs.length > 0;
+  document.getElementById('age').textContent =
+    n + (n === 1 ? ' job' : ' jobs') + ' active · snapshot ' + hms(skew) + ' old';
+}
+
+tick();
+setInterval(tick, {{ (forgejo_jobs_page_interval | int * 1000 / 2) | int }});
+</script>
+</body>
+</html>

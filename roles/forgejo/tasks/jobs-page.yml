@@ -1,0 +1,77 @@
+---
+# Managed by ansible (roles/forgejo).
+#
+# An instance-wide view of action jobs. Forgejo has no such page: the admin
+# UI lists runners, and a job list exists only per runner, at
+# /admin/actions/runners/<id>. This combines them.
+
+- name: Create the directory the Running page is served from
+  ansible.builtin.file:
+    path: "{{ forgejo_jobs_page_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the snapshot script
+  ansible.builtin.template:
+    src: forgejo-jobs-snapshot.j2
+    dest: /usr/local/sbin/forgejo-jobs-snapshot
+    owner: root
+    group: root
+    mode: "0755"
+  notify: "Reload systemd for Forgejo"
+
+- name: Install the Running page
+  ansible.builtin.template:
+    src: forgejo-jobs-index.html.j2
+    dest: "{{ forgejo_jobs_page_dir }}/index.html"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the snapshot service and timer
+  ansible.builtin.template:
+    src: "forgejo-jobs-snapshot.{{ item }}.j2"
+    dest: "/etc/systemd/system/forgejo-jobs-snapshot.{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - service
+    - timer
+  notify: "Reload systemd for Forgejo"
+
+# The navbar link lives in forgejo's CUSTOM_PATH, which the package does not
+# create: forgejo reads it if it is there and carries on if it is not.
+- name: Create the forgejo custom template directory
+  ansible.builtin.file:
+    path: "{{ forgejo_home }}/custom/templates/custom"
+    state: directory
+    owner: "{{ forgejo_user }}"
+    group: "{{ forgejo_group }}"
+    mode: "0755"
+
+# TAGGED, because the handler it fires restarts forgejo and a restart while
+# a job is streaming its log loses that job. Run it with --tags forgejo-navbar
+# when the queue is empty; the page itself works without it, by URL.
+- name: Add the Running link to the navbar
+  ansible.builtin.template:
+    src: forgejo-extra-links.tmpl.j2
+    dest: "{{ forgejo_home }}/custom/templates/custom/extra_links.tmpl"
+    owner: "{{ forgejo_user }}"
+    group: "{{ forgejo_group }}"
+    mode: "0644"
+  tags: ["forgejo-navbar"]
+  notify: "Restart Forgejo"
+
+- name: Enable the snapshot timer
+  ansible.builtin.systemd_service:
+    name: forgejo-jobs-snapshot.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Write the first snapshot, so the page is not empty before the timer fires
+  ansible.builtin.command: /usr/local/sbin/forgejo-jobs-snapshot
+  changed_when: false

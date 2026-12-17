@@ -1,0 +1,16 @@
+{# Managed by ansible (roles/forgejo). Do not edit by hand. #}
+{#
+   Rendered into CUSTOM_PATH/templates/custom/extra_links.tmpl, which this
+   build honours - the string is in the binary alongside extra_tabs,
+   body_inner_pre and the rest.
+
+   extra_links, NOT extra_tabs: extra_tabs adds tabs to a REPOSITORY page.
+   The navbar is what reads as "a tab on the dashboard", and it is the only
+   one of the two that shows on the dashboard at all.
+
+   .IsSigned, so the link is not offered to anonymous visitors, who would
+   only get nginx's 403. This is cosmetic: the gate is in nginx, not here.
+#}
+{{ '{{if .IsSigned}}' }}
+<a class="item" href="{{ forgejo_jobs_page_location }}">{{ forgejo_jobs_page_label }}</a>
+{{ '{{end}}' }}

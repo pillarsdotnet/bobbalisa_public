@@ -256,6 +256,36 @@ server {
     }
 
 {% endif %}
+{% if forgejo_jobs_page_enabled | bool %}
+    # THE RUNNING PAGE: an instance-wide list of action jobs, which forgejo
+    # itself does not offer. Served from disk, not proxied - a snapshot timer
+    # writes jobs.json there every {{ forgejo_jobs_page_interval }}s from the database.
+    #
+    # THE ADDRESS LIST IS THE GATE, and it is not decoration. This page names
+    # every private repository that has run a job, its workflows and its
+    # branches, to anyone who asks. $forgejo_has_cred cannot gate it: that
+    # test counts ANY cookie as credentials, which stops a crawler and not a
+    # person. Nor is the link's {{ '{{if .IsSigned}}' }} a gate - it only decides who is
+    # OFFERED the link, and the URL is guessable.
+    #
+    # Ahead of "location /" by being a prefix match on a path the forge does
+    # not use; if forgejo ever claims /running/, this silently shadows it.
+    location {{ forgejo_jobs_page_location }} {
+        alias {{ forgejo_jobs_page_dir }}/;
+        index index.html;
+{% for cidr in forgejo_jobs_page_allow %}
+        allow {{ cidr }};
+{% endfor %}
+        deny all;
+
+        # The snapshot is rewritten every {{ forgejo_jobs_page_interval }}s and the page asks for it
+        # by a cache-busting query anyway; caching it would only ever serve a
+        # stale answer to the one question the page exists to answer.
+        add_header Cache-Control "no-store" always;
+        access_log off;
+    }
+
+{% endif %}
     # THE API AND THE PACKAGE REGISTRY, a separate block for one directive.
     #
     # proxy_intercept_errors MUST stay off here. Every host in this estate

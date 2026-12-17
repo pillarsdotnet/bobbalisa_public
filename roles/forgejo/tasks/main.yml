@@ -609,3 +609,9 @@
 - name: "Stop snapshotting the database where that has been turned off"
   when: "not (forgejo_enabled | bool and forgejo_db_snapshot_enabled | bool)"
   ansible.builtin.import_tasks: "db-snapshot-absent.yml"
+
+# Gated on forgejo_enabled as well: the page reads THIS host's database, so a
+# runner-only host has no jobs of its own to show.
+- name: "Serve an instance-wide view of running action jobs"
+  when: "forgejo_enabled | bool and forgejo_jobs_page_enabled | bool"
+  ansible.builtin.import_tasks: "jobs-page.yml"
