@@ -366,3 +366,72 @@ without removing the defect.
   check a checksum against later.
 - Whether `1.26.12` is needed as well as `1.27.5`, which depends on whether
   any repository pins a `1.26` series compiler.
+
+## Emit a `CycloneDX` `SBOM` from every repository and load it into `Dependency-Track`
+
+Every packaging repository should publish a `CycloneDX` bill of materials
+beside the package it builds, and a `Dependency-Track` instance should hold
+them so that a new advisory names the affected packages without a rebuild.
+
+The scan that gates publication already answers "is this package clean
+today". An `SBOM` in a server answers the question that matters later: which
+of the forty-seven packages contain the module an advisory landed against this
+morning. That is the gap worth closing, and it is the part a reader should
+see first.
+
+### Emit it from the same target the scan already uses
+
+`trivy fs --format cyclonedx --output sbom.json` is right for a source tree
+and wrong for most of what this estate publishes. Two things force that:
+
+- **A Go binary is the richest target there is**, and `trivy fs` over a
+  directory holding one reports `not scanned`. `.forgejo/registry-upload`
+  already knows this - it calls `rootfs` for compiled binaries and `fs` for
+  source trees, and the `trivy_scan` helper takes the mode as its first
+  argument. The `SBOM` has to follow the same split or it will describe the
+  packaging rather than the package.
+- **The binary carries what the build actually selected.** Today's work is
+  the proof: `helm` declares `x/net` nowhere, resolved it to `v0.62.0`
+  transitively, and only the scan of the built binary showed it. A source
+  `SBOM` of that repository would list the `Debian` packaging files and miss
+  every Go module in the shipped artifact.
+
+So the change is one more call beside the existing `trivy_scan`, reusing the
+mode that call already passes, rather than a line pasted into each workflow.
+
+### Where the file goes is a decision, and committing it is the wrong one
+
+`sbom.json` is generated, version-dependent and large. Committing it to each
+repository would put a build artifact under review and guarantee merge
+conflicts on every upstream bump. Two better options:
+
+- Upload it to `Dependency-Track` from the same job that built it, and keep
+  no file. Simplest, and the server becomes the only record.
+- Attach it to the generic registry beside the package, as `trivy` itself is
+  mirrored, and have the server pull from there. Slower to set up, and it
+  survives the server being rebuilt.
+
+### What standing up the server actually costs
+
+- **It is a service with a database**, so it needs a host, a role, an `nginx`
+  `vhost` and a certificate, like every other service here. `homelab` is the
+  obvious host and is already the busiest.
+- **Its default posture reaches the public internet.** `Dependency-Track`
+  mirrors the `NVD` feed and queries `OSS Index` unless told otherwise, which
+  is the same dependency on an outside service that the `trivy` mirror exists
+  to avoid. Decide deliberately whether it mirrors, and from where.
+- **Uploading needs an `API` key** with `BOM_UPLOAD`, which is another forge
+  secret to create, scope and rotate - and the four forge tokens already
+  waiting to move to `OpenBao` are the argument for doing that part first.
+
+### Open questions for the `SBOM` work
+
+- Whether one `Dependency-Track` project per repository is enough, or whether
+  each target series needs its own, given one source tree can produce
+  different module sets per series.
+- Whether the non-Go repositories are worth including at first. A `Python` or
+  shell package's `SBOM` is thin, and the value here is concentrated in the
+  Go binaries that carry a hundred modules apiece.
+- Whether `Dependency-Track` can read the mirrored `trivy` database, or
+  whether running both means maintaining two vulnerability sources that will
+  disagree.
