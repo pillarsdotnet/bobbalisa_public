@@ -18,7 +18,7 @@ mirror="{{ forgejo_runner_trivy_mirror }}"
 # one, never a half-written file. Across filesystems "mv" copies instead, and
 # the guarantee is lost.
 stage="$db_dir/.stage.$$"
-cleanup() { rm -rf "$stage"; }
+cleanup() { rm -rf "$stage" "${tmptar:-}"; }
 trap cleanup EXIT INT TERM HUP
 rm -rf "$stage"
 mkdir -p "$stage"
@@ -26,7 +26,22 @@ mkdir -p "$stage"
 # The pinned binary, from this instance's own mirror rather than from GitHub,
 # and checked before it runs.
 tarball="trivy_${version}_Linux-64bit.tar.gz"
-curl -fsSL --max-time 600 -o "$stage/$tarball" "$mirror/$version/$tarball"
+# DOWNLOADED TO /tmp AND THEN MOVED, which looks like a detour and is not.
+# bobse16 confines /usr/bin/curl with an apparmor profile in enforce mode -
+# the other hosts carry none - that permits writes to @{HOME} and /tmp only.
+# Worse, this directory's parent is 0750 forgejo-runner, so even as root curl
+# needs CAP_DAC_READ_SEARCH and CAP_DAC_OVERRIDE to reach it, and the profile
+# denies both. The symptom is a clean HTTP 200 followed by a 0-byte file and
+# "curl: (23) client returned ERROR on write".
+#
+# Granting curl those capabilities in <local/curl> would work and would let
+# curl write anywhere on the host as root. Moving the file afterwards costs
+# one copy of 53 MB and nothing else. The checksum below still runs against
+# the file in its final place, so the staging path cannot affect what is
+# trusted.
+tmptar="$(mktemp -t trivy-db-XXXXXXXX.tar.gz)"
+curl -fsSL --max-time 600 -o "$tmptar" "$mirror/$version/$tarball"
+mv -f "$tmptar" "$stage/$tarball"
 echo "$sha256  $stage/$tarball" | sha256sum -c - >/dev/null
 tar -xzf "$stage/$tarball" -C "$stage" trivy
 
