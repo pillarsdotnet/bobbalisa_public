@@ -800,8 +800,18 @@ forgejo_runner_ci_image_max_age_days: 7
 # package a workflow installs is downloaded once per run. So the test for
 # inclusion is "does any workflow want it", not "do most of them". Omitted
 # deliberately are the heavy and narrowly used ones - dotnet-sdk, powershell,
-# clang-format-21, nodejs - which belong to one repository each and would cost
-# every other repository's image size for nothing.
+# clang-format-21 - which belong to one repository each and would cost every
+# other repository's image size for nothing.
+#
+# NODEJS WAS ON THAT LIST AND CAME OFF IT, 2026-12-16. It was there as one
+# repository's dependency, which it no longer is: forty-seven workflows call
+# actions/checkout and actions/cache, and a JS action runs on the node binary
+# this image provides. With no node here those workflows cannot use the image
+# at all, so they run on ubuntu-latest and pay apt-get for pre-commit,
+# git-filter-repo, dh-debputy and python3-lsprotocol on every run - all four
+# of which are already sitting in this image, unused. Measured in that image:
+# apt-get update 6s, pre-commit 4s, the other three 7s, 17s a job against 880
+# jobs a week.
 forgejo_runner_ci_image_packages:
   # Needed by nearly every workflow here.
   - "ca-certificates"
@@ -839,6 +849,33 @@ forgejo_runner_ci_image_packages:
   - "python3"
   - "python3-lsprotocol"
   - "python3-venv"
+  # Node, so a workflow in this image can use actions/checkout and
+  # actions/cache. A JS action is run by the runner with the image's own node;
+  # without one the step fails before the action's code starts.
+  #
+  # NOT npm, which is a separate package and not a small one: with it, this
+  # list installs 363 packages on 24.04 and 427 on 26.10 against a handful
+  # without. Nothing that runs in this image needs it. The one workflow in the
+  # estate that calls npm is library's lint, which runs "npm ci" for an eslint
+  # hook with language: system - and that job runs on ubuntu-latest, not here.
+  # pre-commit's own node hooks do not need it either: its node language
+  # fetches a node distribution of its own into ~/.cache/pre-commit.
+  #
+  # 24.04 IS SHORT AND THIS DOES NOT FIX THAT. The archive carries node 18.19.1
+  # on 24.04, 22.22.1 on 26.04 and 24.19.0 on 26.10, and actions/checkout@v4
+  # declares "using: node20". So a workflow moved onto the 26.x images is
+  # covered and one moved onto 24.04 may not be - test that release first
+  # rather than assuming the three behave alike. If 24.04 does need a newer
+  # one, this estate already packages node 24.22.3 in its own registry (see
+  # the nodejs repository), but taking it from there means adding a keyring
+  # and a pin to the Dockerfile, which is a larger change than this.
+  - "nodejs"
+  # sudo, because the workflows that are to move onto this image call it -
+  # "sudo apt-get install ..." - and a container without it fails on the name
+  # rather than on the privilege. Jobs here run as root, for whom the packaged
+  # sudoers already permits everything, so this grants nothing new; it only
+  # stops those lines from having to be rewritten in forty-odd repositories.
+  - "sudo"
 
 # Binaries the image must actually provide, checked by running the image once
 # after a rebuild.
@@ -859,9 +896,13 @@ forgejo_runner_ci_image_required_tools:
   - "jq"
   - "lintian"
   - "mk-build-deps"
+  # From the nodejs package, which names the binary "node" and not "nodejs" -
+  # worth checking by name for exactly that reason.
+  - "node"
   - "pre-commit"
   - "python3"
   - "runuser"
+  - "sudo"
   - "trivy"
   - "useradd"
 
