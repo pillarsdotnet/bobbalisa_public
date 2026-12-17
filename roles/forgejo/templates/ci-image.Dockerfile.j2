@@ -40,14 +40,19 @@ RUN apt-get update \
  && apt-get -y clean \
  && rm -rf /var/lib/apt/lists/*
 
-# TRIVY IS COPIED IN, NOT DOWNLOADED HERE. A build container on homelab has no
-# route to the forge: curl to forgejo.bobbalisa.org:443 times out after ten
-# seconds, with or without the --add-host a job container is given, because
-# 10.0.0.2 is homelab's own address and the bridge is blocked reaching it.
-# acermagic has no such trouble, the traffic leaving the box. So ansible
-# fetches the pinned tarball on the host, checks its sha256 and leaves the
-# binary in the build context, which works on both and leaves the build itself
-# needing nothing from the forge.
+# TRIVY IS COPIED IN, NOT DOWNLOADED HERE. Ansible fetches the pinned tarball
+# on the host, checks its sha256 and leaves the binary in the build context,
+# so the build itself needs nothing from the forge - and a docker build gets
+# no --add-host, so a name this estate serves only to its own hosts is one
+# the build cannot be relied on to resolve.
+#
+# AN EARLIER VERSION OF THIS COMMENT BLAMED THE BRIDGE and was wrong. A
+# container on homelab really did time out after 135 seconds reaching
+# forgejo.bobbalisa.org:443, but the cause was ufw admitting that port from
+# 10.0.0.0/24 alone while a job container comes from 172.20.x.y. Fixed
+# 2026-12-17 in homelab's bootstrap_ufw_rules; a container there now gets 303
+# in 39 ms. Copying the binary in is still right - it is 50 MB a job
+# otherwise - but not for the reason first given.
 #
 # Every job used to fetch this for itself - 50 MB over the wire and a sha256 to
 # check, per job, for a binary that does not change between releases.
