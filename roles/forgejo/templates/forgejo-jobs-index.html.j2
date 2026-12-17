@@ -51,6 +51,20 @@ function hms(s) {
   return s + 's';
 }
 
+// ISO-8601 to the second, in LOCAL time with an explicit offset. Not
+// toISOString(), which is UTC and carries milliseconds: this estate reads
+// its logs in EST, and a bare UTC timestamp beside EST journal entries is
+// how an hour goes missing.
+function iso(sec) {
+  const d = new Date(sec * 1000);
+  const p = n => String(n).padStart(2, '0');
+  const off = -d.getTimezoneOffset();
+  const a = Math.abs(off);
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+         'T' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) +
+         (off < 0 ? '-' : '+') + p((a / 60) | 0) + ':' + p(a % 60);
+}
+
 function text(tag, cls, s) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -93,7 +107,7 @@ async function tick() {
   const n = d.jobs.filter(j => ACTIVE.includes(j.status)).length;
   document.getElementById('none').hidden = d.jobs.length > 0;
   document.getElementById('age').textContent =
-    n + (n === 1 ? ' job' : ' jobs') + ' active · snapshot ' + hms(skew) + ' old';
+    n + (n === 1 ? ' job' : ' jobs') + ' active as of ' + iso(Number(d.generated));
 }
 
 tick();
