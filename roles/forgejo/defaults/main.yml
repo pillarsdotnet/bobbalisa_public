@@ -876,6 +876,30 @@ forgejo_runner_ci_image_packages:
   # sudoers already permits everything, so this grants nothing new; it only
   # stops those lines from having to be rewritten in forty-odd repositories.
   - "sudo"
+  # cargo, which nine repositories here already install on every build:
+  # atuin-debian, fnm, jujutsu-debian, ruff-debian, rumdl-debian, timesheet,
+  # uv-debian, viu-debian and zellij-debian all name it in Build-Depends, so
+  # mk-build-deps fetches the whole Rust toolchain per job on a runner that
+  # fetched it for the job before.
+  #
+  # IT IS ALSO NEEDED BEFORE Build-Depends EXIST. debian/make-orig-tarballs.sh
+  # runs "cargo vendor --locked" while building the orig tarball, which
+  # happens in registry.yml before any build-dep is installed, so Build-Depends
+  # cannot cover it. fnm's registry run failed on exactly that:
+  # "debian/make-orig-tarballs.sh: 52: cargo: not found".
+  #
+  # IT IS THE LARGEST THING IN THIS LIST BY FAR. Measured in bobbalisa-ci:26.10
+  # on 2026-12-16: 9 packages with --no-install-recommends, but 456 MiB
+  # installed - libllvm22 143 MiB, libstd-rust-1.97-dev 165 MiB,
+  # libstd-rust-1.97 92 MiB, cargo-1.97 26 MiB, rustc-1.97 19 MiB - against a
+  # 936 MiB image. So each image grows by about half, times three releases and
+  # two hosts. That is the trade: roughly 2.7 GiB of disk once a week against
+  # the same download in nine repositories' every job.
+  #
+  # The version follows the release, 1.97.1 on 26.10, which is what
+  # Build-Depends wants anyway: a package built here is built against the
+  # archive's own toolchain.
+  - "cargo"
 
 # Binaries the image must actually provide, checked by running the image once
 # after a rebuild.
@@ -885,6 +909,7 @@ forgejo_runner_ci_image_packages:
 # whichever repository runs next, far from the cause. These are the commands
 # the workflows call by name.
 forgejo_runner_ci_image_required_tools:
+  - "cargo"
   - "curl"
   - "dch"
   - "dpkg-buildpackage"
@@ -902,6 +927,9 @@ forgejo_runner_ci_image_required_tools:
   - "pre-commit"
   - "python3"
   - "runuser"
+  # From the cargo package's dependencies, checked by name because a cargo
+  # that cannot find a compiler builds nothing.
+  - "rustc"
   - "sudo"
   - "trivy"
   - "useradd"
