@@ -95,6 +95,24 @@
 #   not had its rails checked against the MSR reports NA rather than a
 #   plausible-looking number nobody has verified.
 #
+#   Every board voltage rail the Super I/O chip exposes, added 2026-12-16
+#   after three resets in eight minutes. Those resets landed at about 80 C
+#   and 67-154 W - neither hot nor near the 253 W ceiling - with no MCE, no
+#   panic and an empty pstore, which leaves the power path as a live
+#   hypothesis alongside the processor. +12V is the one that would show a
+#   supply sagging under a load step, and it cannot be reconstructed after
+#   the fact. The rails cost about 170 bytes a line and no extra work: the
+#   sensors(1) call that already runs every second returns them whether
+#   they are parsed or not.
+#
+#   A caveat on what the rails can show. The chip refreshes on its own
+#   cadence of a few hundred milliseconds and this samples at 1 Hz, so a
+#   supply dropout fast enough to reset the machine can happen entirely
+#   between two samples. Rails that stay flat through a reset therefore do
+#   not acquit the PSU; rails that visibly sag do convict it. The test is
+#   one-sided, which is worth knowing before the absence of a signal is
+#   read as evidence.
+#
 #   Per-core frequency is published by node-exporter's own cpufreq collector
 #   as well, and that is not a reason to drop it here. Prometheus samples on
 #   the scraper's schedule, over the network, into a database on another
@@ -157,18 +175,31 @@ parse_sample='
       fans = fans sprintf("%s=%.0f ", f, $2)
     } else if ($1 ~ /^temp[0-9]+_input:$/) {
       fans = fans sprintf("%s=%.1f ", label, $2)
-    } else if (vlabel != "" && label == vlabel && $1 ~ /^in[0-9]+_input:$/) {
-      # Matched on the label rather than on an input number, because the
-      # rail-to-input mapping is a property of the board. Three decimals:
-      # the chip resolves about 8 mV and the shifts being looked for are
-      # tens of millivolts.
-      vcore = sprintf("%.3f", $2)
+    } else if ($1 ~ /^in[0-9]+_input:$/) {
+      # Every rail, not a chosen few. A reset that is really a power
+      # problem shows up on +12V or on the rail feeding whatever sagged,
+      # and which one that is cannot be known in advance - the whole point
+      # is that the cause is not yet identified. Three decimals: the chip
+      # resolves about 8 mV.
+      #
+      # Labelled as lm-sensors labels them, whitespace to underscores, so
+      # a field here maps straight back to a line of sensors(1) output.
+      # The labels are not to be trusted as descriptions - see below - but
+      # they are the names the chip is addressed by.
+      rails = rails sprintf("%s=%.3f ", label, $2)
+      # vcore repeats whichever rail is configured, deliberately. It is
+      # the one value read often enough to want a fixed name: during an
+      # incident "vcore=" is greppable and a position in the rail blob is
+      # not. Matched on the label rather than on an input number, because
+      # the rail-to-input mapping is a property of the board.
+      if (vlabel != "" && label == vlabel) vcore = sprintf("%.3f", $2)
     }
   }
   END {
     print (pkg == "" ? "NA" : pkg), (hottest > 0 ? sprintf("%.1f", hottest) : "NA"), \
       (vcore == "" ? "NA" : vcore)
     print fans
+    print rails
     # The counter wraps, so a negative delta is reported as NA rather than
     # as a spike; so is the first sample, which has nothing to subtract.
     if (e == "NA" || p == "" || q == "") { print "NA"; exit }
@@ -259,7 +290,8 @@ while true; do
       -v vlabel="$vcore_label" \
       "$parse_sample" <<< "$sensors_out"
   )"
-  { read -r pkg hottest vcore; IFS= read -r fans; read -r watts; } <<< "$parsed"
+  { read -r pkg hottest vcore; IFS= read -r fans; IFS= read -r rails
+    read -r watts; } <<< "$parsed"
 
   prev_e="$energy_uj"
   prev_t="$now"
@@ -325,10 +357,10 @@ while true; do
   # package's electrical state, so the droop between them reads at a
   # glance. The per-core list goes last, on its own, because it is as long
   # as everything before it put together and a line is read left to right.
-  printf '%(%Y-%m-%dT%H:%M:%S)T.%sZ pkg=%s hottest=%s watts=%s vid=%s vcore=%s %score_thr=%s pkg_thr=%s load=%s/%s mhz_max=%s mhz=%s\n' \
+  printf '%(%Y-%m-%dT%H:%M:%S)T.%sZ pkg=%s hottest=%s watts=%s vid=%s vcore=%s %s%score_thr=%s pkg_thr=%s load=%s/%s mhz_max=%s mhz=%s\n' \
     "${now%%.*}" "${frac:0:3}" \
-    "$pkg" "$hottest" "$watts" "$vid" "$vcore" "$fans" "$core_thr" "$pkg_thr" \
-    "$load1" "$load5" "$mhz_max" "$mhz" \
+    "$pkg" "$hottest" "$watts" "$vid" "$vcore" "$fans" "$rails" \
+    "$core_thr" "$pkg_thr" "$load1" "$load5" "$mhz_max" "$mhz" \
     >> "$log"
   sync --data "$log"
   written=$((written + 1))
