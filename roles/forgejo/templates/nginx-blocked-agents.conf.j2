@@ -87,6 +87,23 @@ map $http_authorization$http_cookie $forgejo_has_cred {
 # carries no credential, gets a 401, and retries. Treat those as private and
 # every legitimate clone and apt run is refused on its first try.
 #
+# /twirp/ is the Actions results API, and it is exempt for a third reason
+# again: its URLs are PRE-SIGNED. Forgejo hands the runner an upload URL
+# carrying sig= and expires= in the query string, so the PUT that follows
+# sends no Authorization header and no cookie - there is nothing for the
+# credential test to see, and the path
+# /twirp/github.actions.results.api.v1.ArtifactService/UploadArtifact matches
+# the catch-all below on its first two segments.
+#
+# THIS BROKE EVERY ARTIFACT UPLOAD for a fortnight. The last one to complete
+# was 2026-11-22; this refusal went live on the VPS 2026-12-04 and came home
+# with the forge on 2026-12-12. After that the runner created each artifact
+# through /api/ - which is exempt, so the row appeared in action_artifact -
+# and then had its blob PUT answered with the refusal page, leaving three rows
+# at status 1 and size 0. Crosspoint is the only repository here that uploads
+# artifacts, and its firmware build was failing earlier for unrelated reasons,
+# so nothing surfaced it until 2026-12-17.
+#
 # /[^/]+/-/ is the user-scoped page space, e.g. /owner/-/packages. It was the
 # single false positive when this map was replayed against fifteen hours of
 # real traffic: 221698 repository-web requests, 219203 already 404, and that
@@ -95,6 +112,7 @@ map $request_uri $forgejo_repo_web {
     default                                    0;
     "~^/api/"                                  0;
     "~^/v2/"                                   0;
+    "~^/twirp/"                                0;
     "~^/assets/"                               0;
     "~^/avatars/"                              0;
     "~^/repo-avatars/"                         0;
