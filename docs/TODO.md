@@ -3,58 +3,69 @@
 Work that is planned, understood, and waiting on something this repository
 cannot do by itself - a reboot, a hardware change, an upstream release.
 
-## Reboot the VPS to prove it no longer needs the `tailnet` to resolve
+## Done: the VPS resolves through its own upstream, proved by a cold boot
 
-**The fix is applied and verified short of a reboot, and the reboot is all
-that is left.** `tailscale_accept_dns` is false on `racknerd` as of 2026-12-18,
-so `tailscaled` no longer writes that host's `/etc/resolv.conf` and it
-resolves through its own upstream whatever state the `tailnet` is in.
+**`tailscale_accept_dns` is false on `racknerd`, and a reboot on 2026-12-18
+proved the deadlock is closed.** `tailscaled` no longer writes that host's
+`/etc/resolv.conf`, so it resolves through its own upstream whatever state the
+`tailnet` is in.
 
-The deadlock it closes: `tailscaled` rewrote `/etc/resolv.conf` to the `tailnet`
-resolvers alone, `headscale` would not start until it resolved
-`controlplane.tailscale.com` for a `DERP` map, and that name resolved only
-through `MagicDNS`, served by `headscale`, on that host, which was not
-running. After the 2026-12-15 reboot the client sat logged out reporting
-"fetch control key: 502 Bad Gateway" and the restart counter reached 13.
+The deadlock it closes: `tailscaled` rewrote `/etc/resolv.conf` to the
+`tailnet` resolvers alone, `headscale` would not start until it resolved
+`controlplane.tailscale.com` for a `DERP` map, and that name was answered only
+by `MagicDNS`, served by `headscale`, on that host, which was not running.
+After the 2026-12-15 reboot the client sat logged out reporting "fetch control
+key: 502 Bad Gateway" and the restart counter reached 13.
 
-**What was measured when it was applied**, rather than reasoned about:
+**The cold boot is the evidence**, because a restart of the daemon is not the
+same test:
 
-| what                                    | before                              | after                        |
-| --------------------------------------- | ----------------------------------- | ---------------------------- |
-| the client's `CorpDNS` preference       | `True`                              | `False`                      |
-| the `OS` configuration it applies       | the `tailnet` resolvers             | `dns: OScfg: {}`, empty      |
-| `/etc/resolv.pre-tailscale-backup.conf` | present since September 2025        | restored and removed         |
-| `/etc/resolv.conf`                      | `8.8.8.8`, `mtime` 2026-12-15 21:21 | byte-identical, same `mtime` |
-| health warnings                         | a failed `resolvconf` call          | none                         |
-| nodes on the `tailnet`                  | 4 of 5                              | 4 of 5, unchanged            |
+| what                                    | before                         | after the reboot            |
+| --------------------------------------- | ------------------------------ | --------------------------- |
+| `headscale` on the first attempt        | counter reached 13             | `active`, `NRestarts=0`     |
+| `/etc/resolv.conf`                      | `8.8.8.8`, hand-restored 12-15 | byte-identical digest       |
+| `/etc/resolv.pre-tailscale-backup.conf` | held since September 2025      | gone, and did not come back |
+| health warnings                         | a failed `resolvconf` call     | none                        |
+| nodes back                              | -                              | all four live ones          |
+| `vpn.bobbalisa.org/health`              | -                              | 200                         |
 
-Removing that backup is the part that matters. It is how `tailscaled` says it
-has handed the file back: the 2026-12-15 recovery copied the backup over
-`resolv.conf` by hand, which restored resolution and left the client still
-owning the file, so the next reconfiguration would have overwritten it again.
-That is the "not durable" this item used to describe.
+Removing that backup is what says `tailscaled` handed the file back. The
+2026-12-15 recovery had copied it over `resolv.conf` by hand, which restored
+resolution and left the client still owning the file, so the next
+reconfiguration would have overwritten it again.
 
-**The trade this item used to describe does not exist.** It read as a choice
-between losing `MagicDNS` and configuring a static `DERP` map. There is
-nothing to lose: `systemd-resolved` is not in the query path on that host -
-`/etc/resolv.conf` is a plain file from `SolusVM` that glibc reads directly,
-and `resolvectl` reports `resolv.conf mode: foreign` - so the client runs
-`dns.directManager` and "accept DNS" there can only ever have meant replacing
-the host's only resolver. `tailscale_resolver_servers`, which gives the other
-three nodes the `tailnet`'s names back, pins them through `resolvectl` and so
-decides nothing on that host. It is left empty on purpose, and nothing there
-looks up a `.lan` name anyway.
+**The trade this item used to describe did not exist.** It read as a choice
+between losing `MagicDNS` and configuring a static `DERP` map.
+`systemd-resolved` is not in the query path on that host - `/etc/resolv.conf`
+is a plain file from `SolusVM` that glibc reads directly, and `resolvectl`
+reports `resolv.conf mode: foreign` - so the client runs `dns.directManager`
+and "accept DNS" there could only ever have meant replacing the host's one
+resolver. `tailscale_resolver_servers`, which gives the other three nodes the
+`tailnet` names back, pins them through `resolvectl` and so decides nothing
+there. It is left empty on purpose.
 
-**What the reboot has to show**: `headscale` active on the first attempt with
-no restart counter, `/etc/resolv.conf` still holding `8.8.8.8`, every node
-back, and no health warnings. The failure only appears on a boot that starts
-from a cold `tailnet`, so a restart of the daemon - which was done, and which
-left the file untouched - is not the same test.
+### The one name that did have to resolve, and the unseal it cost
 
-**It takes real things down while it runs**, which is why it is here rather
-than done: the `tailnet`'s whole control plane, the `OpenBao` transit instance
-that unseals the home server, the `knot` instance answering the
-`_acme-challenge` delegations, and the game server.
+The change went in claiming nothing on that host looks up a `.lan` name. That
+was wrong. `/etc/profile.d/openbao.sh` exports
+`BAO_ADDR=https://racknerd.lan.bobbalisa.org:8200`, so the first
+`bao operator unseal` after the reboot failed with "no such host on
+8.8.8.8:53" - with `OpenBao` sealed, which is where a reboot leaves a `Shamir`
+seal. Reaching the `API` by address is no way round it either: the certificate
+carries that name and no other subject.
+
+`resolver_hosts_extra` answers it now, and answering it from the hosts file
+rather than from `MagicDNS` is the right shape rather than a workaround.
+Unsealing is a recovery operation, and `headscale` cannot serve a name to the
+client trying to reach the thing that unseals the fleet while the host is
+still coming up. That is the same circular dependency one layer down.
+
+This also put that host's resolution in the inventory, where it had never
+been - it was a provisioning template from the provider and nothing more.
+`roles/resolver` now owns `/etc/hosts` there, holding the public name, the
+short name and the `tailnet` one, and the role's own check holds all three to
+their addresses. Proved to fail by naming a wrong address for the `tailnet`
+one.
 
 ## Done: the failover teardown is tidied, and deleting the database was wrong
 
