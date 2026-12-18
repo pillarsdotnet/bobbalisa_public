@@ -984,6 +984,19 @@
 - name: "Stop being a file server"
   when: "not fileserver_enabled | bool"
   block:
+    # OUTSIDE THE MARKER CHECK BELOW, deliberately. Stopping a unit that has
+    # already failed leaves it failed, so a torn-down host carries a red
+    # systemctl --failed forever for a service it no longer runs - which is
+    # how nmbd's 24-hour outage stayed invisible in the first place. If this
+    # sat inside the guard it would never reach a host torn down before it
+    # existed, because the markers it tests for are the files that teardown
+    # removes. One command rather than three: reset-failed takes a list, is a
+    # no-op on a unit that is not failed, and does not mind one that is gone.
+    - name: "Clear any leftover failed state"  # noqa: command-instead-of-module
+      ansible.builtin.command: "systemctl reset-failed smbd.service nmbd.service wsdd.service"
+      changed_when: false
+      failed_when: false
+
     - name: "Find out whether this host was ever a file server"
       # Two markers, and BOTH have to be files this role alone writes.
       # /etc/samba/smb.conf is NOT one: samba-common's postinst generates it,
