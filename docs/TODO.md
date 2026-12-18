@@ -526,6 +526,31 @@ One fix-up is needed: the fetched page marked its own link active, so every
 `active` is cleared and set on this page instead. Leaving it would show the
 viewer standing somewhere they are not.
 
+### Confirmed against a signed-in save
+
+Every check below ran signed out, which proves the mechanism and not the
+result: a file on disk cannot know who is reading it, so the thing being
+claimed could only be confirmed by the person reading it. The page was saved
+from a signed-in browser on 2026-12-18 and its `<nav id="navbar">` diffed
+against the same element in a saved `/explore/repos` - 125 lines of structure
+against 108, and all three differences belong there.
+
+`active` sits on this page rather than on `Explore`, which is the fix-up
+working. The `active-stopwatch-popup` block is still inside the nav here,
+because the script the forge loads normally lifts every `tippy-target` out
+into a tooltip elsewhere in the document; `index.css` carries
+`.tippy-target{display:none!important}`, so this is a difference in the `DOM`
+with no pixel behind it. And two anchors that `Forgejo` ships with an empty
+`href` resolve here against this page's own address rather than being stripped
+by that script - both sit inside `tw-hidden` or `tippy-target`, so neither can
+be reached.
+
+Everything else is identical in class names, `href` values, text and nesting
+order: the logo, the mobile block and its three links, Issues, Pull requests,
+Milestones, Explore, the logout form, the bell with its unread count, the
+create menu and its three items, the avatar, "Signed in as", Your profile,
+Starred, Subscriptions, Settings, Help, Site administration and Sign out.
+
 ### There is no frozen copy behind it, and that was the point of a question
 
 The fallback was justified as what a viewer with `JavaScript` off would see.
