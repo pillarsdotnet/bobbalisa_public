@@ -481,6 +481,89 @@ conflicts on every upstream bump. Two better options:
   whether running both means maintaining two vulnerability sources that will
   disagree.
 
+## Rework the jobs page: eleven changes, and two of them conflict
+
+**Eleven changes are wanted to the page now at `/running/`.** It is not a
+`Forgejo` page: `nginx` serves `/var/lib/forgejo-jobs/` from disk, so no forge
+template runs for it, and the whole thing is three templates in
+`roles/forgejo` plus a snapshot script that rewrites `jobs.json` from the
+database every 10 seconds. Most of this work lands in
+`forgejo-jobs-index.html.j2`; the link targets need new columns in
+`forgejo-jobs-snapshot.j2`.
+
+**Settle these two before building anything:**
+
+- **Items 3 and 4 both claim the `RUNNER` cell.** Item 3 renames the column to
+  `RUN` and makes the whole cell a link to the run; item 4 hyperlinks the
+  runner name to `/admin/actions/runners/<id>`. Both cannot hold unless the
+  runner name inside the cell is its own link -- two targets in one cell, which
+  works but wants saying -- or unless a separate `RUNNER` column survives.
+- **The number in the example is a task id, not the run index.** Checked
+  against the live database: `homelab#3864 (mirror)` is `action_task.id`
+  `3864`, whose run is `action_run."index"` `403`, which is the `403` in the
+  example `URL`. So the cell shows one number and links to another, which is
+  reasonable -- the task number is what the runner admin page shows -- but it
+  should be deliberate rather than a transcription slip.
+
+**The link targets are all reproducible in `SQL`, including the awkward one.**
+The snapshot already carries owner, repository, workflow and run index; it
+needs `action_task.id`, `action_runner.id`, `action_run_job.attempt`, and the
+job's index within its run. That last is a position rather than a stored
+column -- upstream computes it by finding the job in
+`GetRunJobsByRunID`, whose own comment calls it "kinda ugly that the URL uses
+the index rather than some other unique identifier" -- but that function orders
+by `id`, so `count(*) from action_run_job where run_id = ? and id < ?`
+reproduces it exactly. Verified on task 3864: job index 0, attempt 1, which
+rebuilds the example `URL` character for character. **Two traps come with it:**
+`attempt` is coerced from 0 to 1 for the `URL` because a job no runner has
+fetched has no valid page, and the index is derived, so if upstream ever drops
+that `OrderBy("id")` every link on the page silently points at the wrong job.
+
+**The workflow link needs the name trimmed**: `ar.workflow_id` is the file
+name, so the cell reads `mirror` while the query string takes
+`?workflow=mirror.yml`.
+
+**`STARTED` is nearly free.** The snapshot already selects `arj.started`, and
+the page already has an `iso()` helper that renders a timestamp to the second
+in local time with an explicit offset, written that way deliberately: this
+estate reads its logs in `EST`, and the comment on it says a bare `UTC`
+timestamp beside `EST` journal entries is how an hour goes missing.
+
+**`/tasks/` is free, with one caveat worth knowing.** The live forge answers
+404 there and no web route claims it; the only `/tasks` is under
+`/api/v1/repos/.../actions/tasks`, which `nginx`'s own `/api/` block handles.
+But `tasks` is **not** in `Forgejo`'s reserved usernames, so the `nginx` prefix
+would shadow a user or organisation of that name -- the same exposure
+`/running/` already has, and the reason the block carries a comment about
+shadowing a path the forge might later claim.
+
+**Making the menu look native is the open-ended one.** The navbar is a
+hand-made copy: a `<nav class="top">` with its own inline `CSS` and nine links
+listed in `forgejo_jobs_page_navlinks`, each checked once against the live
+instance. Matching the real one means either serving the forge's own
+stylesheet to a page `nginx` reads off disk, or copying its markup and keeping
+it in step by hand. Both drift; the second drifts silently. Worth deciding
+which before styling anything.
+
+**The pager has a ceiling that is not in the page.** Items per page defaulting
+to 20 is a client-side slice of `jobs.json`, and that file holds at most
+`forgejo_jobs_page_limit` rows -- 200 today -- of jobs that are unfinished or
+stopped within `forgejo_jobs_page_recent_seconds`, 1800 today. A pager implies
+history the snapshot does not carry, so either those numbers go up, with the
+file size that follows, or the page says plainly that it is a window and not
+an archive. Sorting by a column, item 9, is the same question one step
+smaller: it sorts the window, not the history.
+
+**One implementation note for item 9**: the table re-renders every 5 seconds,
+half the snapshot interval, so the chosen sort column and direction have to
+live outside `tick()` or every click is undone within five seconds.
+
+The remaining items are small and have no open questions: the title, heading
+and empty-state text for item 10, dropping the `JOB` column for item 7 once
+item 3 puts the job name in the `RUN` cell, and the repository link for item 5,
+which the page already builds for its own cell and would only need repointing
+from the run to `/<owner>/<repo>`.
+
 ## Give the router a post-quantum host key, probably by forking `dropbear`
 
 **The router's key exchange is already post-quantum; its host key is not.**
