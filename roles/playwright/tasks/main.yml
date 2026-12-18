@@ -1,0 +1,214 @@
+---
+# See defaults/main.yml for why this does nothing until a host names a
+# version, and why the browsers land in the user's cache rather than under
+# /opt.
+- name: "Give a host the browsers Playwright drives"
+  when: "playwright_version | length > 0"
+  block:
+
+    - name: "Refuse a browser this role has no package list for"
+      ansible.builtin.assert:
+        that:
+          - "playwright_browsers | difference(['chromium', 'firefox']) | length == 0"
+        fail_msg: >-
+          playwright_browsers names
+          {{ playwright_browsers | difference(['chromium', 'firefox']) | join(', ') }},
+          and this role carries no playwright_packages_ list for it. Adding
+          one means reading Playwright's own table out of
+          node_modules/playwright-core/lib/coreBundle.js, not guessing - see
+          the webkit note in defaults/main.yml for what that costs.
+        quiet: true
+
+    - name: "Install the libraries and fonts the browser bundles link against"
+      ansible.builtin.apt:
+        auto_install_module_deps: true
+        name: >-
+          {{ playwright_packages_tools
+             + (playwright_browsers | map('extract', {
+                  'chromium': playwright_packages_chromium,
+                  'firefox': playwright_packages_firefox,
+                }) | flatten) | unique | sort }}
+        state: "present"
+
+    - name: "Find an npx"
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ playwright_npx_candidates }}"
+      register: "playwright_npx_found"
+
+    - name: "Refuse to go on without one"
+      ansible.builtin.assert:
+        that:
+          - "playwright_npx_found.results | selectattr('stat.exists') | list | length > 0"
+        fail_msg: >-
+          None of {{ playwright_npx_candidates | join(', ') }} exists, so there
+          is no way to run the Playwright installer. This role deliberately
+          installs no npm package - see playwright_npx_candidates in
+          defaults/main.yml - so the fix is on the host: either the npm deb,
+          or "fnm default <version>" for {{ playwright_user }}.
+        quiet: true
+
+    # The first candidate that exists, so a host with its own fnm uses that
+    # node rather than the archive's.
+    - name: "Settle on the first one that exists"
+      ansible.builtin.set_fact:
+        playwright_npx: >-
+          {{ (playwright_npx_found.results
+              | selectattr('stat.exists')
+              | map(attribute='stat.path') | list)[0] }}
+
+    # ASKS WHERE THE BROWSERS WOULD GO, and does not download anything:
+    # "install --dry-run" prints a block per browser naming the version, the
+    # install location and the download URL, whether or not the bundle is
+    # already there. The locations are what makes the next task idempotent,
+    # and they carry a build number this role does not otherwise know -
+    # chromium-1234, firefox-1538 - which is exactly the coupling between the
+    # Playwright version and the browser build that defaults/main.yml warns
+    # about.
+    #
+    # check_mode: false because this is a question, not a change. A command
+    # module is skipped under --check and reports rc 0, so a run with the
+    # gate below reading a skipped result would take "no output" for "nothing
+    # to install" and report the whole role as converged.
+    - name: "Ask Playwright where each browser belongs"
+      become_user: "{{ playwright_user }}"
+      become: true
+      ansible.builtin.command:
+        # One templated expression, so the browsers arrive as separate
+        # arguments: a joined string would reach the installer as one browser
+        # named "chromium firefox".
+        argv: >-
+          {{ [playwright_npx, '--yes', 'playwright@' ~ playwright_version,
+              'install', '--dry-run'] + playwright_browsers }}
+      changed_when: false
+      check_mode: false
+      environment:
+        HOME: "/home/{{ playwright_user }}"
+      register: "playwright_dry_run"
+
+    - name: "Read the install locations out of it"
+      ansible.builtin.set_fact:
+        playwright_locations: >-
+          {{ playwright_dry_run.stdout
+             | regex_findall('Install location:\s+(\S+)') }}
+
+    - name: "Refuse a dry run that named no location at all"
+      ansible.builtin.assert:
+        that:
+          - "playwright_locations | length > 0"
+        fail_msg: >-
+          "playwright@{{ playwright_version }} install --dry-run" named no
+          install location. Its output format is what this role reads to know
+          what is already downloaded, so a change there has to be noticed here
+          rather than silently turning the check below into "nothing to do".
+          It said: {{ playwright_dry_run.stdout | truncate(400) }}
+        quiet: true
+
+    # INSTALLATION_COMPLETE, not the directory: Playwright writes that marker
+    # into a bundle's directory only once the download and the unpack have
+    # both finished, so an interrupted install leaves the directory behind
+    # without it and is retried rather than taken for done.
+    - name: "See which bundles are already complete"
+      ansible.builtin.stat:
+        path: "{{ item }}/INSTALLATION_COMPLETE"
+      loop: "{{ playwright_locations }}"
+      register: "playwright_present"
+
+    # One command for every missing bundle rather than one each: the installer
+    # resolves the set itself and skips what is complete, and running it per
+    # browser would re-resolve the npm package every time.
+    #
+    # NOT "changed_when: false" and no loop guard beyond this "when": the
+    # download is ~200 MB over the public internet, so it has to run only when
+    # something is actually absent. The task above is what decides that, and
+    # it is a stat rather than the installer's own idea of idempotence.
+    - name: "Download the bundles that are missing"
+      when: "playwright_present.results | rejectattr('stat.exists') | list | length > 0"
+      become_user: "{{ playwright_user }}"
+      become: true
+      ansible.builtin.command:
+        argv: >-
+          {{ [playwright_npx, '--yes', 'playwright@' ~ playwright_version,
+              'install'] + playwright_browsers }}
+      changed_when: true
+      environment:
+        HOME: "/home/{{ playwright_user }}"
+      register: "playwright_install"
+
+    # NOT UNDER --check, and this is the one place in the role where that
+    # matters. The download above is skipped in check mode, so the markers it
+    # would write are still absent and this pair would fail every dry run -
+    # naming an interrupted install when nothing was ever started. The task it
+    # verifies is the one check mode cannot simulate.
+    - name: "Confirm every bundle is complete now"
+      when: "not ansible_check_mode"
+      ansible.builtin.stat:
+        path: "{{ item }}/INSTALLATION_COMPLETE"
+      loop: "{{ playwright_locations }}"
+      register: "playwright_complete"
+
+    - name: "Refuse a run that left one half-downloaded"
+      when: "not ansible_check_mode"
+      ansible.builtin.assert:
+        that:
+          - "item.stat.exists"
+        fail_msg: >-
+          {{ item.item }} has no INSTALLATION_COMPLETE marker, so that bundle
+          is absent or was interrupted. A test run would fail naming a browser
+          executable rather than a download, which is the confusion this check
+          exists to prevent.
+        quiet: true
+      loop: "{{ playwright_complete.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # WHAT THE DECLARED PACKAGE LIST CANNOT TELL YOU: whether it is still
+    # Playwright's list. "install-deps --dry-run" prints only what is MISSING,
+    # so an empty report means the host carries everything this version wants
+    # - including anything a newer Playwright started wanting that
+    # defaults/main.yml has not been told about.
+    #
+    # It is a check and not an installer: install-deps would run its own
+    # apt-get, which is the thing the declared list exists to avoid.
+    #
+    # THE BROWSERS ARE NAMED, and leaving them off makes this check impossible
+    # to satisfy. Unscoped, install-deps reports what EVERY browser wants:
+    # on homelab that added gstreamer1.0-libav, libhidapi-hidraw0 and
+    # libmanette-0.2-0, which belong to webkit, which this role deliberately
+    # does not fetch. Scoped to chromium and firefox the same host reports
+    # only the four fonts the task above installs.
+    #
+    # failed_when: false because it exits 1 whenever anything is missing, and
+    # the assert below says what that means and what to do about it. Without
+    # this the module's own failure arrives first, as a bare "non-zero return
+    # code" with the list buried in stdout_lines.
+    - name: "Ask Playwright whether anything is still missing"
+      become_user: "{{ playwright_user }}"
+      become: true
+      ansible.builtin.command:
+        argv: >-
+          {{ [playwright_npx, '--yes', 'playwright@' ~ playwright_version,
+              'install-deps', '--dry-run'] + playwright_browsers }}
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      environment:
+        HOME: "/home/{{ playwright_user }}"
+      register: "playwright_deps_check"
+
+    # Not under --check, for the same reason as the marker check above: the
+    # apt task is simulated there, so every package it would install reads as
+    # missing and this fails on a dry run that found nothing wrong.
+    - name: "Refuse a host that is short of a library Playwright asks for"
+      when: "not ansible_check_mode"
+      ansible.builtin.assert:
+        that:
+          - "'Missing system dependencies' not in playwright_deps_check.stdout"
+        fail_msg: >-
+          Playwright reports system dependencies still missing, which means
+          the lists in defaults/main.yml no longer match what
+          {{ playwright_version }} wants. Add the named packages there rather
+          than running "playwright install-deps", so the host's packages stay
+          greppable in this repository. It said:
+          {{ playwright_deps_check.stdout | truncate(400) }}
+        quiet: true

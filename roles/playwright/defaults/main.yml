@@ -1,0 +1,129 @@
+---
+
+# OFF EVERYWHERE UNTIL A HOST NAMES A VERSION. Empty means this role does
+# nothing at all - no packages, no downloads, no user files - which is right
+# for every host that does not run a browser test suite.
+#
+# THE VERSION IS THE PLAYWRIGHT NPM PACKAGE'S, NOT A BROWSER'S, and it has to
+# match the "@playwright/test" pin of the checkout whose tests will run. A
+# Playwright release names the exact browser build it drives - 1.62.1 wants
+# chromium build 1234 and firefox 1538 - and a suite run against a build its
+# Playwright does not expect fails in ways that read as test failures rather
+# than as a version mismatch. Forgejo pins 1.62.1 in package.json; read that
+# file rather than taking the newest.
+playwright_version: ""
+
+# Whose cache the browsers land in. Deliberately not ansible_user, which is
+# the connection account: these are ~/.cache files belonging to the person who
+# runs the tests, the same distinction roles/terminal draws.
+playwright_user: "pillarsdotnet"
+
+# USER-SCOPED ON PURPOSE, and this is the standing preference for a tool one
+# person runs rather than a system service. Playwright's own default is
+# ~/.cache/ms-playwright and nothing here moves it: a browser bundle under
+# /opt would be root-owned, outside dpkg, and invisible to the only account
+# that wants it.
+playwright_cache: "/home/{{ playwright_user }}/.cache/ms-playwright"
+
+# Which browsers to fetch. Chromium and Firefox are what Forgejo's
+# playwright.config.ts actually drives - its three projects are chromium,
+# firefox and "Mobile Chrome", and the last is chromium with a phone viewport,
+# not a fourth download.
+#
+# WEBKIT IS NOT HERE, and leaving it out is what keeps the package list short:
+# its dependencies add the whole GStreamer plugin set, libenchant, libflite
+# and GTK 4 for a browser nothing in this estate tests against. Add it only
+# when a suite asks for it, and add playwright_packages_webkit with it.
+playwright_browsers:
+  - "chromium"
+  - "firefox"
+
+# The system libraries the browser bundles link against, as Playwright's own
+# registry lists them for ubuntu26.04-x64 - which is the list it falls back to
+# on 26.10, warning that the series "is not officially supported".
+#
+# DECLARED HERE RATHER THAN LEFT TO "playwright install-deps", which is an
+# apt-get this role would be handing to a vendored script: the packages a host
+# carries should be greppable in this repository and installed by the module
+# that reports what changed. The task below checks the list against
+# Playwright's own afterwards, so a version that wants something new fails
+# here instead of at the first test run.
+#
+# Extracted from node_modules/playwright-core/lib/coreBundle.js, which carries
+# the table as JSON. Re-read it when playwright_version moves.
+playwright_packages_tools:
+  - "fonts-freefont-ttf"
+  - "fonts-ipafont-gothic"
+  - "fonts-liberation"
+  - "fonts-noto-color-emoji"
+  - "fonts-tlwg-loma-otf"
+  - "fonts-unifont"
+  - "fonts-wqy-zenhei"
+  - "libfontconfig1"
+  - "libfreetype6"
+  - "xfonts-cyrillic"
+  - "xfonts-scalable"
+  - "xvfb"
+
+playwright_packages_chromium:
+  - "libasound2t64"
+  - "libatk-bridge2.0-0t64"
+  - "libatk1.0-0t64"
+  - "libatspi2.0-0t64"
+  - "libcairo2"
+  - "libcups2t64"
+  - "libdbus-1-3"
+  - "libdrm2"
+  - "libgbm1"
+  - "libglib2.0-0t64"
+  - "libnspr4"
+  - "libnss3"
+  - "libpango-1.0-0"
+  - "libx11-6"
+  - "libxcb1"
+  - "libxcomposite1"
+  - "libxdamage1"
+  - "libxext6"
+  - "libxfixes3"
+  - "libxkbcommon0"
+  - "libxrandr2"
+
+playwright_packages_firefox:
+  - "libasound2t64"
+  - "libatk1.0-0t64"
+  - "libavcodec62"
+  - "libcairo-gobject2"
+  - "libcairo2"
+  - "libdbus-1-3"
+  - "libfontconfig1"
+  - "libfreetype6"
+  - "libgdk-pixbuf-2.0-0"
+  - "libglib2.0-0t64"
+  - "libgtk-3-0t64"
+  - "libpango-1.0-0"
+  - "libpangocairo-1.0-0"
+  - "libx11-6"
+  - "libx11-xcb1"
+  - "libxcb-shm0"
+  - "libxcb1"
+  - "libxcomposite1"
+  - "libxcursor1"
+  - "libxdamage1"
+  - "libxext6"
+  - "libxfixes3"
+  - "libxi6"
+  - "libxrandr2"
+  - "libxrender1"
+
+# Where to look for npx, in order. NO PACKAGE IS INSTALLED FOR IT, because
+# both hosts that want this already have one and they have different ones:
+# bobse16 has no npm deb and reaches node through fnm, while homelab has the
+# archive's npm and no fnm at all. A role that installed the npm package to
+# make them uniform would put a second npm on the PATH of the host that
+# already manages its own, which is the problem the fnm migration solved.
+#
+# The fnm path is the alias directory and not a node-versions one: the alias
+# is stable across a node upgrade and the version directory is not.
+playwright_npx_candidates:
+  - "/home/{{ playwright_user }}/.fnm/aliases/default/bin/npx"
+  - "/usr/bin/npx"

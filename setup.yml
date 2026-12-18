@@ -194,6 +194,13 @@
     # HTTPS, so there is nothing to join before then.
     - role: "tailscale"
       tags: ["tailscale", "vpn"]
+    # Off everywhere until a host names a Playwright version; see
+    # roles/playwright/defaults/main.yml. Tagged because what it fetches is
+    # ~200 MB of browser bundles pinned to one Playwright release, so taking a
+    # new one is worth being able to run on its own rather than inside a full
+    # converge.
+    - role: "playwright"
+      tags: ["playwright", "test"]
     - "terminal"
   post_tasks:
     # Package installation can add or enable units after bootstrap has run.
