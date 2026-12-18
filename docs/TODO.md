@@ -154,27 +154,118 @@ access here, and the database can be edited directly from it. So losing the
 one authenticator costs an inconvenience, not the account, and a second
 credential buys redundancy against something already redundant.
 
-## Finish least-privilege scoping on the forge's `API` tokens
+## Replace the forge's tokens with rules, and keep `OpenBao` for the one that must be a secret
 
 **`MIRROR_TOKEN` expires 2027-03-10, and all 28 mirrors stop pushing that
-day.** The replacement is a fine-grained GitHub token, so unlike the classic
-one it replaced it cannot outlive its own review; the price of that is a date
-somebody has to keep. Renewing is the same work as the first time: create it
-over the 28 repositories listed below with `Contents` and `Workflows` write and
-nothing else, write it to `~/MIRROR_TOKEN` on the host that runs the script,
-then
+day.** That date is the clock on this item and nothing below moves it; a
+credential expires where it was issued, not where its bytes are stored.
 
-```sh
-MIRROR_TOKEN_VALUE=$(tr -d '\r\n' < ~/MIRROR_TOKEN) \
-  ./scripts/scope-action-secrets.py --secret MIRROR_TOKEN --apply --verify
+The plan settled on 2026-12-18 is two tracks, because the two remaining
+secrets are not the same kind of thing:
+
+| secret           | what it authenticates to | replacement                              | secret left |
+| ---------------- | ------------------------ | ---------------------------------------- | ----------- |
+| `REGISTRY_TOKEN` | this forge's own `API`   | an authorized integration                | none        |
+| `MIRROR_TOKEN`   | `GitHub`                 | `OpenBao`, read with the `Actions` `JWT` | one         |
+
+### The forge's own token does not need to exist
+
+**This fork ships authorized integrations, and the deployed binary has them.**
+`forgejo admin user create-authorized-integration` is present in
+`17.0.2+gitea-1.22.0.mldsa-pq3`, checked on `homelab` rather than in the
+checkout. `Forgejo` accepts a `JWT`, tests its claims against stored rules, and
+grants `API` access as the named user - scoped by `--scope` and confined by
+`--repo` to named repositories. A workflow carrying `enable-openid-connect:
+true` presents the `Actions` token it already gets and needs no secret at all.
+
+That retires `REGISTRY_TOKEN` outright: one rule replaces 39 per-repository
+secret placements, with nothing to rotate, nothing to expire and nothing to
+leak. Rules come in four shapes - `--claim-eq`, `--claim-in`, `--claim-glob`
+and `--claim-glob-in`.
+
+**The issuer is a `URN`, not a `URL`**:
+`urn:forgejo:authorized-integrations:actions`. An internal issuer verifies a
+signature the instance itself produced, so there is no discovery fetch, no
+requirement that the forge answer over `TLS` to itself, and no stored record
+that breaks when `AppURL` changes. None of the `[authorized_integration]`
+network settings - `ALLOWED_DOMAINS`, `BLOCKED_DOMAINS`,
+`ALLOW_LOCALNETWORKS` - apply to this case; they gate fetching an outside
+issuer's keys.
+
+Claims available to a rule, from `IDTokenCustomClaims`: `actor`, `actor_id`,
+`base_ref`, `event_name`, `head_ref`, `ref`, `ref_protected`, `ref_type`,
+`repository`, `repository_id`, `repository_owner`, `repository_owner_id`,
+`run_attempt`, `run_id`, `run_number`, `sha`, `workflow` and `workflow_ref`,
+plus `sub`, `aud`, `iss`. The `aud` claim defaults to `AppURL` followed by the
+repository owner - here `https://forgejo.bobbalisa.org/pillarsdotnet` - and a
+workflow can ask for another with `?audience=`.
+
+**The trap is `sub`, and it will match nothing if taken from the
+documentation.** Two formats exist. The current one carries immutable
+identifiers, `repo:my-org-123456/my-repo-456789:ref:refs/heads/main`, so that
+renaming or deleting an owner cannot hand its trust to whoever takes the name
+next. The older one is `repo:my-org/my-repo:ref:refs/heads/main`. Migration
+`v16a_add_oidcsubjectformat_actions_unit_config` set **every repository that
+already had `Actions` enabled** to `legacy-forgejo-v15`, so on this instance
+the old format is what existing repositories emit and the new format is what a
+repository created later will emit. Read the real claim out of a run before
+writing a glob against it, and expect to need both.
+
+### `OpenBao` is for the credential this forge cannot mint
+
+`GitHub` does not trust a `JWT` this forge signed, so the mirror credential
+stays a secret somebody holds. `OpenBao` is the right holder - its `jwt` auth
+method verifies the same `Actions` token, which solves secret zero: a workflow
+authenticates with a token it is handed and reads the mirror credential, with
+no bootstrap secret anywhere. What that buys is the end of 28 per-repository
+placements and of `~/MIRROR_TOKEN` sitting on a host.
+
+**What it does not buy is the date.** Removing 2027-03-10 means replacing the
+fine-grained token with a `GitHub` App, whose installation tokens are minted
+hourly and scoped per repository; `OpenBao` would then hold the App's private
+key. `OpenBao` ships no `GitHub` secrets engine, so the minting is either a
+community plugin or a few lines in the workflow. Decide that before renewing
+by hand, because renewing by hand is the thing being replaced.
+
+### First: `OpenBao` has to survive a reboot, and today it did not
+
+**`homelab`'s `OpenBao` was `failed` for 24 hours**, found 2026-12-18. It had
+been down since 15:37 the previous day, because at boot it configures its
+transit seal against `racknerd` and
+
+```text
+Error configuring seal "transit": Put "https://racknerd.lan.bobbalisa.org:8200/
+v1/transit/encrypt/unseal-homelab": dial tcp: lookup
+racknerd.lan.bobbalisa.org on 127.0.0.53:53: server misbehaving
 ```
 
-Both `Actions` secrets came down from owner-wide to per-repository on
-2026-12-10, and nothing is left at owner level: `REGISTRY_TOKEN` is placed
-individually in 39 repositories and `MIRROR_TOKEN` in 28. A workflow in an
-unrelated repository can no longer read either one.
+Three attempts in 38 seconds exhausted the start limit, and `start-limit-hit`
+is terminal - nothing retries afterwards. Starting it by hand on 2026-12-18
+worked first time and it unsealed through transit without a share, which
+confirms the seal relationship is sound and the fault is purely boot ordering.
+The same name failed to resolve from the other end earlier the same day, so
+this is the resolution problem the `VPS` item closed, reaching a second
+service.
 
-### What is left
+Nothing should depend on this instance until the unit tolerates a name that is
+not yet resolvable: a longer `RestartSec`, a `StartLimitBurst` that outlasts
+the `tailnet` coming up, or an ordering dependency on it. A secrets manager that
+needs a person after every reboot cannot be where the estate's credentials
+live, and this is the second time that has bitten - `bao operator unseal` on
+`racknerd` failed the same way on 2026-12-18.
+
+### Revocation is still a job for a person
+
+`forgejo admin user generate-access-token` runs on the host as the service
+account, so minting needs neither the account password nor a live `TOTP` code.
+**Revocation has no such path.** `DELETE /api/v1/users/{username}/tokens/{id}`
+answers 401 to a token however that token is scoped, by name or by numeric id
+alike, and no `admin` subcommand deletes one. Measured 2026-12-10, after a
+rotation left ten tokens behind that the forge could create and could not
+remove.
+
+These four stay until the replacements above are confirmed working, at which
+point they are retired by hand through Settings then Applications:
 
 | token                      | scope                                             | last used  | action                                   |
 | -------------------------- | ------------------------------------------------- | ---------- | ---------------------------------------- |
@@ -183,44 +274,15 @@ unrelated repository can no longer read either one.
 | `estate-privacy-work-full` | `write:package`, `write:repository`, `write:user` | 2026-12-04 | revoke                                   |
 | `apt-fleet-package-read`   | `read:package`                                    | daily      | leave; already minimal                   |
 
-None of the four expires. One `estate-privacy-work` token carries `write:user`,
-which is the scope that lets a leaked token mint more tokens.
+None of the four expires, and one carries `write:user` - the scope that lets a
+leaked token mint more tokens.
 
-### The forge can mint a token; only a person can retire one
-
-`forgejo admin user generate-access-token -u <user> -t <name> --scopes <list>
---raw` runs on the host as the service account, so creating a replacement needs
-neither the account password nor a live `TOTP` code. **Revocation has no such
-path.** `DELETE /api/v1/users/{username}/tokens/{id}` answers 401 to a token
-however that token is scoped, by name or by numeric id alike, and no `admin`
-subcommand deletes one. Measured on 2026-12-10, after a rotation left ten
-tokens behind that the forge could create and could not remove.
-
-So plan a rotation as two halves: the scripted half that mints and places, and
-a pass through Settings then Applications afterwards. Mint one token for the
-whole job rather than one per attempt.
-
-### Scoping a token to named repositories
-
-**This forge can confine a token to named repositories**, which neither the web
-interface nor the `admin` subcommand offers. `CreateAccessTokenOption` takes a
-`repositories` array alongside `scopes`, so a publishing token can be held to
-the repositories that actually publish. It is reachable only through the `API`,
-which means `BasicAuth` and an `X-Gitea-OTP` header:
-
-```sh
-curl --fail-with-body -u "$USER" -H "X-Gitea-OTP: $OTP" \
-  -X POST "https://forgejo.bobbalisa.org/api/v1/users/$USER/tokens" \
-  -H 'Content-Type: application/json' --data @- <<'JSON'
-{"name": "registry-upload-YYYY-MM-DD",
- "scopes": ["write:package"],
- "repositories": [{"owner": "pillarsdotnet", "name": "uv-debian"}]}
-JSON
-```
-
-Rotate rather than re-scope: a token's scopes cannot be narrowed after it is
-created, so the work is "create the replacement, write it into the secrets,
-revoke the original" either way.
+Both `Actions` secrets came down from owner-wide to per-repository on
+2026-12-10, and nothing is left at owner level: `REGISTRY_TOKEN` is placed
+individually in 39 repositories and `MIRROR_TOKEN` in 28. A workflow in an
+unrelated repository can no longer read either one. Scopes cannot be narrowed
+after a token is created, so every change here is "create the replacement,
+place it, revoke the original".
 
 ### The 28 repositories the mirror token covers
 
@@ -250,6 +312,16 @@ Eight of the 28 push `.github/workflows` files, which is why the token needs
 `python-kasa` and `timesheet`. Without it GitHub refuses those pushes and the
 other twenty keep working, which is the kind of partial failure worth knowing
 in advance.
+
+If a renewal is still needed before the App decision lands, it is the same work
+as the first time: create the token over those 28 with `Contents` and
+`Workflows` write and nothing else, write it to `~/MIRROR_TOKEN` on the host
+that runs the script, then
+
+```sh
+MIRROR_TOKEN_VALUE=$(tr -d '\r\n' < ~/MIRROR_TOKEN) \
+  ./scripts/scope-action-secrets.py --secret MIRROR_TOKEN --apply --verify
+```
 
 ## Finish the `airsaned` descriptor-leak work
 
