@@ -435,3 +435,51 @@ conflicts on every upstream bump. Two better options:
 - Whether `Dependency-Track` can read the mirrored `trivy` database, or
   whether running both means maintaining two vulnerability sources that will
   disagree.
+
+## Three things found while adding runner preference on 2026-12-17
+
+### Nothing proves `patches/forgejo/0002` survived a rebuild
+
+`debian/rules` overrides `dh_auto_test` with nothing, deliberately: upstream's
+suite needs a database, fixtures and a git identity. What stands in its place
+is `debian/mldsa-check`, and that proves patch `0001` only. Patch `0002` now
+carries two features - the long-poll hold and the runner preference - and a
+build that silently lost it produces a package that installs, starts, serves
+everything and passes every check in the file.
+
+The failure is quiet in both directions. Without the hold, jobs still run;
+they just wait for the next poll. Without the preference, jobs still run; they
+just land on the wrong host. Neither shows up as an error anywhere.
+
+A check in the shape of `mldsa-check` would close it: the patch adds three
+`INI` keys, so asserting the built binary contains `FETCH_TASK_WAIT_TIMEOUT`,
+`FETCH_TASK_PREFERRED_LABEL` and `FETCH_TASK_PREFERENCE_DELAY` costs one
+`grep` over the binary and catches a dropped patch at build time instead of
+weeks later. That is exactly the check used by hand to confirm the upgrade on
+2026-12-17, which is the argument for making it part of the build.
+
+### The `sccache` backend on `acermagic` refuses connections
+
+`CC` and `CXX` on `bobse16` are `/usr/bin/sccache` wrappers pointing at
+`SCCACHE_WEBDAV_ENDPOINT=http://acermagic:8088`, and that endpoint answers
+with connection refused. Any `cgo` compile fails outright - `go vet` on a
+package that reaches `runtime/cgo` dies with "cache storage failed to read"
+rather than falling back to compiling without a cache.
+
+Measured 2026-12-17 while running the `Forgejo` test suite, worked around with
+`CC=/usr/bin/gcc CXX=/usr/bin/g++` for that one invocation. Decide whether the
+service comes back or the wrappers go away; a compiler wrapper that fails
+closed on an unreachable cache is worse than no cache.
+
+### Two dead runner registrations are still in the database
+
+`action_runner` holds five rows for three machines. `homelab` appears twice -
+`id` 1 on `v13.2.0` last seen 2026-11-25, and `id` 4 on `v13.3.0` which is the
+live one - and `racknerd`, `id` 2, has not been seen since 2026-12-06 and is
+not a runner host any more.
+
+Harmless today, because a runner that never asks for work never gets any. It
+is worth clearing anyway: the stale rows make the runner list misreport what
+the estate has, and `acermagic`'s stale
+`forgejo_runner_token_host: "racknerd"` is the same leftover seen from the
+other side.
