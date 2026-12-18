@@ -255,11 +255,48 @@ delete - so an integration is retired through Settings then Applications by
 hand, the same asymmetry as an access token and worth knowing before making
 one. The throwaway above is still live and needs that click.
 
-What is left on this track is a decision rather than a discovery: which
-repositories the real `write:package` integration names. Note that package
-endpoints are owner-scoped rather than repository-scoped, so the `--repo` list
-may not confine them - the claim rule is the control that certainly does, and
-that wants checking the same way the rest of this was.
+### A package integration cannot have a repository list, and that settles it
+
+There was a question here about whether one integration should cover every
+package or one should be minted per package, and whether adding a repository
+later would mean revoking and replacing. The forge answered both on
+2026-12-18 by refusing the command:
+
+```text
+Command error: specified repository access token: invalid scope:
+               cannot be combined with scope write:package
+```
+
+Measured for `read:package` and `write:package` alike, and `write:repository`
+with the same list was accepted in the same breath, so this is specific to the
+package scopes rather than a malformed invocation. Package endpoints are
+`/api/packages/{owner}/...` and never reach a repository, so the reducer that
+narrows access per repository has nothing to narrow - and rather than ignore
+the list silently, the forge refuses it.
+
+**So there is exactly one shape available**: one integration, `write:package`
+and nothing else, over all repositories, with the claim rule as the only
+control. That rule is what makes "present and future" work without touching
+anything:
+
+```text
+--claim-glob 'sub=repo:pillarsdotnet-1/*:ref:refs/heads/main'
+```
+
+The owner id is immutable, so a renamed or re-created owner cannot inherit the
+trust, and a repository added next year matches the day it is created. No
+list to edit, so nothing to forget to edit.
+
+**And an integration is editable after creation anyway.**
+`/user/settings/authorized-integrations/{id}/edit` updates the issuer, the
+claim rules, the scope and the repository list, the last of them replaced
+wholesale by `UpdateAuthorizedIntegrationResourceRepos`. Revoking and
+replacing to change a list was never necessary; for a package integration
+there is no list to change.
+
+What is left is narrowing the rule beyond the owner, if that is wanted: a ref
+clause stops a pull request branch publishing, and a `workflow_ref` clause
+stops any workflow but the publishing one from asking at all.
 
 ### `OpenBao` is for the credential this forge cannot mint
 
