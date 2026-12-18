@@ -298,6 +298,46 @@ What is left is narrowing the rule beyond the owner, if that is wanted: a ref
 clause stops a pull request branch publishing, and a `workflow_ref` clause
 stops any workflow but the publishing one from asking at all.
 
+### The package grant exists and is proved
+
+`actions-package-publish` was created on 2026-12-18: scope `write:package`
+and nothing else, all repositories because the forge allows no other shape,
+and one rule -
+
+```text
+sub glob-in [ repo:pillarsdotnet-1/*:ref:refs/heads/main,
+              repo:pillarsdotnet-1/*:ref:refs/heads/debian/latest ]
+```
+
+Those are the only two branches that publish, counted across the 39
+repositories that hold the `REGISTRY_TOKEN` secret: 27 on `main`, 13 on
+`debian/latest`, and no workflow triggered by a tag. A repository added later
+matches the day it is created, and the owner id is immutable, so a re-created
+owner cannot inherit the grant.
+
+Proved by re-uploading a generic file that already exists, so a success ends
+in 409 and nothing is created:
+
+| ref                     | `Bearer` | `Basic` |
+| ----------------------- | -------- | ------- |
+| `refs/heads/main`       | **409**  | **409** |
+| `refs/heads/oidc-probe` | **401**  | **401** |
+
+409 is authentication succeeding and `write:package` being granted; 401 is
+the branch clause refusing a ref it does not list. Both transports work,
+which matters more than it looks: `build-check` publishes with
+`curl -u "$REGISTRY_USER:$REGISTRY_TOKEN"`, and the integration accepts
+`Basic`, so **the upload script needs no change at all**. Only where the
+value comes from changes.
+
+What is left is the rollout. Each publishing workflow gains
+`enable-openid-connect: true` on its job and replaces
+`REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}` with a fetch of the job's own
+token. One caution for a long build: the token's lifetime is an hour, measured
+from the probe's `exp` minus `iat`, so it should be fetched close to the
+upload rather than at the top of a job that runs `lintian` and `autopkgtest`
+first.
+
 ### `OpenBao` is for the credential this forge cannot mint
 
 `GitHub` does not trust a `JWT` this forge signed, so the mirror credential
