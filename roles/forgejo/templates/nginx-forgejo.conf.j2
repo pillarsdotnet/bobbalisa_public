@@ -257,7 +257,7 @@ server {
 
 {% endif %}
 {% if forgejo_jobs_page_enabled | bool %}
-    # THE RUNNING PAGE: an instance-wide list of action jobs, which forgejo
+    # THE TASKS PAGE: an instance-wide list of action tasks, which forgejo
     # itself does not offer. Served from disk, not proxied - a snapshot timer
     # writes jobs.json there every {{ forgejo_jobs_page_interval }}s from the database.
     #
@@ -268,8 +268,26 @@ server {
     # person. Nor is the link's {{ '{{if .IsSigned}}' }} a gate - it only decides who is
     # OFFERED the link, and the URL is guessable.
     #
-    # Ahead of "location /" by being a prefix match on a path the forge does
-    # not use; if forgejo ever claims /running/, this silently shadows it.
+    # Ahead of "location /" by being a prefix match, and placed where the forge
+    # keeps the per-runner view this generalises. It shadows forgejo's
+    # /admin/actions/runners/{runnerid} for the one id that can never exist,
+    # because runner ids are integers. The only regex location in this file
+    # matches sitemaps, so nothing outranks this prefix.
+    #
+    # IT IS NOT BEHIND THE ADMIN CHECK despite living under /admin/, because it
+    # is served from disk and the forge never sees the request. It IS behind
+    # the credential refusal, which the old single-segment path was not:
+    # $forgejo_repo_web matches two path segments, so /admin/... is refused
+    # without a cookie before any location runs. The allow list below is still
+    # the gate that means anything. See forgejo_jobs_page_location.
+    #
+    # The exact-match redirect exists because the obvious thing to type is the
+    # path without its trailing slash, and that form falls through to the forge
+    # and 404s as runner "all".
+    location = {{ forgejo_jobs_page_location | regex_replace('/$', '') }} {
+        return 301 {{ forgejo_jobs_page_location }};
+    }
+
     location {{ forgejo_jobs_page_location }} {
         alias {{ forgejo_jobs_page_dir }}/;
         index index.html;

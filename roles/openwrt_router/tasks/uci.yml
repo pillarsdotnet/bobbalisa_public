@@ -16,6 +16,47 @@
 # The module compares the stored value and reports changed only when it
 # differs, since 1.8.0, so both idempotence and --diff are honest.
 
+# EVERY PACKAGE MUST HAVE AN ENTRY, including one whose entry is empty. An
+# absent entry notifies nothing, and a value committed to /etc/config without
+# the service that reads it being told is the quiet fault this whole scheme
+# risks - quieter than the Wi-Fi blip it replaced and much harder to see. So
+# the map is checked against the key space before anything is written.
+- name: "Refuse a uci package with no service mapped to it"
+  ansible.builtin.assert:
+    fail_msg: >-
+      {{ _openwrt_router_unmapped | join(', ') }} appears in the uci key space
+      with no entry in openwrt_router_uci_package_handlers. Add one in
+      vars/main.yml naming the handler that applies it, or an empty list and
+      the reason there is nothing to apply. Leaving it out means the value is
+      written and never takes effect.
+    quiet: true
+    success_msg: >-
+      all {{ _openwrt_router_packages | length }} uci packages have a service
+      mapped
+    that:
+      - "_openwrt_router_unmapped | length == 0"
+  vars:
+    _openwrt_router_unmapped: >-
+      {{ _openwrt_router_packages
+         | reject('in', openwrt_router_uci_package_handlers)
+         | list }}
+
+# ONE READ FOR ALL THREE PASSES, and ahead of them so each can work out which
+# packages it is about to change. It used to cover only the list keys, because
+# only the list pass needed a before-value; the other two now need one as well.
+#
+# One package per invocation, in a shell loop. `uci show` takes a SINGLE
+# optional config argument: given several it prints its usage and exits 255,
+# which the module reports only as "non-zero return code".
+- name: "Read the current UCI key space"
+  community.openwrt.command:
+    uses_shell: true
+    cmd: >-
+      for p in {{ _openwrt_router_packages | join(' ') }}; do uci show "$p"; done
+  changed_when: false
+  check_mode: false
+  register: "openwrt_router_uci_current"
+
 - name: "Set the section types"
   community.openwrt.uci:
     autocommit: true
@@ -27,7 +68,37 @@
         | list
       }}
     redact_keys: "{{ openwrt_router_uci_redact }}"
-  notify: "{{ openwrt_router_reload_handlers }}"
+  vars:
+    # The packages this pass is about to change, worked out by comparing each
+    # desired value with the one the read above found. Absent counts as
+    # different, so this can only ever over-notify.
+    #
+    # `uci show` renders a section type bare and a scalar quoted -
+    # system.@system[0]=system beside system.@system[0].hostname='OpenWrt' - so
+    # the outer quotes come off when they are there. A value containing a
+    # single quote is escaped by uci in a form this would mis-split; none here
+    # has one, which is the same caveat the list pass carries.
+    _openwrt_router_pass_packages: >-
+      {%- set ns = namespace(pkgs=[]) -%}
+      {%- for key, value in openwrt_router_uci_sections.items() -%}
+      {%-   set ns.cur = none -%}
+      {%-   for line in openwrt_router_uci_current.stdout_lines -%}
+      {%-     if line.startswith(key ~ '=') -%}
+      {%-       set ns.cur = line.split('=', 1)[1] -%}
+      {%-       if ns.cur.startswith("'") and ns.cur.endswith("'") -%}
+      {%-         set ns.cur = ns.cur[1:-1] -%}
+      {%-       endif -%}
+      {%-     endif -%}
+      {%-   endfor -%}
+      {%-   if ns.cur != (value | string) -%}
+      {%-     set _ = ns.pkgs.append(key.split('.')[0]) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ ns.pkgs | unique | sort }}
+  notify: >-
+    {{ _openwrt_router_pass_packages
+       | map('extract', openwrt_router_uci_package_handlers)
+       | flatten | unique | list }}
 
 - name: "Set the scalar options"
   community.openwrt.uci:
@@ -40,7 +111,37 @@
         | list
       }}
     redact_keys: "{{ openwrt_router_uci_redact }}"
-  notify: "{{ openwrt_router_reload_handlers }}"
+  vars:
+    # The packages this pass is about to change, worked out by comparing each
+    # desired value with the one the read above found. Absent counts as
+    # different, so this can only ever over-notify.
+    #
+    # `uci show` renders a section type bare and a scalar quoted -
+    # system.@system[0]=system beside system.@system[0].hostname='OpenWrt' - so
+    # the outer quotes come off when they are there. A value containing a
+    # single quote is escaped by uci in a form this would mis-split; none here
+    # has one, which is the same caveat the list pass carries.
+    _openwrt_router_pass_packages: >-
+      {%- set ns = namespace(pkgs=[]) -%}
+      {%- for key, value in openwrt_router_uci_options.items() -%}
+      {%-   set ns.cur = none -%}
+      {%-   for line in openwrt_router_uci_current.stdout_lines -%}
+      {%-     if line.startswith(key ~ '=') -%}
+      {%-       set ns.cur = line.split('=', 1)[1] -%}
+      {%-       if ns.cur.startswith("'") and ns.cur.endswith("'") -%}
+      {%-         set ns.cur = ns.cur[1:-1] -%}
+      {%-       endif -%}
+      {%-     endif -%}
+      {%-   endfor -%}
+      {%-   if ns.cur != (value | string) -%}
+      {%-     set _ = ns.pkgs.append(key.split('.')[0]) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ ns.pkgs | unique | sort }}
+  notify: >-
+    {{ _openwrt_router_pass_packages
+       | map('extract', openwrt_router_uci_package_handlers)
+       | flatten | unique | list }}
 
 # Lists are rebuilt, not appended to, and the read below is what makes that
 # safe to do twice.
@@ -62,20 +163,6 @@
 # freshly flashed one - which is the case this role exists to handle. So read
 # the current key space once, and delete only what is there.
 #
-# One package per invocation, in a shell loop. `uci show` takes a SINGLE
-# optional config argument: given several it prints its usage and exits 255,
-# which the module reports only as "non-zero return code".
-- name: "Read the current UCI key space"
-  community.openwrt.command:
-    uses_shell: true
-    cmd: >-
-      for p in
-      {{ openwrt_router_uci_lists | list | map('split', '.') | map('first') | unique | sort | join(' ') }};
-      do uci show "$p"; done
-  changed_when: false
-  check_mode: false
-  register: "openwrt_router_uci_current"
-
 # ONLY the lists that actually differ, and that comparison is what makes this
 # task honest rather than merely correct.
 #
@@ -116,4 +203,14 @@
       {%-   endif -%}
       {%- endfor -%}
       {{ ns.ops }}
-  notify: "{{ openwrt_router_reload_handlers }}"
+  # EXACT HERE, not conservative. The other two passes compare values to guess
+  # what they are about to change; this one already built the operations it
+  # will run, so the packages are simply the keys in that list. An empty list
+  # performs nothing and notifies nothing, which is what a converged device
+  # produces.
+  notify: >-
+    {{ _openwrt_router_list_ops
+       | map(attribute='key') | map('split', '.') | map('first')
+       | unique | sort
+       | map('extract', openwrt_router_uci_package_handlers)
+       | flatten | unique | list }}

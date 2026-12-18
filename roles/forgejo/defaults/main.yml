@@ -1530,8 +1530,49 @@ forgejo_db_snapshot_calendar: "hourly"
 # to give a browser page a token is to put a credential in the browser.
 forgejo_jobs_page_enabled: true
 forgejo_jobs_page_dir: "/var/lib/forgejo-jobs"
-forgejo_jobs_page_location: "/running/"
-forgejo_jobs_page_label: "Running"
+# RENAMED FROM /running/ AND "Running" ON 2026-12-18, because the page had
+# stopped being about what is running: it carries whatever finished in the last
+# forgejo_jobs_page_recent_seconds too, which is the half of it that answers
+# "did that just fail?". It lists tasks, so it says tasks.
+#
+# IT SITS WHERE THE MISSING FEATURE WOULD BE. The admin UI already lists these
+# tasks, one runner at a time, at /admin/actions/runners/<id> - this page is
+# that view for every runner at once, and "all" where an id goes says so
+# without inventing a namespace. The RUNNER column links to the per-runner
+# pages beside it.
+#
+# NOTHING REAL CAN EVER LIVE HERE. nginx serves this block as a prefix match,
+# so whatever it claims is invisible to the forge, and the question is only
+# what it might be hiding. Forgejo's route is /{runnerid} with NO numeric
+# constraint, so "all" does reach RunnerDetails today - but runner ids are
+# integers out of action_runner, so no runner can be named "all" and nothing
+# resolvable is shadowed. A top-level /tasks/ would have been worse: forgejo's
+# reserved username list in models/user/user.go does not include "tasks", so
+# that prefix would have silently swallowed any user or organisation later
+# given the name.
+#
+# IT IS NOT BEHIND THE ADMIN CHECK, despite the path. Everything else under
+# /admin/ is; this is read off disk and the forge never sees the request, so
+# no admin test runs and a signed-in non-admin sees the same page an admin
+# does.
+#
+# IT DID PICK UP THE CREDENTIAL GATE, which the old path did not have, and
+# that was free rather than designed. $forgejo_repo_web in
+# nginx-blocked-agents.conf matches ~^/[^/]+/[^/]+/ - two path segments - so
+# every /admin/... request is already refused without a cookie, while a
+# single-segment /running/ never matched it. Measured after the move: signed
+# out, this path answers 403 "Sign in required"; with any cookie at all, 200.
+#
+# SO THERE ARE TWO GATES NOW, and neither is the admin check:
+#   * forgejo_jobs_page_allow below, the address list - the real one.
+#   * the credential refusal, which counts ANY cookie and so stops a crawler
+#     rather than a person.
+# Do not "simplify" the allow list on the strength of the second.
+#
+# THE OLD PATH SIMPLY STOPS ANSWERING. No redirect is left behind: the only
+# route in is the navbar link, which this same variable writes.
+forgejo_jobs_page_location: "/admin/actions/runners/all/"
+forgejo_jobs_page_label: "Tasks"
 
 # How often the snapshot is rewritten. The page polls at half this.
 forgejo_jobs_page_interval: 10

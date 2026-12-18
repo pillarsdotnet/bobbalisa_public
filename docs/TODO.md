@@ -382,61 +382,40 @@ Worth keeping, because each of these looked right first:
 - **The `mDNS` publisher.** `MdnsPublisher` is a member of `Server`, so its
   `avahi_threaded_poll` is created once for the process.
 
-## Package a fixed `Go` and `golang.org/x/net`, then bake both into the `CI` image
+## Done: the fixed `Go` and `x/net` shipped, and this item had gone stale
 
-Four repositories cannot publish until the estate has a `Go` newer than any
-`Ubuntu` archive carries. `helm`, `oauth2-proxy`, `vale` and `forgejo` each
-fail the pre-upload scan on eight `HIGH` findings, and the fix exists only
-upstream.
+**All of it was already built; nothing was outstanding when this was checked
+on 2026-12-18.** The item described work that had since been done in the
+packaging repositories and never struck from here.
 
-Build and package both, and pre-install them into the runner image, so a job
-compiles against a fixed `stdlib` without fetching anything mid-build.
+| what it asked for                | what is actually there                                                         |
+| -------------------------------- | ------------------------------------------------------------------------------ |
+| package a fixed `Go`             | `golang-toolchain-debian` builds `golang-1.27` `1.27.5-1`                      |
+| get it off the public internet   | fetched as the `golang.org/toolchain` module, checked against `sum.golang.org` |
+| put it in the registry           | candidate `1.27.5-1` from the instance's own `Debian` registry                 |
+| bake it into the `CI` image      | the image copies the `.deb` in and installs it, for 26.04 and 26.10            |
+| fix the two `x/net` findings     | rebuilt against `x/net` `0.65.0`, not the `0.64.0` guessed here                |
+| the four repositories publishing | `helm`, `vale`, `oauth2-proxy` and `forgejo` all carry `-2` rebuild revisions  |
 
-### What is actually broken
+### The open questions, answered
 
-The eight findings split in two, and only one half is a compiler problem:
+- **Does a newer compiler raise the `golang.org/x` versions by itself?** No. A
+  module's selected version comes from its own `go.mod`, so each repository
+  needed its own bump, and each got one.
+- **Package it or unpack it into the image?** Packaged, which is what the
+  "nothing to check a checksum against" objection pointed at. The image copies
+  a `.deb` whose `sha256` `Ansible` checks before the build, and it is not a
+  pin: a job still runs `apt-get build-dep`, so a later release is taken
+  without waiting for an image rebuild.
+- **Is `1.26.12` needed as well?** No. Nothing pins a `1.26` series compiler.
 
-- **Six are `stdlib`** - `CVE-2026-97044`, `97047`, `97048`, `97049`, `97050`
-  and `97053` - fixed in `1.26.12` and `1.27.5`.
-- **Two are `golang.org/x/net` `v0.63.0`**, fixed in `0.64.0`. No compiler
-  change touches these: the version is a module requirement that upstream
-  declares.
+### One thing worth not re-learning
 
-Both fixed versions were released upstream and neither has reached an archive.
-`26.10` carries `1.27.1`, `24.04` carries `1.22` with a `1.26.8` backport.
-
-### The builds already download a compiler, which is the opening
-
-The scan reports `helm (gobinary)`, meaning it reads the build information
-embedded in the finished binary rather than any manifest. It names `stdlib`
-`1.27.4` on a job whose own archive `Go` is `1.22`, so the build is already
-fetching a compiler that the container never installed - upstream's `go.mod`
-asks for one and `Go` obliges.
-
-So `GOTOOLCHAIN=go1.27.5` would clear the six `stdlib` findings today, by the
-same mechanism that is fetching `1.27.4` now. That is the quick fix and not
-the right one: every job would then pull a compiler over the public internet,
-against a rule this estate already keeps everywhere else - `trivy` and its
-database come from the instance's own registry precisely so a build does not
-depend on `ghcr.io` or `github.com` being up.
-
-### Do not patch `go.mod` to declare a version the build does not use
-
-The scan reads the binary. Declaring a fixed version in `go.mod` while
-compiling with the old one would turn the gate green and leave the binary
-exactly as vulnerable, which is worse than a red build: it removes the signal
-without removing the defect.
-
-### Open questions
-
-- Whether a newer compiler raises the minimum `golang.org/x` versions on its
-  own, or whether each repository needs its own `golang.org/x/net` bump.
-- Whether to ship the compiler as a package into the instance's registry, as
-  everything else here is shipped, or to unpack it into the image directly.
-  The first is consistent and slower to build; the second has nothing to
-  check a checksum against later.
-- Whether `1.26.12` is needed as well as `1.27.5`, which depends on whether
-  any repository pins a `1.26` series compiler.
+Every one of these repositories greps as though it pinned `GOTOOLCHAIN=go1.27.4`,
+the exact version the six advisories were published against. **Those are
+comments recording the move away from it.** The live setting is
+`export GOTOOLCHAIN := local`, so a build uses the installed packaged compiler
+and downloads nothing. Read `debian/rules` before believing a `grep`.
 
 ## Emit a `CycloneDX` `SBOM` from every repository and load it into `Dependency-Track`
 
@@ -507,91 +486,56 @@ conflicts on every upstream bump. Two better options:
   whether running both means maintaining two vulnerability sources that will
   disagree.
 
-## Rework the jobs page: ten changes, all of them settled
+## Make the tasks page's menu look native, the last of the ten changes
 
-**Ten changes are wanted to the page now at `/running/`, and nothing is left to
-decide.** It is not a `Forgejo` page: `nginx` serves `/var/lib/forgejo-jobs/`
-from disk, so no forge template runs for it, and the whole thing is three
-templates in `roles/forgejo` plus a snapshot script that rewrites `jobs.json`
-from the database every 10 seconds. Most of the work lands in
-`forgejo-jobs-index.html.j2`; the link targets need new columns in
-`forgejo-jobs-snapshot.j2`.
+**Nine of the ten are done and live; this is the one the item itself said to
+decide before styling anything.** The page is at
+`/admin/actions/runners/all/`, titled "Recent tasks", with the columns
+`STATUS`, `TASK`, `RUNNER`, `REPOSITORY`, `WORKFLOW`, `STARTED`, `ELAPSED`,
+every one of them sortable, and no pager.
 
-**The columns, after the rename:** `STATUS`, `TASK`, `RUNNER`, `REPOSITORY`,
-`WORKFLOW`, `STARTED`, `ELAPSED`. `JOB` goes, because the job name moves into
-the `TASK` cell.
+The navbar is still a hand-made copy: a `<nav class="top">` with its own inline
+`CSS` and nine links from `forgejo_jobs_page_navlinks`, each checked once
+against the live instance. Matching the real one means either serving the
+forge's own stylesheet to a page `nginx` reads off disk, or copying its markup
+and keeping it in step by hand. Both drift; the second drifts silently, and a
+moved route leaves a dead link here with nothing complaining.
 
-- **`TASK`** reads `{runner}#{task} ({job})` -- `homelab#3864 (mirror)` -- and
-  links to the task, not to its run.
-- **`RUNNER`** keeps its own column and links to
-  `/admin/actions/runners/<id>`.
-- **`REPOSITORY`** links to `/<owner>/<repo>`, which the page already builds as
-  a cell and only needs repointing away from the run.
-- **`WORKFLOW`** links to `/<owner>/<repo>/actions?workflow=<file>` and reads
-  the file name trimmed: the cell says `mirror` while the query string takes
-  `mirror.yml`.
+### What the path turned out to be worth
 
-**Linking a task is more specific than `Forgejo` manages itself**, which is
-worth knowing before it looks like a mistake. There is no per-task route: the
-forge's own runner details page prints a task id and sends you to the run --
-`<a href="{{.GetRunLink}}">{{.ID}}</a>`, and `GetRunLink` returns
-`task.Job.Run.Link()`. The most task-specific page that exists is the job's
-attempt view, `/<owner>/<repo>/actions/runs/<index>/jobs/<job>/attempt/<n>`,
-which is what shows that task's log. So the cell shows `action_task.id` and
-links to the attempt view, and the number it shows is deliberately not the
-number in the `URL`.
+The rename went `/running/` to `/tasks/` to `/-/tasks/` to
+`/admin/actions/runners/all/`, and the last one is right for a reason the
+first two missed. The admin `UI` already lists these tasks one runner at a
+time at `/admin/actions/runners/<id>`; this is that view for every runner at
+once, so "all" where an id goes invents no namespace. `Forgejo`'s route is
+`/{runnerid}` with no numeric constraint, so the path does reach
+`RunnerDetails` today - but runner ids are integers, so no runner can ever be
+named `all` and nothing resolvable is shadowed. A top-level `/tasks/` would
+have been worse: `tasks` is not in `Forgejo`'s reserved username list, so that
+prefix would have silently swallowed any account later given the name.
 
-**Every link target is reproducible in `SQL`, including the awkward one.** The
-snapshot already carries owner, repository, workflow and run index; it needs
-`action_task.id`, `action_runner.id`, `action_run_job.attempt`, and the job's
-index within its run. That last is a position rather than a stored column --
-upstream finds it by searching `GetRunJobsByRunID`, whose own comment calls it
-"kinda ugly that the `URL` uses the index rather than some other unique
-identifier" -- but that function orders by `id`, so
-`count(*) from action_run_job where run_id = ? and id < ?` reproduces it
-exactly. Verified against task 3864: run index 403, job index 0, attempt 1,
-runner `homelab`, job `mirror`, which rebuilds the example `URL` character for
-character. **Two traps come with it:** `attempt` is coerced from 0 to 1 for the
-`URL`, because a job no runner has fetched has no valid page, and the index is
-derived, so if upstream ever drops that `OrderBy("id")` every link on the page
-points at the wrong job without any error.
+**It also picked up the credential gate for free, which the old path never
+had.** `$forgejo_repo_web` matches two path segments, so every `/admin/...`
+request is refused without a cookie before any location runs. Signed out the
+page answers 403; with any cookie, 200. That is not the admin check - the page
+is read off disk and the forge never sees the request - so
+`forgejo_jobs_page_allow` is still the gate that means anything.
 
-**`STARTED` is nearly free.** The snapshot already selects `arj.started`, and
-the page already has an `iso()` helper that renders a timestamp to the second
-in local time with an explicit offset, written that way deliberately: this
-estate reads its logs in `EST`, and the comment on it says a bare `UTC`
-timestamp beside `EST` journal entries is how an hour goes missing.
+### What proved the page works
 
-**No pager, and no items-per-page control.** The page shows exactly what
-`jobs.json` holds -- at most `forgejo_jobs_page_limit` rows, 200 today, of jobs
-unfinished or stopped within `forgejo_jobs_page_recent_seconds`, 1800 today.
-That keeps the page a window on the last half hour rather than an archive, and
-it keeps the snapshot the only thing that decides how much there is. Sorting by
-a column header sorts that window.
+Twelve `Playwright` checks against a fixture, including the one the old item
+flagged: the chosen column survives a re-render. The sort state and the last
+snapshot live outside the render, and a header click repaints from the data
+already held rather than waiting for a fetch, which is what made a click look
+ignored for up to half a poll interval. **Proved to fail** by making only the
+poll reset the choice - everything before it passes and it stops at
+"sort was undone by tick()".
 
-**`/tasks/` is free, with one caveat worth knowing.** The live forge answers
-404 there and no web route claims it; the only `/tasks` is under
-`/api/v1/repos/.../actions/tasks`, which `nginx`'s own `/api/` block handles.
-But `tasks` is **not** in `Forgejo`'s reserved usernames, so the `nginx` prefix
-would shadow a user or organisation of that name -- the same exposure
-`/running/` already has, and the reason the block carries a comment about
-shadowing a path the forge might later claim.
-
-**Making the menu look native is the open-ended one.** The navbar is a
-hand-made copy: a `<nav class="top">` with its own inline `CSS` and nine links
-listed in `forgejo_jobs_page_navlinks`, each checked once against the live
-instance. Matching the real one means either serving the forge's own stylesheet
-to a page `nginx` reads off disk, or copying its markup and keeping it in step
-by hand. Both drift; the second drifts silently. Worth deciding which before
-styling anything.
-
-**One implementation note on sorting**: the table re-renders every 5 seconds,
-half the snapshot interval, so the chosen column and direction have to live
-outside `tick()` or every click is undone within five seconds.
-
-What is left is small and has no open questions: the path and label for item 1,
-the title, heading and empty-state text for item 10, and dropping the `JOB`
-column for item 7.
+A table-sort library was weighed and declined: this page replaces its
+`<tbody>` every five seconds from fresh `JSON`, so a `DOM`-sorting library
+would need re-attaching and its column re-asserting after every render, which
+is the same state problem plus a dependency with nothing to check a checksum
+against.
 
 ## Give the router a post-quantum host key, probably by forking `dropbear`
 
@@ -645,45 +589,51 @@ Whichever is chosen, the test is the client's own output: a connection whose
 afterwards, since a hand-built daemon is the easy way to lose what is working
 today.
 
-## Changing one `uci` list reloads the radio and drops every station
+## Done: `uci` changes now reload only the service that owns them
 
-**Every `uci` task in `roles/openwrt_router` notifies all four reload handlers,
-so editing a `dnsmasq` list reloads the wireless.** Measured 2026-12-18, adding
-one name to `dhcp.@dnsmasq[0].address`: the run reported `changed=5` -- the one
-list task and all four handlers -- and the router's log shows a station leaving
-as it happened.
+**Each `uci` task notifies the handlers for the packages it touched, and
+nothing else.** Done 2026-12-18. Adding a name to a `dnsmasq` list used to
+report `changed=5` - the list task and all four reload handlers - and drop
+every wireless station; it now reloads `dnsmasq` alone.
 
-```text
-Fri Dec 18 13:05:42 2026 daemon.info hostapd: phy0.0-ap0:
-  STA aa:61:71:ba:c9:46 IEEE 802.11: disassociated
-```
+Measured in check mode, which writes nothing to the device, one key at a time:
 
-That is 08:05:42 local, the moment of the apply. The device logs in `UTC`
-while the rest of the estate is `EST`, which is worth knowing before reading
-any timestamp off it.
+| what differs                           | handlers that fire |
+| -------------------------------------- | ------------------ |
+| a `dhcp` option (`cachesize`)          | `dnsmasq`          |
+| a `wireless` option (`radio0.channel`) | `wireless`         |
+| **a `dhcp` list, the reported fault**  | **`dnsmasq` only** |
+| nothing                                | none; `changed=0`  |
 
-**The role already says this is the expensive one.** The handler file's own
-header calls `wifi reload` "the most disruptive - every station
-re-associates", and notes it cannot fix the fault this radio actually hits,
-where only a reboot clears a wedged station table. The reload costs everyone's
-Wi-Fi and, in that case, changes nothing.
+`vars/main.yml` carries the package-to-handler map and `uci.yml` extracts the
+notify list from it. The list pass is exact rather than conservative: it
+already builds the operations it will run, so the packages are the keys in
+that list. The other two compare each desired value with the current key
+space, where absent counts as different, so they can only over-notify.
 
-**It is deliberate rather than overlooked**, which is why this is a decision
-and not a bug to fix quietly. `vars/main.yml` explains the choice: a single
-`operations` list can touch `network`, `firewall` and `dhcp` at once, and
-inferring the service from the key space is what the retired `apply-config.sh`
-did with `awk`. The handler header's "each one guarded" is true only in the
-weak sense -- the handlers fire when some `uci` task changed, not when the
-service they restart was the one that changed.
+### What the inference found on the way
 
-**The cheap version of the inference is already in hand.** Each `uci` task
-builds its operations from the key space it was given, so it knows which
-packages it touched without any parsing: `dhcp.` to `dnsmasq`, `network.` to
-`network`, `firewall.` to `firewall`, `wireless.` to `wifi`. That is not the
-`awk` over a shell script that was rejected; it is the data the task already
-holds. The reason to think before writing it is that a missed mapping leaves a
-change committed to `/etc/config` and not running, which is a quieter fault
-than a Wi-Fi blip and much harder to see.
+**Four packages were being written and never applied.** `system`, `dropbear`,
+`acme` and `ddns` all have `uci` keys here and had no reload wired to them -
+the old scheme notified the same four handlers regardless, none of which reads
+their configuration. Hostname, timezone, log size, the `LED` triggers, the
+`NTP` servers and sixteen `ddns` options were all committed to `/etc/config`
+and left not running, which is exactly the quiet fault this change risked
+introducing and had in fact already arrived. `system` and `ddns` now have
+handlers. `acme` needs none: each renewal run reads the file fresh.
+
+**`dropbear` is mapped to nothing deliberately**, and it is the one entry that
+is a decision rather than a fact. Its init script defines only
+`service_triggers`, so a reload falls through to restarting the instance -
+the `sshd` this play runs over, on the device's only management path, with no
+second way in. A change to its four options therefore takes effect at the next
+reboot. Those four have not changed since the role was written, and the
+post-quantum host key item below replaces this binary anyway, which is the
+right place to revisit it.
+
+**The map is total, and `uci.yml` asserts it**, naming any package that has no
+entry. That is what keeps "nothing to apply" an explicit statement with a
+reason rather than an omission nobody notices.
 
 ## Done: the firewall came up without a public rule, and the forge left the internet
 

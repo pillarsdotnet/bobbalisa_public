@@ -40,6 +40,15 @@ select json_object(
       'workflow', ar.workflow_id,
       'run',      ar."index",
       'job',      arj.name,
+      -- The TASK cell: action_task.id, which is what the forge's own runner
+      -- details page prints, and which is MORE specific than anything the
+      -- forge will link to. There is no per-task route: that page renders
+      -- <a href="{{ '{{' }}.GetRunLink{{ '}}' }}">{{ '{{' }}.ID{{ '}}' }}</a>, and GetRunLink returns
+      -- task.Job.Run.Link(). So the number shown is the task and the link
+      -- goes to the job attempt view, which is the page carrying that task's
+      -- log. The two deliberately do not match.
+      'task',     coalesce(at.id, ''),
+      'runner_id', coalesce(rn.id, ''),
       'status',   case arj.status
                     when 0 then 'unknown'  when 1 then 'success'
                     when 2 then 'failure'  when 3 then 'cancelled'
@@ -51,7 +60,31 @@ select json_object(
       'secs',     case when arj.stopped > arj.started then arj.stopped - arj.started
                        when arj.started > 0 then strftime('%s','now') - arj.started
                        else 0 end,
-      'url',      '/' || o.name || '/' || r.name || '/actions/runs/' || ar."index"
+      -- EVERY LINK TARGET, composed here rather than in the page, so the URL
+      -- shapes live in one place.
+      --
+      -- THE JOB INDEX IS A POSITION, NOT A COLUMN, and that is upstream's
+      -- doing. It finds the number by searching GetRunJobsByRunID, whose own
+      -- comment calls it "kinda ugly that the URL uses the index rather than
+      -- some other unique identifier of the job" - but that function orders
+      -- by id, so counting the earlier ids in the same run reproduces it
+      -- exactly. IF UPSTREAM EVER DROPS THAT OrderBy("id"), every task link
+      -- on this page points at the wrong job and nothing reports an error.
+      --
+      -- ATTEMPT IS COERCED FROM 0 TO 1, because a job no runner has fetched
+      -- yet carries attempt 0 and /attempt/0 is not a page.
+      'task_url', '/' || o.name || '/' || r.name || '/actions/runs/'
+                  || ar."index" || '/jobs/'
+                  || (select count(*) from action_run_job x
+                        where x.run_id = arj.run_id and x.id < arj.id)
+                  || '/attempt/' || max(arj.attempt, 1),
+      'repo_url', '/' || o.name || '/' || r.name,
+      'workflow_url', '/' || o.name || '/' || r.name
+                      || '/actions?workflow=' || ar.workflow_id,
+      -- Empty when no runner has picked the job up, which the page renders as
+      -- a dash rather than a link to /admin/actions/runners/.
+      'runner_url', case when rn.id is null then ''
+                         else '/admin/actions/runners/' || rn.id end
     ))
     from action_run_job arj
     join action_run ar   on ar.id = arj.run_id

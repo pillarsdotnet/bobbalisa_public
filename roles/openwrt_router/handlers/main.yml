@@ -1,10 +1,16 @@
 ---
-# Reloads, never restarts, and each one guarded.
+# Reloads, never restarts, and each one matched to the uci package it applies.
 #
 # A NEEDLESS `network reload` DROPS THE SSH SESSION ANSIBLE IS RUNNING OVER.
 # That is why the retired apply-config.sh derived the services to reload from
-# what actually changed rather than reloading everything, and the same caution
-# applies here: these run only when a uci task reported a change.
+# what actually changed rather than reloading everything.
+#
+# "EACH ONE GUARDED" USED TO BE TRUE ONLY IN THE WEAK SENSE. Until 2026-12-18
+# every uci task notified all four reload handlers, so these fired when SOME
+# uci task changed rather than when the service they restart was the one that
+# changed. vars/main.yml now maps each package to its service and uci.yml
+# notifies only the matching entries, so the guard is on the thing that
+# changed. See that file for what the old behaviour cost.
 #
 # `wifi reload` is last on purpose. It is the most disruptive - every station
 # re-associates - and it is also the one that cannot fix the fault people
@@ -29,6 +35,16 @@
     cmd: "/etc/init.d/dnsmasq reload"
   changed_when: true
   listen: "Reload the router's dnsmasq"
+
+- name: "Reload the router's system"
+  # Hostname, timezone, log size, the LED triggers and the NTP servers. Touches
+  # no link, so it is the cheapest handler here; it had no caller at all until
+  # the per-package mapping arrived, which meant every one of those settings
+  # was committed to /etc/config and never applied.
+  community.openwrt.command:
+    cmd: "/etc/init.d/system reload"
+  changed_when: true
+  listen: "Reload the router's system"
 
 - name: "Reload the router's wireless"
   community.openwrt.command:
