@@ -261,6 +261,33 @@
         - "Let systemd reread the OpenBao units"
         - "Restart OpenBao"
 
+    - name: "Let a transit seal outlast a name that is not resolvable yet"
+      # SEPARATE FROM THE TOKEN DROP-IN because it is a different kind of fix
+      # and a reader should be able to remove one without the other. See
+      # openbao_transit_start_limit_interval_sec in defaults for what the
+      # package ships and what it cost. StartLimitIntervalSec belongs in
+      # [Unit], not [Service]; After and Wants are additive in a drop-in, so
+      # the package's own network-online ordering is kept.
+      ansible.builtin.copy:
+        content: |
+          # Managed by ansible (roles/openbao).
+          [Unit]
+          StartLimitIntervalSec={{ openbao_transit_start_limit_interval_sec }}
+          {% for unit in openbao_transit_after_units %}
+          After={{ unit }}
+          Wants={{ unit }}
+          {% endfor %}
+
+          [Service]
+          RestartSec={{ openbao_transit_restart_sec }}
+        dest: "/etc/systemd/system/openbao.service.d/seal-retry.conf"
+        owner: "root"
+        group: "root"
+        mode: "0644"
+      when: "openbao_seal == 'transit'"
+      notify:
+        - "Let systemd reread the OpenBao units"
+
     # Installed whether or not the break-glass listener is open, because the
     # script's most useful output is the one it prints when the endpoints are
     # shut: what to flip, and what that costs. 0755 and root-owned, and it

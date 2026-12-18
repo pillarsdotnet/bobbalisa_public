@@ -114,6 +114,42 @@ openbao_transit_key_name: ""
 openbao_transit_token_file: "/etc/openbao/transit-token.env"
 openbao_transit_tls_skip_verify: false
 
+# HOW LONG A TRANSIT SEAL IS ALLOWED TO KEEP TRYING, which the packaged unit
+# gets wrong for this topology. A transit seal is configured before the service
+# can serve anything, so if the seal server is unreachable the process exits 1.
+# The package ships StartLimitIntervalSec=60 with StartLimitBurst=3 and
+# RestartSec=5, and each attempt spends about eight seconds in a DNS timeout -
+# so three attempts fit inside 38 seconds, the limit is hit, and
+# "start-limit-hit" is TERMINAL. Nothing retries afterwards and the instance
+# stays down until a person starts it.
+#
+# MEASURED: homelab was failed for 24 hours this way, found 2026-12-18. It had
+# exited at boot on 2026-12-17 with
+#
+#   Error configuring seal "transit": Put ".../v1/transit/encrypt/
+#   unseal-homelab": dial tcp: lookup racknerd.lan.bobbalisa.org on
+#   127.0.0.53:53: server misbehaving
+#
+# and started first time, by hand, a day later. Nothing was wrong but the clock.
+#
+# So the rate limit comes off entirely rather than being widened. A bound is
+# the wrong shape here: what this unit waits for is another host, and there is
+# no number of minutes after which giving up is correct - if the seal server is
+# down for an hour, the right behaviour is still to come up when it returns.
+# The cost is a log line every RestartSec while something is genuinely broken.
+openbao_transit_restart_sec: 15
+openbao_transit_start_limit_interval_sec: 0
+
+# WHAT THE SEAL SERVER IS REACHED THROUGH. The transit address here resolves on
+# the tailscale0 link, so ordering after that unit removes most of the failed
+# attempts rather than merely surviving them. It does not remove all of them:
+# tailscaled being active is not the same as its resolver answering, which is
+# exactly what failed above. The retry is the fix; this is the optimisation.
+#
+# Empty for a host whose seal server is reached some other way.
+openbao_transit_after_units:
+  - "tailscaled.service"
+
 # SWAP, BECAUSE MLOCK IS NO LONGER AN OPTION. OpenBao 2.7 dropped mlock
 # support outright: a configuration carrying "disable_mlock = false" is
 # refused at parse time with "OpenBao has dropped support for mlock ... disable
