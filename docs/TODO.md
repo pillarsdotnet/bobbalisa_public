@@ -196,20 +196,35 @@ Claims available to a rule, from `IDTokenCustomClaims`: `actor`, `actor_id`,
 `base_ref`, `event_name`, `head_ref`, `ref`, `ref_protected`, `ref_type`,
 `repository`, `repository_id`, `repository_owner`, `repository_owner_id`,
 `run_attempt`, `run_id`, `run_number`, `sha`, `workflow` and `workflow_ref`,
-plus `sub`, `aud`, `iss`. The `aud` claim defaults to `AppURL` followed by the
-repository owner - here `https://forgejo.bobbalisa.org/pillarsdotnet` - and a
-workflow can ask for another with `?audience=`.
+plus `sub`, `aud` and `iss`.
 
-**The trap is `sub`, and it will match nothing if taken from the
-documentation.** Two formats exist. The current one carries immutable
-identifiers, `repo:my-org-123456/my-repo-456789:ref:refs/heads/main`, so that
-renaming or deleting an owner cannot hand its trust to whoever takes the name
-next. The older one is `repo:my-org/my-repo:ref:refs/heads/main`. Migration
-`v16a_add_oidcsubjectformat_actions_unit_config` set **every repository that
-already had `Actions` enabled** to `legacy-forgejo-v15`, so on this instance
-the old format is what existing repositories emit and the new format is what a
-repository created later will emit. Read the real claim out of a run before
-writing a glob against it, and expect to need both.
+**`sub` has two formats and this instance uses one of them, which was
+measured rather than reasoned about.** A probe run on 2026-12-18 returned
+
+```text
+sub  repo:pillarsdotnet-1/bobbalisa_public-6:ref:refs/heads/oidc-probe
+iss  https://forgejo.bobbalisa.org/api/actions
+aud  https://forgejo.bobbalisa.org/pillarsdotnet
+alg  RS256, with a kid
+```
+
+so the format in use is the current one, `owner-ownerid/repo-repoid`, whose
+point is that renaming or deleting an owner cannot hand its trust to whoever
+takes the name next. The database agrees for the whole estate: all 56 rows in
+`repo_unit` of the `Actions` type carry no `OIDCSubjectFormat`, which means
+the default, and **not one is on `legacy-forgejo-v15`** - even though
+migration `v16a_add_oidcsubjectformat_actions_unit_config` exists to put
+repositories that already had `Actions` enabled onto exactly that. Reading the
+migration and expecting the legacy format was wrong, and one probe settled it.
+
+One glob therefore covers the estate. Keep reading the claim rather than the
+documentation anyway, because the format is stored per repository and nothing
+stops a later one differing.
+
+The `aud` claim defaults to `AppURL` plus the repository owner and a workflow
+can ask for another: the same probe requested `?audience=openbao` and got
+`"aud": "openbao"`, which is what lets one token be aimed at `OpenBao` and
+another at the forge.
 
 ### `OpenBao` is for the credential this forge cannot mint
 
@@ -277,12 +292,36 @@ point they are retired by hand through Settings then Applications:
 None of the four expires, and one carries `write:user` - the scope that lets a
 leaked token mint more tokens.
 
-Both `Actions` secrets came down from owner-wide to per-repository on
-2026-12-10, and nothing is left at owner level: `REGISTRY_TOKEN` is placed
-individually in 39 repositories and `MIRROR_TOKEN` in 28. A workflow in an
-unrelated repository can no longer read either one. Scopes cannot be narrowed
-after a token is created, so every change here is "create the replacement,
-place it, revoke the original".
+### The 2026-12-10 scoping is gone, and the rotation took it
+
+**Every `Actions` secret on this instance is owner-wide right now.** Read out
+of the database on 2026-12-18, which is the only place that answers this
+honestly:
+
+| secret           | `owner_id` | `repo_id` | created                 |
+| ---------------- | ---------- | --------- | ----------------------- |
+| `MIRROR_TOKEN`   | 1          | 0         | 2026-12-14 13:11:56 EST |
+| `REGISTRY_TOKEN` | 1          | 0         | 2026-12-14 13:12:15 EST |
+| `REPO_READ`      | 1          | 0         | 2026-12-16 22:42:31 EST |
+
+`repo_id = 0` is what owner-wide means, and there are **no rows with a
+`repo_id` at all** - not one of the 39 and 28 per-repository placements
+survives. Those were made on 2026-12-10 and these rows were written on
+2026-12-14, four days later, which dates the loss to the token rotation: the
+replacement value went back in the way the web interface makes easy, at owner
+level, and the per-repository copies went away with the value they held.
+
+So **any workflow in any of this account's repositories can read all three**,
+which is the state the 2026-12-10 work existed to end. `REPO_READ` is a third
+secret this item had never recorded.
+
+That is an argument for the two tracks above rather than for doing 2026-12-10
+again. A placement is undone by the next person in a hurry; a claim rule is
+not a thing you can accidentally paste into the wrong scope, and the track
+that removes the secret entirely cannot regress at all.
+
+Scopes cannot be narrowed after a token is created, so every change here is
+"create the replacement, place it, revoke the original".
 
 ### The 28 repositories the mirror token covers
 
