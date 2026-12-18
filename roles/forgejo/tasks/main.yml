@@ -345,9 +345,9 @@
     # HOLD THE RUNNER'S TASK REQUEST OPEN rather than answering "nothing to
     # do" at once. Same guard and mechanism as the keys above.
     #
-    # This key exists only in a Forgejo carrying patches/forgejo/0002 from the
-    # forgejo packaging repository. Writing it to a forge without that patch
-    # is harmless - Forgejo ignores an unknown key - so the converge does not
+    # This key exists only in a Forgejo built from the pillarsdotnet/forgejo
+    # fork. Writing it to a forge without that change is harmless - Forgejo
+    # ignores an unknown key - so the converge does not
     # need to know which binary is installed, and a host that is upgraded
     # before this runs picks the setting up on the next converge rather than
     # needing one ordered after it.
@@ -383,11 +383,12 @@
         value: "{{ forgejo_fetch_task_wait_timeout }}"
       notify: "Restart Forgejo"
 
-    # GIVE ONE RUNNER FIRST REFUSAL, and let the others take what it cannot.
-    # Same patch and the same "an unpatched Forgejo ignores the key" argument
-    # as the hold above.
+    # GIVE THE PREFERRED RUNNERS FIRST REFUSAL, and let the others take what
+    # they cannot. Same fork and the same "an unpatched Forgejo ignores the
+    # key" argument as the hold above. WHICH runners are preferred is a
+    # number on each runner in the forge's database, not a variable here; see
+    # forgejo_fetch_task_preference_delay in defaults/main.yml.
     - name: "Prove the head start is shorter than the hold"
-      when: "forgejo_preferred_runner_label | length > 0"
       ansible.builtin.assert:
         fail_msg: >-
           forgejo_fetch_task_preference_delay
@@ -395,15 +396,14 @@
           forgejo_fetch_task_wait_timeout
           ({{ forgejo_fetch_task_wait_timeout }}). The forge caps the head
           start at whatever is left of the hold, so a delay at or past it
-          leaves an unpreferred runner querying once as its budget runs out
+          leaves a runner behind another querying once as its budget runs out
           rather than giving way for a moment. Both must be written in whole
           seconds with an "s" suffix so they can be compared here.
         quiet: true
         success_msg: >-
-          a runner without the
-          "{{ forgejo_preferred_runner_label }}" label gives way for
-          {{ forgejo_fetch_task_preference_delay }} of the
-          {{ forgejo_fetch_task_wait_timeout }} hold
+          a runner gives way for {{ forgejo_fetch_task_preference_delay }} of
+          the {{ forgejo_fetch_task_wait_timeout }} hold for each group of
+          runners ahead of it
         that:
           - "forgejo_fetch_task_preference_delay is match('^[0-9]+s?$')"
           - "forgejo_fetch_task_wait_timeout is match('^[0-9]+s?$')"
@@ -412,23 +412,78 @@
             | int
             < forgejo_fetch_task_wait_timeout | regex_replace('s$', '') | int
 
-    - name: "Give one runner first refusal on a job"
+    - name: "Give the preferred runners first refusal on a job"
       when: "forgejo_appini.stat.exists"
-      loop:
-        - option: "FETCH_TASK_PREFERRED_LABEL"
-          value: "{{ forgejo_preferred_runner_label }}"
-        - option: "FETCH_TASK_PREFERENCE_DELAY"
-          value: "{{ forgejo_fetch_task_preference_delay }}"
       community.general.ini_file:
         group: "{{ forgejo_group }}"
         mode: "u=rw,g=r,o="
-        option: "{{ item.option }}"
+        option: "FETCH_TASK_PREFERENCE_DELAY"
         owner: "root"
         path: "{{ forgejo_config_dir }}/app.ini"
         section: "actions"
-        value: "{{ item.value }}"
-      loop_control:
-        label: "{{ item.option }}={{ item.value }}"
+        value: "{{ forgejo_fetch_task_preference_delay }}"
+      notify: "Restart Forgejo"
+
+    # WHICH DISPATCH KEYS THE INSTALLED BINARY KNOWS, read from the binary
+    # itself. Both keys reach the executable as Go struct tags, so a plain
+    # grep finds them, and their absence is the only visible difference
+    # between the fork and a stock package: an unpatched Forgejo starts,
+    # serves everything, ignores the keys above and runs jobs on whichever
+    # runner asks first.
+    #
+    # Read-only, so check_mode: false to make a --check run perform the check
+    # rather than skip it and report rc 0 - a skipped command reports success,
+    # which would read here as "the key is present".
+    - name: "Read the dispatch settings out of the installed binary"
+      ansible.builtin.command:
+        argv: ["grep", "-c", "--", "{{ item }}", "{{ forgejo_binary }}"]
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      loop:
+        - "FETCH_TASK_PREFERENCE_DELAY"
+        - "FETCH_TASK_PREFERRED_LABEL"
+      register: "forgejo_dispatch_keys"
+
+    - name: "Refuse a build that dispatches jobs by coin toss"
+      ansible.builtin.assert:
+        fail_msg: >-
+          {{ forgejo_binary }} does not carry FETCH_TASK_PREFERENCE_DELAY, so
+          an upgrade has crossed to a forgejo package built without the
+          dispatch changes. The keys written above are inert on it: every
+          eligible runner races for every job and a runner's order on the
+          page does nothing. Check which apt source supplied it, and see
+          ~/src/forgejo/forgejo for the fork that carries them.
+        quiet: true
+        success_msg: >-
+          the installed binary knows FETCH_TASK_PREFERENCE_DELAY
+        that:
+          - "forgejo_dispatch_keys.results[0].rc == 0"
+
+    # A HOST UPGRADED IN PLACE STILL CARRIES THE OLD KEY, which the fork no
+    # longer reads. Leaving it would be a line of configuration that looks
+    # like it decides which runner wins and does not, which is worse than no
+    # line at all. Removed rather than commented out, because an INI comment
+    # reads as "set this back" and this one cannot be set back.
+    #
+    # GATED ON THE BINARY, not on a version number, so the order this lands in
+    # does not matter: converge before the upgrade and the old binary still
+    # has the key, so it is left alone and the label still decides; converge
+    # after and the key is gone from the binary and cleared from app.ini. The
+    # window where the configuration says one thing and the binary does
+    # another never opens.
+    - name: "Drop the preferred-label key the order replaced"
+      when:
+        - "forgejo_appini.stat.exists"
+        - "forgejo_dispatch_keys.results[1].rc != 0"
+      community.general.ini_file:
+        group: "{{ forgejo_group }}"
+        mode: "u=rw,g=r,o="
+        option: "FETCH_TASK_PREFERRED_LABEL"
+        owner: "root"
+        path: "{{ forgejo_config_dir }}/app.ini"
+        section: "actions"
+        state: "absent"
       notify: "Restart Forgejo"
 
     # LET A LONG JOB OUTLIVE THE FORGE'S OWN CLEANUP. Forgejo cancels a task

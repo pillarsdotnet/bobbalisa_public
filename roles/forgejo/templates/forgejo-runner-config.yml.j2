@@ -68,15 +68,16 @@ runner:
   # access log, all of them a 200 saying there was nothing to do. At 10s it
   # is 8640 a day, and a job waits up to 8s longer to start.
   #
-  # SINCE 2026-12-05 THIS IS THE FALLBACK, not the mechanism: the forge runs
-  # patches/forgejo/0002, which holds the request open and answers as soon as
-  # a job exists, so the interval governs only how soon the runner asks again
-  # after a hold expires. It still matters - an upstream bump that drops the
-  # patch leaves this as the only way a job is ever noticed.
+  # SINCE 2026-12-05 THIS IS THE FALLBACK, not the mechanism: the forge is
+  # built from the pillarsdotnet/forgejo fork, which holds the request open
+  # and answers as soon as a job exists, so the interval governs only how soon
+  # the runner asks again after a hold expires. It still matters - an upstream
+  # bump that loses that commit leaves this as the only way a job is ever
+  # noticed.
   #
   # Upstream's tracking issue is forgejo/forgejo#3998, open since 2024; the
   # one attempt at long polling, PR #3217, was closed unmerged in June 2024
-  # and its branch deleted. The patch finishes that work.
+  # and its branch deleted. The fork finishes that work.
   fetch_interval: "{{ forgejo_runner_fetch_interval }}"
   report_interval: "1s"
   # Empty means "use what .runner carries", which is what registration wrote

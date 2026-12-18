@@ -438,25 +438,31 @@ conflicts on every upstream bump. Two better options:
 
 ## Three things found while adding runner preference on 2026-12-17
 
-### Nothing proves `patches/forgejo/0002` survived a rebuild
+### Nothing proves the fork's dispatch changes survived a rebuild
 
 `debian/rules` overrides `dh_auto_test` with nothing, deliberately: upstream's
 suite needs a database, fixtures and a git identity. What stands in its place
-is `debian/mldsa-check`, and that proves patch `0001` only. Patch `0002` now
-carries two features - the long-poll hold and the runner preference - and a
-build that silently lost it produces a package that installs, starts, serves
-everything and passes every check in the file.
+is `debian/mldsa-check`, and that proves the `ssh-mldsa44-ed25519` commit only.
+A build that checked out the wrong commit, or an upstream rebase that dropped
+the other two, produces a package that installs, starts, serves everything and
+passes every check in the file.
 
 The failure is quiet in both directions. Without the hold, jobs still run;
 they just wait for the next poll. Without the preference, jobs still run; they
 just land on the wrong host. Neither shows up as an error anywhere.
 
-A check in the shape of `mldsa-check` would close it: the patch adds three
-`INI` keys, so asserting the built binary contains `FETCH_TASK_WAIT_TIMEOUT`,
-`FETCH_TASK_PREFERRED_LABEL` and `FETCH_TASK_PREFERENCE_DELAY` costs one
-`grep` over the binary and catches a dropped patch at build time instead of
-weeks later. That is exactly the check used by hand to confirm the upgrade on
+A check in the shape of `mldsa-check` would close it: the two commits add two
+`INI` keys between them, so asserting the built binary contains
+`FETCH_TASK_WAIT_TIMEOUT` and `FETCH_TASK_PREFERENCE_DELAY` costs one `grep`
+over the binary and catches a lost change at build time instead of weeks
+later. That is exactly the check used by hand to confirm the upgrade on
 2026-12-17, which is the argument for making it part of the build.
+
+The runner order needs a second kind of check, because it is schema rather
+than configuration: `forgejo_migration` must hold
+`v17z_add-action-runner-sort-order` after the upgrade, and `action_runner`
+must have a `sort_order` column. A package built without the migration starts
+cleanly and silently ignores every order on the page.
 
 ### The `sccache` backend on `acermagic` refuses connections
 
@@ -478,8 +484,10 @@ closed on an unreachable cache is worse than no cache.
 live one - and `racknerd`, `id` 2, has not been seen since 2026-12-06 and is
 not a runner host any more.
 
-Harmless today, because a runner that never asks for work never gets any. It
-is worth clearing anyway: the stale rows make the runner list misreport what
-the estate has, and `acermagic`'s stale
+Harmless today, because a runner that never asks for work never gets any, and
+the runner order counts only the runners that are online, so a dead row at
+order 0 holds nothing back. It is worth clearing anyway: the stale rows make
+the runner list misreport what the estate has, they now carry an order column
+nobody will maintain, and `acermagic`'s stale
 `forgejo_runner_token_host: "racknerd"` is the same leftover seen from the
 other side.
