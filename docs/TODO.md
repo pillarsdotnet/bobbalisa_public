@@ -1,7 +1,9 @@
 # TODO
 
 Work that is planned, understood, and waiting on something this repository
-cannot do by itself - a reboot, a hardware change, an upstream release.
+cannot do by itself - a reboot, a hardware change, an upstream release. A
+section headed `Done` is finished; one headed `Closed` was dropped on purpose,
+with the reason kept so it is not reopened by accident.
 
 ## Done: the VPS resolves through its own upstream, proved by a cold boot
 
@@ -131,30 +133,26 @@ original by `sha256sum` says "different" on two files that agree. The digest
 has also not changed since 2026-11-30, which is the real statement that nobody
 has edited the library.
 
-## Enrol a `WebAuthn` second factor on the forge account
+## Closed: one `WebAuthn` credential is enough, root on the host being the recovery path
 
-Needs a person at a browser with the authenticator present, which is why it is
-here: a credential is created by the browser talking to the device, so there is
-no `API` call and nothing `Ansible` can converge. `TOTP` was enrolled on
-2026-12-10 and closes the gap that mattered; this is the increment on top.
+Dropped on 2026-12-18 by decision rather than finished, and recorded here so
+it is not raised again.
 
-**No separate hardware key is required.** The enrolment page's wording implies
-a `USB` dongle, but a _platform_ authenticator counts: the `TPM` or fingerprint
-reader in this workstation through `Chrome`, or a phone registered as a
-passkey. A discrete key is worth having as the second credential, because a
-platform authenticator is lost with the machine that holds it.
+**The credential that mattered is enrolled.** `TOTP` went on 2026-12-10 and a
+`1Password` passkey on 2026-12-18, exercised the same day through a sign-out
+and a sign-in. That closes the phishing gap: a `TOTP` code can be asked for by
+a convincing page and relayed to the real one inside its thirty-second window,
+while a `WebAuthn` credential is bound to the origin that created it and signs
+nothing for a page that only looks right. The `HashiCorp` compromise of
+2026-12-05 ran entirely on valid credentials, which is why that gap was worth
+shutting.
 
-Register at least two credentials. One is a single point of failure, and the
-recovery path for a locked-out account on a self-hosted forge is a shell on the
-host that serves it.
-
-### Why it matters here even with `TOTP` enrolled
-
-The `HashiCorp` compromise of 2026-12-05 ran entirely on valid credentials,
-so the credential is the thing left to harden. A `TOTP` code can be asked for
-by a convincing page and relayed to the real one inside its thirty-second
-window; a `WebAuthn` credential is bound to the origin that created it, and
-signs nothing for a page that only looks right.
+**What remained was a second credential, and its only argument was lockout.**
+This item treated a shell on the forge host as the bad outcome - the thing a
+spare authenticator exists to avoid. It is not: root on that host is ordinary
+access here, and the database can be edited directly from it. So losing the
+one authenticator costs an inconvenience, not the account, and a second
+credential buys redundancy against something already redundant.
 
 ## Finish least-privilege scoping on the forge's `API` tokens
 
