@@ -27,8 +27,11 @@ mkdir -p "$stage"
 # and checked before it runs.
 tarball="trivy_${version}_Linux-64bit.tar.gz"
 # DOWNLOADED TO /tmp AND THEN MOVED, which looks like a detour and is not.
-# bobse16 confines /usr/bin/curl with an apparmor profile in enforce mode -
-# the other hosts carry none - that permits writes to @{HOME} and /tmp only.
+# Every host confines /usr/bin/curl with an apparmor profile that permits
+# writes to @{HOME} and /tmp only - enforced on bobse16, and soaking in
+# complain mode elsewhere until the denials say it is safe to promote. See
+# roles/apparmor. Complain mode logs instead of blocking, so this staging is
+# what keeps the script working on the day a host is promoted.
 # Worse, this directory's parent is 0750 forgejo-runner, so even as root curl
 # needs CAP_DAC_READ_SEARCH and CAP_DAC_OVERRIDE to reach it, and the profile
 # denies both. The symptom is a clean HTTP 200 followed by a 0-byte file and

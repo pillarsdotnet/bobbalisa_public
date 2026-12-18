@@ -31,6 +31,11 @@
     # Must follow "sources", which installs docker.io. A no-op on every host
     # that does not set docker_daemon_config; see roles/docker/defaults.
     - "docker"
+    # Tagged so a profile can be promoted out of complain mode, or backed out
+    # again, without converging the rest of the host: the whole point of the
+    # complain-then-enforce soak is being able to move one profile at a time.
+    - role: "apparmor"
+      tags: ["apparmor", "security"]
     # - "kubernetes"
     # Off for every host but the one that asked for it; see
     # roles/diagnostics/defaults/main.yml. Tagged for the same reason

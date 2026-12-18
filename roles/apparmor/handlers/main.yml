@@ -1,0 +1,9 @@
+---
+# "reload" rather than "restart": the systemd unit's reload reparses
+# everything under /etc/apparmor.d and replaces the loaded profiles in place.
+# A restart would briefly unload them, which is a window with the confinement
+# off rather than a safer operation.
+- name: "Reload the AppArmor profiles"
+  ansible.builtin.systemd_service:
+    name: "apparmor"
+    state: "reloaded"

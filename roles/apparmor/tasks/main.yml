@@ -1,0 +1,162 @@
+---
+# See defaults/main.yml for why this is an allowlist rather than a sweep of
+# the whole extra-profiles directory.
+- name: "Confine a few more programs with AppArmor"
+  when: >-
+    apparmor_extra_profiles | length > 0
+    or apparmor_absent_profiles | length > 0
+  block:
+
+    - name: "Refuse a complain entry for a profile this host does not carry"
+      ansible.builtin.assert:
+        that:
+          - "apparmor_complain_profiles | difference(apparmor_extra_profiles) | length == 0"
+        fail_msg: >-
+          apparmor_complain_profiles names
+          {{ apparmor_complain_profiles | difference(apparmor_extra_profiles) | join(', ') }},
+          which apparmor_extra_profiles does not activate. A force-complain
+          symlink for a profile that is not loaded does nothing at all, so
+          this is a typo rather than a weaker setting.
+        quiet: true
+
+    - name: "Refuse to activate and remove the same profile"
+      ansible.builtin.assert:
+        that:
+          - "apparmor_extra_profiles | intersect(apparmor_absent_profiles) | length == 0"
+        fail_msg: >-
+          {{ apparmor_extra_profiles | intersect(apparmor_absent_profiles) | join(', ') }}
+          appears in both apparmor_extra_profiles and
+          apparmor_absent_profiles. The two tasks would fight on every run.
+        quiet: true
+
+    - name: "Install the package that ships the extra profiles"
+      when: "apparmor_extra_profiles | length > 0"
+      ansible.builtin.apt:
+        name: "apparmor-profiles"
+        state: "present"
+
+    - name: "Look at what is already in place for each named profile"
+      ansible.builtin.stat:
+        path: "{{ apparmor_extra_profiles_dir }}/{{ item }}"
+      loop: "{{ apparmor_extra_profiles }}"
+      register: "apparmor_sources"
+
+    - name: "Require every named profile to exist in the packaged set"
+      ansible.builtin.assert:
+        that:
+          - "item.stat.exists"
+        fail_msg: >-
+          {{ apparmor_extra_profiles_dir }}/{{ item.item }} does not exist.
+          Profiles are named bare - "curl", not a path and not
+          "usr.bin.curl" - and the name has to match a file the
+          apparmor-profiles package ships.
+        quiet: true
+      loop: "{{ apparmor_sources.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # The hazard this guards against is specific and easy to miss: the
+    # apparmor-profiles package ships SOME names into both directories, with
+    # different contents. /etc/apparmor.d/firefox and
+    # extra-profiles/firefox are not the same file, and the one in /etc is
+    # the mature one. Replacing it with a symlink to the other would
+    # downgrade a profile while looking like an activation.
+    - name: "Find out whether dpkg already owns the target"
+      ansible.builtin.command:
+        argv: ["dpkg-query", "-S", "{{ apparmor_profiles_dir }}/{{ item }}"]
+      loop: "{{ apparmor_extra_profiles }}"
+      register: "apparmor_owners"
+      changed_when: false
+      failed_when: false
+      # Reads and reports; it changes nothing. Without this it is skipped
+      # under --check and returns rc 0, which the assert below would read as
+      # "dpkg owns this" and refuse every profile on the list.
+      check_mode: false
+
+    - name: "Refuse to shadow a profile a package already owns"
+      ansible.builtin.assert:
+        that:
+          - "item.rc != 0"
+        fail_msg: >-
+          {{ apparmor_profiles_dir }}/{{ item.item }} is owned by
+          {{ (item.stdout | default(': ?')).split(':')[0] }}, which ships its
+          own copy there as well as in the extra-profiles directory. Those
+          two files differ, and the packaged one in {{ apparmor_profiles_dir }}
+          is the maintained one. Activating this name would replace a mature
+          profile with a less mature one.
+        quiet: true
+      loop: "{{ apparmor_owners.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # A symlink, never a copy. A copy is how /etc/apparmor.d/curl came to be
+    # an abi 4.0 profile on a host whose package had moved to abi 5.0 - it
+    # drifted silently for sixteen months because nothing compared them
+    # again. A symlink cannot drift, and "ls -la" shows where it came from.
+    - name: "Activate each profile as a symlink to the packaged file"
+      ansible.builtin.file:
+        src: "{{ apparmor_extra_profiles_dir }}/{{ item }}"
+        dest: "{{ apparmor_profiles_dir }}/{{ item }}"
+        state: "link"
+        force: true
+        owner: "root"
+        group: "root"
+      loop: "{{ apparmor_extra_profiles }}"
+      notify: "Reload the AppArmor profiles"
+
+    - name: "Keep the force-complain directory, which sets complain mode"
+      when: "apparmor_complain_profiles | length > 0"
+      ansible.builtin.file:
+        path: "{{ apparmor_profiles_dir }}/force-complain"
+        state: "directory"
+        owner: "root"
+        group: "root"
+        mode: "0755"
+
+    - name: "Hold the named profiles in complain mode"
+      ansible.builtin.file:
+        src: "{{ apparmor_profiles_dir }}/{{ item }}"
+        dest: "{{ apparmor_profiles_dir }}/force-complain/{{ item }}"
+        state: "link"
+        force: true
+        owner: "root"
+        group: "root"
+      loop: "{{ apparmor_complain_profiles }}"
+      notify: "Reload the AppArmor profiles"
+
+    - name: "Enforce the profiles no longer listed as complain"
+      ansible.builtin.file:
+        path: "{{ apparmor_profiles_dir }}/force-complain/{{ item }}"
+        state: "absent"
+      loop: "{{ apparmor_extra_profiles | difference(apparmor_complain_profiles) }}"
+      notify: "Reload the AppArmor profiles"
+
+    # Unload before delete. The kernel holds a profile it has already loaded
+    # whether or not the file is still there, so deleting the file alone
+    # leaves it enforcing until the host reboots.
+    - name: "See which profiles to remove are still present"
+      ansible.builtin.stat:
+        path: "{{ apparmor_profiles_dir }}/{{ item }}"
+      loop: "{{ apparmor_absent_profiles }}"
+      register: "apparmor_doomed"
+
+    - name: "Unload each one from the kernel"
+      ansible.builtin.command:
+        argv: ["apparmor_parser", "-R", "{{ apparmor_profiles_dir }}/{{ item.item }}"]
+      loop: "{{ apparmor_doomed.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: "item.stat.exists"
+      changed_when: true
+
+    - name: "Delete the profile this host should not carry"
+      ansible.builtin.file:
+        path: "{{ apparmor_profiles_dir }}/{{ item }}"
+        state: "absent"
+      loop: "{{ apparmor_absent_profiles }}"
+
+    - name: "Drop any force-complain symlink left behind by a removed profile"
+      ansible.builtin.file:
+        path: "{{ apparmor_profiles_dir }}/force-complain/{{ item }}"
+        state: "absent"
+      loop: "{{ apparmor_absent_profiles }}"

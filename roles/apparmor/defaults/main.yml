@@ -1,0 +1,51 @@
+---
+# Profiles from /usr/share/apparmor/extra-profiles to activate on this host,
+# named bare: "curl", not "/etc/apparmor.d/curl".
+#
+# Empty here, and the role is a no-op on a host that leaves it empty.
+#
+# AN ALLOWLIST, NOT "COPY THEM ALL". The README in that directory is blunt
+# about what lives there: the profiles "are not turned on by default because
+# they are not as mature as the profiles in /etc/apparmor.d", and in some
+# cases "any benefit provided by the profile is much less than the potential
+# for causing problems". It prescribes a soak - copy, aa-complain, exercise
+# the program, aa-logprof, and only then aa-enforce. Enforcing all 138 on
+# every host would invert that completely.
+#
+# Only 23 of the 138 confine a binary that exists on these hosts; the rest -
+# postfix, dovecot, acroread, skype, RealPlayer - filter themselves out by
+# having nothing to attach to. Most of the 23 are still a bad trade:
+#
+#   usr.sbin.sshd            a wrong profile locks every host out at once
+#   unshare-userns-restrict  docker runs here, and
+#                            kernel.apparmor_restrict_unprivileged_userns is
+#                            already 1, so the clamp exists without it
+#   tar, socat, logrotate    all legitimately touch arbitrary paths, and
+#                            logrotate runs postrotate scripts as root
+#   free, netstat, zgrep,    negligible attack surface
+#     apropos
+#   passwd, useradd,         PAM and NSS interactions, little payoff
+#     userdel
+#
+# What is left is a program that parses untrusted input and has somewhere to
+# go wrong. See apparmor_profiles_default below for the two that qualify.
+apparmor_extra_profiles: []
+
+# Of those, the ones to run in complain mode: logged, never blocked. A
+# symlink under /etc/apparmor.d/force-complain does this, so the profile
+# itself is untouched and stays a symlink to the packaged file.
+#
+# This is where a profile starts, not where it stays. Soak it, read the
+# denials with "journalctl -k | grep DENIED", and promote it by deleting its
+# entry here.
+apparmor_complain_profiles: []
+
+# Profiles to take off this host entirely: unloaded from the kernel with
+# apparmor_parser -R, then deleted. Deleting the file alone is not enough -
+# the kernel keeps enforcing a profile whose file has gone until something
+# removes it or the host reboots.
+apparmor_absent_profiles: []
+
+# Where the two directories are. Here so a test can point them elsewhere.
+apparmor_extra_profiles_dir: "/usr/share/apparmor/extra-profiles"
+apparmor_profiles_dir: "/etc/apparmor.d"
