@@ -713,6 +713,13 @@
   when: "not (forgejo_enabled | bool and forgejo_db_snapshot_enabled | bool)"
   ansible.builtin.import_tasks: "db-snapshot-absent.yml"
 
+# Last, because it flushes the handlers: the migration it checks for runs when
+# Forgejo starts, so the check has to come after any restart this converge
+# earned. See the head of the file it imports.
+- name: "Prove this instance can honour a runner order"
+  when: "forgejo_enabled | bool and forgejo_require_runner_order | bool"
+  ansible.builtin.import_tasks: "runner-order-check.yml"
+
 # Gated on forgejo_enabled as well: the page reads THIS host's database, so a
 # runner-only host has no jobs of its own to show.
 - name: "Serve an instance-wide view of running action jobs"

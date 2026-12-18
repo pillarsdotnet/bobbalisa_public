@@ -1,0 +1,63 @@
+---
+# Prove this instance can honour a runner order, by reading the schema rather
+# than the binary. See forgejo_require_runner_order in defaults/main.yml for
+# why a version string and a grep over the binary both miss the case that
+# matters.
+#
+# AFTER THE HANDLERS, deliberately. The migration runs when Forgejo starts, so
+# on the converge that installs a new package the restart is still pending when
+# the role's tasks finish. Checking before it would read the schema the OLD
+# binary left and call a fresh instance healthy. flush_handlers here costs a
+# restart that was going to happen anyway, a few seconds earlier.
+- name: "Restart Forgejo now, so the migration has run before it is checked"
+  ansible.builtin.meta: "flush_handlers"
+
+# Read-only, and safe against the running instance: mode=ro with WAL means
+# this never blocks Forgejo and Forgejo never blocks this, the same contract
+# the jobs-page snapshot uses.
+#
+# check_mode: false for the same reason as "Read back what was installed" -- a
+# read changes nothing, and skipping it leaves the assert below with no
+# stdout, failing --check on a host that is perfectly healthy.
+#
+# SINGLE QUOTES AROUND EVERY STRING. Double quotes are identifiers in SQLite,
+# so 'sort_order' quoted the other way is read as a column name and the query
+# dies with "no such column".
+- name: "Read the runner-order schema back out of the database"
+  ansible.builtin.command:
+    argv:
+      - "sqlite3"
+      - "-readonly"
+      - "file:{{ forgejo_home }}/data/forgejo.db?mode=ro"
+      - >-
+        select
+          (select count(*) from forgejo_migration
+             where id = '{{ forgejo_runner_order_migration }}')
+          || ' ' ||
+          (select count(*) from pragma_table_info('action_runner')
+             where name = 'sort_order');
+  become: true
+  become_user: "{{ forgejo_user }}"
+  changed_when: false
+  check_mode: false
+  register: "forgejo_runner_order_schema"
+
+- name: "Refuse an instance that cannot honour a runner order"
+  ansible.builtin.assert:
+    fail_msg: >-
+      {{ forgejo_home }}/data/forgejo.db reports
+      "{{ forgejo_runner_order_schema.stdout | trim }}" for
+      "{{ forgejo_runner_order_migration }} present" and "sort_order present",
+      and both must be 1. A zero on the left with a one on the right means the
+      column was added by hand; a one on the left with a zero on the right
+      means the migration recorded itself without finishing. Two zeros means
+      this build never carried the migration, so every order set on
+      /user/settings/actions/runners is accepted and ignored. Check which apt
+      source supplied the forgejo package, and see ~/src/forgejo/forgejo for
+      the packaging that builds a patched one.
+    quiet: true
+    success_msg: >-
+      {{ forgejo_runner_order_migration }} has run and action_runner.sort_order
+      exists
+    that:
+      - "forgejo_runner_order_schema.stdout | trim == '1 1'"

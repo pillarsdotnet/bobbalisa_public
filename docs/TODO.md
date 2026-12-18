@@ -712,86 +712,42 @@ down with it. `golangci-lint` is the first to hit this and is skipped there in
 from now on needs the same entry until this is fixed**, and each one is a line
 that has to be remembered.
 
-## Three things found while adding runner preference on 2026-12-17
+## Done: the three things found while adding runner preference
 
-### Nothing proves the runner-order MIGRATION survived a rebuild
+**All three are closed as of 2026-12-18.** What is kept here is the part worth
+not rediscovering.
 
-Half of this closed on 2026-12-18. `debian/rules` in `forgejo-debian` now
-greps the built binary for `FETCH_TASK_PREFERENCE_DELAY`, beside the
-`FORGEJO_VERSION` and `mldsa-check` assertions it already made, so a build
-that fetched the wrong commit or a rebase that dropped the dispatch commits
-fails at build time rather than weeks later. `FORGEJO_VERSION` could not stand
-in for it: that string is built from the `upstream` line in
-`debian/upstream-fork`, so it names the release the fork branches from and
-reads the same against a fork that has lost every commit on top of it.
+**`sccache` fails closed, and the knob that looks like the fix is not one.**
+With its store pointed at a dead address, `sccache gcc -c t.c` exits 2 and
+writes no object file; `SCCACHE_IGNORE_SERVER_IO_ERROR=1` changes nothing,
+because it concerns the client's socket to its own daemon rather than the
+store. The same compile through `/usr/lib/ccache/gcc` exits 0 and produces an
+object, and a `cgo` build with the store dead succeeds with the launcher and
+produces no binary at all with `sccache` in `CC`. So `CC` and `CXX` now name
+the launcher `ccache` installs, which also fixes the thing that made setting them a trade:
+one path rather than a command with an argument is what `cmake` accepts --
+configure fails with the old value and succeeds with the new one. The split is
+one tool per language now, `ccache` for C and C++, `sccache` for `rustc`.
 
-**The schema is the half still open, and it is a different kind of check.**
-`forgejo_migration` must hold `v17z_add-action-runner-sort-order` after the
-upgrade, and `action_runner` must have a `sort_order` column. A `grep` over a
-binary cannot see either: the migration is registered from its own file's
-`init()`, so a build that lost the file still carries every string the
-dispatch code does. A package built without it starts cleanly and silently
-ignores every order on the page.
+**A runner order cannot be checked from the binary, so the role reads the
+schema.** `roles/forgejo` asserts on every converge that
+`forgejo_migration` holds `v17z_add-action-runner-sort-order` and that
+`action_runner` has `sort_order`, after a `flush_handlers` so the migration has
+run. Both halves, because they can disagree. The case it exists for is quiet:
+a build that lost the migration file still reports the same version and still
+carries every string the dispatch code does, and on a database that has not
+migrated it starts cleanly, accepts an order on the page and ignores it.
+On a database that HAS migrated the same build at least fails loudly, since
+`forgejo_migrations.Migrate` refuses to start against a migration the binary
+does not register -- which is also why going back to a stock `Forgejo` needs
+that row deleted first.
 
-Both were confirmed by hand on 2026-12-18 after the `mldsa3` upgrade -- the
-log line `Migration[v17z_add-action-runner-sort-order]`, the row in
-`forgejo_migration`, and `sort_order INTEGER NOT NULL DEFAULT 0` in
-`pragma_table_info` -- which is the argument for making it a task in
-`roles/forgejo` rather than a thing somebody remembers to look at. It belongs
-beside the `mldsa` version assertion there, which already runs on every
-converge and already reads the installed binary before writing the unit.
-
-**It is also the one thing in this package that cannot be rolled back
-quietly.** `forgejo_migrations.Migrate` refuses to start against a database
-holding a migration the binary does not register, so going back to a stock
-`Forgejo`, or to any revision before `mldsa3`, needs the row deleted first. The
-migration file names the statement.
-
-### A compiler wrapper that fails closed on an unreachable cache
-
-Closed on 2026-12-18 as to `acermagic`: nothing was wrong there. The store
-moved to `homelab` with the runner on 2026-12-12, `acermagic` tore its own
-`nginx` server block down cleanly, and
-`/etc/profile.d/50-compiler-cache.sh` on `bobse16` has
-pointed at `http://homelab:8088` ever since. What failed on 2026-12-17 was a
-login session older than that file - the stale endpoint was in one process's
-inherited environment, not on disk anywhere. The file's own header says a
-change needs a new session; it was right.
-
-What that episode did show stands, and is not fixed: `sccache` treats a store
-that refuses its startup probe as fatal, and `CC` here is a wrapper, so an
-unreachable cache fails every `cgo` compile outright rather than degrading to
-a miss. `ccache` on 8089 degrades properly; `sccache` on 8088 does not. One
-unreachable host, one expired `DNS` record or one restart of the serving
-`nginx` takes the toolchain with it. `SCCACHE_MULTILEVEL_CHAIN` or dropping
-the `CC` and `CXX` wrappers - leaving `RUSTC_WRAPPER`, which `cargo` handles -
-are both ways out, and neither has been measured.
-
-### `eksctl` on `racknerd` is 152 MB nobody installed
-
-Found on 2026-12-18 while correcting `acermagic`'s token host, which named
-`racknerd` from when the forge lived on the VPS. The forge left on 2026-12-12
-taking `/var/lib/forgejo` with it, so the token command had nothing to read
-there; the setting now names `homelab`, and nothing had read it since the
-runner registered on 2026-12-05.
-
-Looking for the forge on `racknerd` turned up two copies of it in
-`/usr/local/bin`, root-owned and disclaimed by `dpkg -S`: the live one at
-`17.0.0+gitea-1.22.0.mldsa-pq1` and a dated `.bak` beside it, 244 MB of
-hand-installed binary that no upgrade would ever have reached, on the only
-host of the four with a public address. The `forgejo` deb has been installed
-there since 2026-12-05 and the unit already pointed at `/usr/bin/forgejo`, so
-both were deleted rather than migrated.
-
-What is left in that directory is `eksctl`, 152 MB from 2026-08-14 with no
-package and no role. `dmarc-summary`, `docker-credential-noop` and
-`openbao-generate-root-token` beside it are written by `roles/mail`,
-`roles/forgejo` and `roles/openbao`, so those are owned; `eksctl` is not.
-There is also an `openbao-generate-root-token~` editor backup, which says
-that script was edited in place on the host at some point rather than only
-through the role.
-
-The two dead runner rows that used to sit beside this are gone: `homelab`
-`id` 1 was deleted on 2026-12-05 and `racknerd` `id` 2 on 2026-12-13, both
-with the placeholder UUID that `DeleteRunner` writes over the real one, so
-`action_runner` now holds three live rows for three machines.
+**`/usr/local/bin` on the VPS is three role-written scripts and nothing else.**
+`eksctl` is gone, 146 MB from 2026-08-14 that no unit, cron, `profile.d` entry
+or file under `/root` referenced. The `openbao-generate-root-token~` editor
+backup went with it. So did `__pycache__`, and that one had a cause rather than
+a history: `roles/mail` checked the `dmarc-summary` template with
+`python3 -m py_compile`, which wrote root-owned bytecode into a directory of
+executables on every converge, for a file that is run as a script and never
+imported. The check now compiles in memory, which raises the same
+`SyntaxError` and writes nothing.

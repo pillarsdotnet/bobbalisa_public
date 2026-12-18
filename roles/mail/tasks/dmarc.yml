@@ -33,6 +33,17 @@
   # Cheap, and it runs every converge: a template that renders to broken
   # Python fails here rather than the first time somebody reaches for it,
   # which will be the day they are trying to read a report in a hurry.
+  #
+  # NOT "python3 -m py_compile", which was here until 2026-12-18 and left
+  # /usr/local/bin/__pycache__/dmarc-summary.cpython-NNN.pyc behind on every
+  # converge: root-owned bytecode in a directory of executables, belonging to
+  # no package, which nothing ever reads back because the file is run as a
+  # script and not imported. compile() raises the same SyntaxError and writes
+  # nothing. argv rather than cmd, so the quoting survives.
   ansible.builtin.command:
-    cmd: "python3 -m py_compile /usr/local/bin/dmarc-summary"
+    argv:
+      - "python3"
+      - "-c"
+      - "import sys; compile(open(sys.argv[1]).read(), sys.argv[1], 'exec')"
+      - "/usr/local/bin/dmarc-summary"
   changed_when: false

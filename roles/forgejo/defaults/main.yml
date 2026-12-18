@@ -37,6 +37,29 @@ forgejo_binary: "/usr/bin/forgejo"
 # the only symptom is that the post-quantum key stops working.
 forgejo_require_mldsa: true
 
+# The second thing a patched build carries, and the one a version string
+# cannot show. The fork adds a sort_order column to action_runner and the
+# migration that creates it, which is what makes the runner order on
+# /user/settings/actions/runners mean anything.
+#
+# WHY A VERSION CHECK IS NOT ENOUGH, and why debian/rules grepping the binary
+# is not either. The migration is registered from its own file's init(), so a
+# build that lost the file still carries every string the dispatch code does
+# and still reports the same version. On a database that has already migrated
+# such a build at least fails loudly - forgejo_migrations.Migrate refuses to
+# start against a database holding a migration the binary does not register.
+# The silent case is a database that has NOT migrated: a fresh install from a
+# build without the file, or a restore from a dump taken before 2026-12-18.
+# That instance starts cleanly, serves everything, accepts an order on the
+# page and ignores it when dispatching, with nothing in any log.
+#
+# So this reads the schema rather than the binary. Both halves are checked,
+# because they can disagree: the row without the column means a migration
+# that ran and did not finish, and the column without the row means somebody
+# added it by hand.
+forgejo_require_runner_order: true
+forgejo_runner_order_migration: "v17z_add-action-runner-sort-order"
+
 # Matches the home server's layout so a restored instance finds its own paths. The
 # account is a system account with a real shell, because git-over-ssh runs
 # commands as it.
