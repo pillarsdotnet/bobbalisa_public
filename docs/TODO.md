@@ -330,13 +330,36 @@ which matters more than it looks: `build-check` publishes with
 `Basic`, so **the upload script needs no change at all**. Only where the
 value comes from changes.
 
-What is left is the rollout. Each publishing workflow gains
-`enable-openid-connect: true` on its job and replaces
-`REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}` with a fetch of the job's own
-token. One caution for a long build: the token's lifetime is an hour, measured
-from the probe's `exp` minus `iat`, so it should be fetched close to the
-upload rather than at the top of a job that runs `lintian` and `autopkgtest`
-first.
+### The rollout is done; the secret can go once the runs are green
+
+76 files across 40 repositories, 2026-12-18. Every publishing workflow gained
+`enable-openid-connect: true` on its job and lost
+`REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}`; every upload script gained a
+`registry_token` function and now spends `$(registry_token)` where it spent
+`$REGISTRY_TOKEN`.
+
+**The function is called at the point of use, and that is the whole design.**
+An id token lives one hour. The upload happens after the build and every
+check in front of it, and the `nodejs` package has taken **2h56m** to reach
+that line - `uv-debian` peaks at 46 minutes. A token fetched at the top of a
+job would have worked for most packages and expired for the slowest, which is
+the worst way for a credential to fail. Minting per upload costs one fast call
+to the forge. `REGISTRY_TOKEN` still wins when set, so running a script by
+hand with a personal token is unchanged.
+
+Proved on `uv-debian` before the sweep: both matrix legs green, and
+`already present: uv_0.13.13-3_amd64.deb` on `resolute` and on `stonking` -
+a 409, so the credential was accepted, `write:package` was granted, and
+nothing was republished.
+
+Five repositories were deliberately left alone: `anki-debian`,
+`apt-xapian-index`, `epub-shrink`, `forgejo-runner-debian` and
+`python-mashumaro` carry an upload script, but no workflow of theirs wires
+the secret, so there is nothing there to convert yet.
+
+**`REGISTRY_TOKEN` is still owner-wide and must not be deleted until the
+converted workflows have each run once.** Until then it is the only thing
+holding up any repository whose conversion is wrong.
 
 ### `OpenBao` is for the credential this forge cannot mint
 
