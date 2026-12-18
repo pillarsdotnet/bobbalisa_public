@@ -477,17 +477,16 @@ Measured 2026-12-17 while running the `Forgejo` test suite, worked around with
 service comes back or the wrappers go away; a compiler wrapper that fails
 closed on an unreachable cache is worse than no cache.
 
-### Two dead runner registrations are still in the database
+### `acermagic` still mints its registration token on `racknerd`
 
-`action_runner` holds five rows for three machines. `homelab` appears twice -
-`id` 1 on `v13.2.0` last seen 2026-11-25, and `id` 4 on `v13.3.0` which is the
-live one - and `racknerd`, `id` 2, has not been seen since 2026-12-06 and is
-not a runner host any more.
+`forgejo_runner_token_host: "racknerd"` in `host_vars/acermagic.yml`, with the
+comment "only `racknerd` has it", from when the forge lived on the VPS. The
+forge is on `homelab` and `racknerd` has no database to read, so a
+re-registration from `acermagic` would go looking for a token on a host that
+cannot mint one. It does not bite while the existing credentials hold, which
+is why it has gone unnoticed since the forge moved.
 
-Harmless today, because a runner that never asks for work never gets any, and
-the runner order counts only the runners that are online, so a dead row at
-order 0 holds nothing back. It is worth clearing anyway: the stale rows make
-the runner list misreport what the estate has, they now carry an order column
-nobody will maintain, and `acermagic`'s stale
-`forgejo_runner_token_host: "racknerd"` is the same leftover seen from the
-other side.
+The two dead runner rows that used to sit beside this are gone: `homelab`
+`id` 1 was deleted on 2026-12-05 and `racknerd` `id` 2 on 2026-12-13, both
+with the placeholder UUID that `DeleteRunner` writes over the real one, so
+`action_runner` now holds three live rows for three machines.
