@@ -436,54 +436,56 @@ conflicts on every upstream bump. Two better options:
   whether running both means maintaining two vulnerability sources that will
   disagree.
 
-## Thirty findings the fork has never seen, now that its linter runs
+## The VPS cannot reach the registry, and its `apt` index is frozen
 
-`golangci-lint` v2.12.1 -- the version `Forgejo`'s own `Makefile` pins -- does
-not report findings against `Go` 1.27. It **panics**, in `staticcheck`'s `IR`
-builder, and every linter in the run reports nothing:
+**`apt-get update` on the VPS has not fetched the Debian registry since
+2026-12-16.** It reports
 
 ```text
-buildir: package "poll" (isInitialPkg: false, needAnalyzeSource: true):
-  unexpected expr: *ast.KeyValueExpr
-  honnef.co/go/tools@v0.7.0/go/ir/builder.go:888
+Err: https://forgejo.bobbalisa.org/api/packages/pillarsdotnet/debian stonking InRelease
+  Could not connect to forgejo.bobbalisa.org:443 (73.120.144.46), connection timed out
 ```
 
-The package named is `internal/poll`, from the standard library, so no project
-has to use new syntax to hit it. `golangci-lint-debian` packages 2.16.0, which
-carries `honnef.co/go/tools` v0.8.2 and completes the same run; it is published
-to the registry and **installed nowhere**, which is two lines when somebody
-wants it -- `golangci-lint` in `sources_packages.common` and in
-`sources_auth_required_packages.forgejo`, since the registry is its only
-candidate.
+and `curl` to the same address confirms it: `curl: (28) Connection timed out
+after 10003 milliseconds`. The host carries packages it installed from that
+registry before the forge moved -- `fnm 1.39.0-1~ppa3~ubuntu26.10.1` among them
+-- so this is a change rather than a thing that never worked.
 
-**Installing it does not fix `make lint-go`**, and that is worth saying plainly
-rather than discovering later. The target runs
-`go run $(GOLANGCI_LINT_PACKAGE)`, so it fetches and builds the pinned version
-and ignores any binary on the host. Overriding the environment variable works
-and costs no commit in the fork:
+**Everything on the path checks out, which is what makes it worth an item
+rather than a fix.** Measured 2026-12-18:
 
-```sh
-GOLANGCI_LINT_PACKAGE='github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0' \
-  make lint-go
-```
+| what                              | result                                                            |
+| --------------------------------- | ----------------------------------------------------------------- |
+| the name resolves                 | `73.120.144.46`, alongside `router` and `homelab`                 |
+| that is the current `WAN` address | `ubus call network.interface.wan status` agrees, so no `DDNS` lag |
+| 443 is forwarded                  | `firewall.homelab_https` `DNAT`s `WAN` 443 to `10.0.0.2`          |
+| the route is ordinary             | `via 96.44.137.1 dev eth0`, no policy rule                        |
+| the `tarpit` is not blocking it   | `96.44.137.73` is in neither `blocked4` nor `blocked6`            |
+| a `TCP` connect opens             | the shell's `/dev/tcp` returns 0; it is 443 that never answers    |
 
-Editing `Makefile:42` instead would conflict on every rebase, since upstream
-owns that line and `renovate` bumps it.
+So the drop is between the VPS and the house -- the hosting side filtering
+outbound, or the home `ISP` filtering inbound from that range -- and not
+anything this repository configures. It needs a test from a second external
+vantage point to say which, since one host is one data point.
 
-Run that way on 2026-12-18 the fork reports **30 issues: 26 `modernize`, 3
-`staticcheck`, 1 `nolintlint`**, every one of them in upstream's code and none
-in anything this estate's commits touch. They are a pre-existing backlog that
-was invisible while the linter crashed, not a regression. The `staticcheck`
-one is a deprecated `structs.Hook.Config` in `services/webhook/general.go`; the
-rest are `strings.Split` calls that `strings.Cut` would replace.
+**The `tailnet` already carries it.** `curl --resolve` against `homelab`'s
+`tailscale` address returns `200` in `0.42 s`, so both hosts can see each other
+perfectly well; it is only the name that resolves to a path that does not work.
+Pointing the VPS at `100.64.0.3` for this name -- `/etc/hosts`, or a view in
+`roles/resolver` -- would fix `apt` and `git` there in one line. The reason that
+is not already done is that it is a DNS decision on the one host with a public
+address, taken while the real fault is not understood, and it would mask the
+fault rather than fix it.
 
-Two questions to settle before anything is done with them. Whether a fork
-should carry fixes for upstream's lint backlog at all, given that upstream
-does not accept this estate's commits and every fix is a rebase conflict
-waiting to happen. And whether the fork should pin 2.16.0 in a commit of its
-own anyway, so `make lint-go` works without remembering an environment
-variable -- one line, one conflict per upstream bump, against a target that is
-otherwise unusable.
+**What it costs today is bounded and it will grow.** A package published to the
+registry after 2026-12-16 does not exist as far as `apt` on that host is
+concerned -- not "no candidate" but no such package -- and `roles/sources` is
+explicit about what that does: a name in `sources_packages` with no candidate
+fails the whole "Install new packages" transaction and takes every other package
+down with it. `golangci-lint` is the first to hit this and is skipped there in
+`host_vars`, with the reason written out. **Every registry package published
+from now on needs the same entry until this is fixed**, and each one is a line
+that has to be remembered.
 
 ## Three things found while adding runner preference on 2026-12-17
 
