@@ -1595,6 +1595,28 @@ forgejo_jobs_page_limit: 200
 # corrected to "/admin".
 #
 # Order follows Forgejo's own navbar, left group then right.
+# HOW THE PAGE LOOKS NATIVE. The hrefs come out of the running instance's own
+# <head>; see the task that reads them in tasks/jobs-page.yml. The pattern is a
+# variable only so the assert can name it in its failure message.
+#
+# ORDER IS KEPT as the forge emits it, because the theme sheet overrides the
+# base one and swapping them would silently undo the theme.
+forgejo_jobs_page_style_pattern: >-
+  <link[^>]+rel="stylesheet"[^>]+href="([^"]+)"
+
+forgejo_jobs_page_stylesheets: >-
+  {{ forgejo_jobs_page_head.content
+     | default('')
+     | regex_findall(forgejo_jobs_page_style_pattern) }}
+
+# Matched to what the instance serves, so the page inherits the same palette
+# instead of declaring its own. Read off the live <html> tag, which carries
+# lang="en-US" data-theme="forgejo-auto"; "auto" is the one that follows the
+# browser between light and dark, which is why this page needs no media query
+# of its own.
+forgejo_jobs_page_lang: "en-US"
+forgejo_jobs_page_theme: "forgejo-auto"
+
 forgejo_jobs_page_navlinks:
   - {label: "Dashboard", href: "/"}
   - {label: "Issues", href: "/issues"}
@@ -1606,10 +1628,12 @@ forgejo_jobs_page_navlinks:
   - {label: "Settings", href: "/user/settings"}
   - {label: "Admin", href: "/admin"}
 
-# WHO MAY READ IT. The page names private repositories and their workflows,
-# and nginx's credential test does not gate it - that test counts any cookie
-# at all as credentials, which is adequate against a crawler and not against a
-# person. So this is an address list, and it is the real gate.
+# WHO MAY READ IT. The page names private repositories and their workflows.
+# nginx's credential test does gate it since the move under /admin/ - two path
+# segments, so $forgejo_repo_web matches - but that test counts any cookie at
+# all as credentials, which is adequate against a crawler and not against a
+# person. So this address list is still the gate that means anything, and it
+# is not made redundant by the path.
 forgejo_jobs_page_allow:
   - "10.0.0.0/24"       # the LAN
   - "100.64.0.0/10"     # tailscale

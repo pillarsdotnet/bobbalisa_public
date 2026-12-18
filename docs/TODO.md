@@ -486,56 +486,62 @@ conflicts on every upstream bump. Two better options:
   whether running both means maintaining two vulnerability sources that will
   disagree.
 
-## Make the tasks page's menu look native, the last of the ten changes
+## Done: the tasks page wears `Forgejo`'s own stylesheet, and all ten are shut
 
-**Nine of the ten are done and live; this is the one the item itself said to
-decide before styling anything.** The page is at
-`/admin/actions/runners/all/`, titled "Recent tasks", with the columns
-`STATUS`, `TASK`, `RUNNER`, `REPOSITORY`, `WORKFLOW`, `STARTED`, `ELAPSED`,
-every one of them sortable, and no pager.
+**The page asks the forge what to load rather than imitating it.** Done
+2026-12-18, which closes the last of the ten changes. Measured against a real
+forge page at the same viewport: navbar 49 `px` tall in both, identical
+padding, container edge at 32 `px` in both - the chrome is not similar, it is
+the same `CSS` on the same markup.
 
-The navbar is still a hand-made copy: a `<nav class="top">` with its own inline
-`CSS` and nine links from `forgejo_jobs_page_navlinks`, each checked once
-against the live instance. Matching the real one means either serving the
-forge's own stylesheet to a page `nginx` reads off disk, or copying its markup
-and keeping it in step by hand. Both drift; the second drifts silently, and a
-moved route leaves a dead link here with nothing complaining.
+### Reading beat reconstructing
 
-### What the path turned out to be worth
+The item said both options drift, and the second drifts silently. The way out
+was to take neither: an `Ansible` task reads the `<link rel="stylesheet">`
+`href` values verbatim off `127.0.0.1:3000/user/login` at converge time and templates
+them in. Nothing here knows how to build one.
 
-The rename went `/running/` to `/tasks/` to `/-/tasks/` to
-`/admin/actions/runners/all/`, and the last one is right for a reason the
-first two missed. The admin `UI` already lists these tasks one runner at a
-time at `/admin/actions/runners/<id>`; this is that view for every runner at
-once, so "all" where an id goes invents no namespace. `Forgejo`'s route is
-`/{runnerid}` with no numeric constraint, so the path does reach
-`RunnerDetails` today - but runner ids are integers, so no runner can ever be
-named `all` and nothing resolvable is shadowed. A top-level `/tasks/` would
-have been worse: `tasks` is not in `Forgejo`'s reserved username list, so that
-prefix would have silently swallowed any account later given the name.
+That matters more than it sounds. The forge spells its asset version
+`17.0.2~gitea-1.22.0.mldsa-pq3` where `/api/v1/version` answers
+`17.0.2+gitea-1.22.0.mldsa-pq3` - tilde against plus. Any reconstruction would
+have encoded that substitution and broken on the release that changed it.
+Keeping the query at all is what stops a browser serving six-hour-old `CSS`
+after an upgrade, because the forge sends `max-age=21600`.
 
-**It also picked up the credential gate for free, which the old path never
-had.** `$forgejo_repo_web` matches two path segments, so every `/admin/...`
-request is refused without a cookie before any location runs. Signed out the
-page answers 403; with any cookie, 200. That is not the admin check - the page
-is read off disk and the forge never sees the request - so
-`forgejo_jobs_page_allow` is still the gate that means anything.
+Straight to the loopback port, not through `nginx` or the public name: no
+`TLS`, no `DNS`, no allow list, and it answers while `nginx` is reloading.
+`/user/login` renders a full `<head>` for an anonymous caller, so this needs
+no credential.
 
-### What proved the page works
+### The silent failure is now loud, in two places
 
-Twelve `Playwright` checks against a fixture, including the one the old item
-flagged: the chosen column survives a re-render. The sort state and the last
-snapshot live outside the render, and a header click repaints from the data
-already held rather than waiting for a fetch, which is what made a click look
-ignored for up to half a poll interval. **Proved to fail** by making only the
-poll reset the choice - everything before it passes and it stops at
-"sort was undone by tick()".
+A renamed asset renders as unstyled `HTML`, not as an error, so both ends
+check it and **both were proved to fail**:
 
-A table-sort library was weighed and declined: this page replaces its
-`<tbody>` every five seconds from fresh `JSON`, so a `DOM`-sorting library
-would need re-attaching and its column re-asserting after every render, which
-is the same state problem plus a dependency with nothing to check a checksum
-against.
+- `Ansible` refuses to install the page when no `href` matches, naming the
+  pattern it tried. Proved by overriding the pattern: the converge stops at
+  that task.
+- The browser test fetches every asset the template named and asserts 200,
+  then asserts `#navbar` computes to `display: flex`. Proved by renaming
+  `index.css` in the fixture: `404 index-RENAMED.css`.
+
+Thirteen checks pass now, the twelve from before plus that one.
+
+### What is borrowed and what is still ours
+
+The navbar, container, table and status labels all use the forge's own classes,
+so a theme or palette change follows without anything here moving. What is left
+is six rules: the sortable-header cursor and its arrow, the no-wrap cells, and
+one colour for `running`, because `index.css` ships green, red, yellow, orange,
+grey and teal labels and no blue. Every colour is one of the theme's variables,
+so there is no light pair and dark pair to keep in step - `forgejo-auto`
+already follows the browser, which both screenshots confirmed.
+
+**The links still have to be listed**, and that is the part that can still rot:
+`nginx` serves this file from disk, so no forge template runs and
+`forgejo_jobs_page_navlinks` is a hand-checked list. A moved route leaves a
+dead link with nothing complaining. It is nine links and they are the forge's
+most stable ones, which is why this was worth doing anyway.
 
 ## Give the router a post-quantum host key, probably by forking `dropbear`
 

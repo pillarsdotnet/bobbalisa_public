@@ -1,62 +1,74 @@
 <!DOCTYPE html>
 <!-- Managed by ansible (roles/forgejo). Do not edit by hand. -->
-<html lang="en">
+<html lang="{{ forgejo_jobs_page_lang }}" data-theme="{{ forgejo_jobs_page_theme }}">
 <head>
 <meta charset="utf-8">
 <title>Recent tasks</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
+<!-- FORGEJO'S OWN STYLESHEETS, AND NOT A COPY OF THEM. These hrefs are read
+     off the live instance at converge time, verbatim, by the task above this
+     template in jobs-page.yml - including the ?v= query, which is what stops
+     a browser serving six-hour-old CSS after an upgrade (the forge sends
+     "cache-control: private, max-age=21600"). Nothing here reconstructs the
+     version string, because the forge spells it "17.0.2~gitea-..." where its
+     own API says "17.0.2+gitea-...", and a rule like that is exactly what
+     rots.
+     /assets/ is mapped to 0 in $forgejo_repo_web, so these load without a
+     cookie even though the page around them does not. -->
+{% for href in forgejo_jobs_page_stylesheets %}
+<link rel="stylesheet" href="{{ href }}">
+{% endfor %}
 <style>
- :root { color-scheme: light dark; }
- body { font: 14px/1.45 system-ui, sans-serif; margin: 1.5rem; }
- h1 { font-size: 1.15rem; margin: 0 0 .25rem; }
- .age { color: #888; font-size: .85rem; margin-bottom: 1rem; }
- table { border-collapse: collapse; width: 100%; }
- th, td { text-align: left; padding: .3rem .6rem; border-bottom: 1px solid #8884; white-space: nowrap; }
- th { font-weight: 600; font-size: .8rem; text-transform: uppercase; color: #888; }
+ /* ONLY WHAT FORGEJO'S STYLESHEET HAS NO CLASS FOR. The navbar, the
+    container, the table and the status labels all use its own classes now, so
+    a theme change or a palette change follows without anything here moving.
+    Every colour below is one of its variables for the same reason - there is
+    no light-mode and dark-mode pair to keep in step, because --color-blue and
+    --color-text-light are already whichever is in force. */
  th[data-key] { cursor: pointer; user-select: none; }
- th[data-key]:hover { color: inherit; }
- th .dir { font-size: .7rem; }
+ th[data-key] .dir { font-size: .7rem; color: var(--color-text-light); }
  td.job { white-space: normal; }
- tr.active { font-weight: 600; }
- .s { padding: .05rem .45rem; border-radius: 999px; font-size: .78rem; }
- .running  { background: #1f6feb33; color: #1f6feb; }
- .waiting,
- .blocked  { background: #9e6a0333; color: #bb8009; }
- .success  { background: #23863633; color: #2ea043; }
- .failure  { background: #da363333; color: #f85149; }
- .cancelled, .skipped { background: #8884; color: #888; }
- a { color: inherit; text-decoration: none; }
- a:hover { text-decoration: underline; }
- .none { color: #888; padding: 1rem 0; }
- /* The duplicated Forgejo navbar. Sticky, because the job table can run to
-    the row limit and a way out that scrolls off the top is no way out. */
- nav.top {
-   position: sticky; top: 0; z-index: 1;
-   display: flex; flex-wrap: wrap; gap: .25rem .9rem; align-items: baseline;
-   margin: -1.5rem -1.5rem 1.25rem; padding: .6rem 1.5rem;
-   border-bottom: 1px solid #8884;
-   background: Canvas;
-   font-size: .9rem;
- }
- nav.top a { color: #1f6feb; }
- nav.top .here { font-weight: 600; color: inherit; }
+ tr.active td { font-weight: 600; }
+ /* Forgejo ships no blue label - index.css has green, red, yellow, orange,
+    grey and teal and stops - so running is the one status that needs a rule.
+    Basic label plus its own border, which is how the forge draws an outlined
+    label elsewhere. */
+ .ui.label.running { color: var(--color-blue); border: 1px solid var(--color-blue); background: none; }
+ #age, #none { color: var(--color-text-light); }
+ #age { margin: .25rem 0 1rem; font-size: .9rem; }
+ #none { padding: 1rem 0; }
+ h1 { font-size: 1.15rem; margin: 1rem 0 0; }
+ table.ui.table td, table.ui.table th { white-space: nowrap; }
 </style>
 </head>
 <body>
-<!-- A COPY OF FORGEJO'S NAVBAR, not Forgejo's own: nginx serves this file
-     from disk, so no Forgejo template runs for it. The links come from
-     forgejo_jobs_page_navlinks in roles/forgejo/defaults, where the comment
-     records that each was checked against the live instance. -->
-<nav class="top">
+<div class="full height">
+<!-- FORGEJO'S NAVBAR MARKUP, copied structurally rather than visually: the
+     ids and classes are the ones its own template emits, so its stylesheet
+     lays this out instead of a hand-made approximation sitting next to it.
+     nginx serves this file from disk, so no Forgejo template runs for it and
+     the links still have to be listed - they come from
+     forgejo_jobs_page_navlinks, where the comment records that each was
+     checked against the live instance.
+     The current page is a <span class="item active"> rather than an <a>,
+     which is how the forge marks the page you are already on. -->
+<nav id="navbar" aria-label="Navigation bar">
+ <div class="navbar-left ui secondary menu">
+  <a class="item" id="navbar-logo" href="/" aria-label="Home">
+   <img width="30" height="30" src="/assets/img/logo.svg" alt="Logo" aria-hidden="true">
+  </a>
 {% for link in forgejo_jobs_page_navlinks %}
- <a href="{{ link.href }}">{{ link.label }}</a>
+  <a class="item" href="{{ link.href }}">{{ link.label }}</a>
 {% endfor %}
- <span class="here">{{ forgejo_jobs_page_label }}</span>
+  <span class="item active">{{ forgejo_jobs_page_label }}</span>
+ </div>
 </nav>
+<div class="page-content">
+<div class="ui container">
 <h1>Recent tasks</h1>
 <div class="age" id="age">loading…</div>
-<table>
+<table class="ui table">
  <!-- data-key names the field each header sorts on; the handler is installed
       once below. JOB is gone - the job name moved into the TASK cell. -->
  <thead><tr>
@@ -75,6 +87,19 @@
 // The snapshot is written by forgejo-jobs-snapshot every {{ forgejo_jobs_page_interval }}s. Polling it
 // twice that often keeps the clock honest without hammering the file.
 const ACTIVE = ['running', 'waiting', 'blocked'];
+
+// Forgejo's own label colours, so the pills match the ones its action pages
+// draw. "running" is not a colour here - it is handled by the one rule in the
+// stylesheet above, because the forge ships no blue label. Anything
+// unrecognised falls back to grey rather than to no label at all, so a status
+// this estate has not seen yet still renders as a pill.
+const LABEL = {
+  running: 'running',
+  waiting: 'yellow', blocked: 'yellow',
+  success: 'green',
+  failure: 'red',
+  cancelled: 'grey', skipped: 'grey',
+};
 
 function hms(s) {
   s = Math.max(0, s | 0);
@@ -160,7 +185,7 @@ function render(d) {
     const tr = document.createElement('tr');
     if (ACTIVE.includes(j.status)) tr.className = 'active';
     const td = document.createElement('td');
-    td.appendChild(text('span', 's ' + j.status, j.status));
+    td.appendChild(text('span', 'ui label ' + (LABEL[j.status] || 'grey'), j.status));
     tr.appendChild(td);
     // TASK: {runner}#{task} ({job}), linked to the job's attempt view. The
     // number shown is action_task.id and the number in the URL is the job's
@@ -220,5 +245,8 @@ for (const th of document.querySelectorAll('th[data-key]')) {
 tick();
 setInterval(tick, {{ (forgejo_jobs_page_interval | int * 1000 / 2) | int }});
 </script>
+</div>
+</div>
+</div>
 </body>
 </html>

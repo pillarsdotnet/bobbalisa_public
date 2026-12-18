@@ -1,11 +1,12 @@
 ---
 # Managed by ansible (roles/forgejo).
 #
-# An instance-wide view of action jobs. Forgejo has no such page: the admin
-# UI lists runners, and a job list exists only per runner, at
-# /admin/actions/runners/<id>. This combines them.
+# An instance-wide view of action tasks. Forgejo has no such page: its admin UI
+# lists tasks one runner at a time, at /admin/actions/runners/<id>, and this is
+# that view for every runner at once - which is why it is served at
+# /admin/actions/runners/all/, beside the pages it generalises.
 
-- name: Create the directory the Running page is served from
+- name: Create the directory the tasks page is served from
   ansible.builtin.file:
     path: "{{ forgejo_jobs_page_dir }}"
     state: directory
@@ -22,7 +23,52 @@
     mode: "0755"
   notify: "Reload systemd for Forgejo"
 
-- name: Install the Running page
+# THE PAGE ASKS THE FORGE WHAT TO LOAD rather than naming its assets here.
+# Making this page look native means either reconstructing forgejo's stylesheet
+# URLs or reading them, and reconstructing them means knowing that the forge
+# spells its asset version "17.0.2~gitea-1.22.0.mldsa-pq3" where /api/v1/version
+# says "17.0.2+gitea-1.22.0.mldsa-pq3". Reading the hrefs verbatim needs no such
+# rule and survives the forge changing one.
+#
+# Straight to 127.0.0.1:3000, not through nginx and not through the public name:
+# no TLS, no DNS, no allow list, and it still answers while nginx is reloading.
+# /user/login because it renders the full <head> for an anonymous caller, so
+# this needs no credential of any kind.
+#
+# check_mode: false because the page below cannot be rendered without it, and a
+# --check run that skipped this would template an empty list and report the
+# stylesheet links being removed.
+- name: Read forgejo's own stylesheet links off the running instance
+  ansible.builtin.uri:
+    url: "http://{{ forgejo_http_addr }}:{{ forgejo_http_port }}/user/login"
+    return_content: true
+  changed_when: false
+  check_mode: false
+  register: "forgejo_jobs_page_head"
+  until: "forgejo_jobs_page_head is not failed"
+  retries: 3
+  delay: 2
+
+# THE PAGE IS UNREADABLE IF THIS IS WRONG, and wrong quietly: a 404 on a
+# stylesheet renders as unstyled HTML, not as an error. So the hrefs are
+# asserted to be there and to look like what they claim to be, and the converge
+# stops rather than installing a page that has lost its styling.
+- name: Refuse to install the tasks page without forgejo's stylesheets
+  ansible.builtin.assert:
+    fail_msg: >-
+      {{ forgejo_http_addr }}:{{ forgejo_http_port }}/user/login returned no
+      stylesheet link matching {{ forgejo_jobs_page_style_pattern }}. The page
+      takes its appearance from forgejo's own CSS, so installing it now would
+      serve unstyled HTML. Check what that page's <head> actually contains.
+    quiet: true
+    success_msg: >-
+      {{ forgejo_jobs_page_stylesheets | length }} stylesheet links read from
+      the running instance
+    that:
+      - "forgejo_jobs_page_stylesheets | length > 0"
+      - "forgejo_jobs_page_stylesheets | select('search', '[?&]v=') | list | length > 0"
+
+- name: Install the tasks page
   ansible.builtin.template:
     src: forgejo-jobs-index.html.j2
     dest: "{{ forgejo_jobs_page_dir }}/index.html"
