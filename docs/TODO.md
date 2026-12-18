@@ -226,6 +226,41 @@ can ask for another: the same probe requested `?audience=openbao` and got
 `"aud": "openbao"`, which is what lets one token be aimed at `OpenBao` and
 another at the forge.
 
+### Proved end to end on 2026-12-18
+
+A throwaway integration, `read:repository` over this repository alone, with
+one rule - `sub` matching `repo:pillarsdotnet-1/bobbalisa_public-6:ref:*`. A
+job carrying `enable-openid-connect: true` asked for that integration's
+audience, presented the token as `Authorization: Bearer`, and got
+
+| call                                   | result                                  |
+| -------------------------------------- | --------------------------------------- |
+| `repos/pillarsdotnet/bobbalisa_public` | **200**, with no stored secret anywhere |
+| `user`                                 | **403**, the scope refuses it           |
+| `repos/pillarsdotnet/forgejo`          | **404**, the repository list refuses it |
+
+Both confinements bite, and the 403 and the 404 are different mechanisms: one
+is the scope, one is the resource list, and a rule needs both to be narrow.
+
+**The audience has to be asked for.** Creating the integration minted
+`u:1:<uuid>` as its own audience, and the default `aud` - `AppURL` plus the
+owner - does not match it, so the workflow appends `&audience=` with that
+value or authentication fails. It is not a secret: it selects which
+integration to match, like a client id, and the signature and the rules are
+what authorize. It is one more string a workflow has to carry.
+
+**Creating one is scripted; removing one is not.**
+`create-authorized-integration` is the only subcommand there is - no list, no
+delete - so an integration is retired through Settings then Applications by
+hand, the same asymmetry as an access token and worth knowing before making
+one. The throwaway above is still live and needs that click.
+
+What is left on this track is a decision rather than a discovery: which
+repositories the real `write:package` integration names. Note that package
+endpoints are owner-scoped rather than repository-scoped, so the `--repo` list
+may not confine them - the claim rule is the control that certainly does, and
+that wants checking the same way the rest of this was.
+
 ### `OpenBao` is for the credential this forge cannot mint
 
 `GitHub` does not trust a `JWT` this forge signed, so the mirror credential
