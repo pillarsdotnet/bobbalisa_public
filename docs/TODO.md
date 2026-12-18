@@ -369,17 +369,29 @@ racknerd.lan.bobbalisa.org on 127.0.0.53:53: server misbehaving
 Three attempts in 38 seconds exhausted the start limit, and `start-limit-hit`
 is terminal - nothing retries afterwards. Starting it by hand on 2026-12-18
 worked first time and it unsealed through transit without a share, which
-confirms the seal relationship is sound and the fault is purely boot ordering.
-The same name failed to resolve from the other end earlier the same day, so
-this is the resolution problem the `VPS` item closed, reaching a second
-service.
+confirms the seal relationship is sound.
 
-Nothing should depend on this instance until the unit tolerates a name that is
-not yet resolvable: a longer `RestartSec`, a `StartLimitBurst` that outlasts
-the `tailnet` coming up, or an ordering dependency on it. A secrets manager that
-needs a person after every reboot cannot be where the estate's credentials
-live, and this is the second time that has bitten - `bao operator unseal` on
-`racknerd` failed the same way on 2026-12-18.
+**The host had no network, and `network-online.target` was not lying.** The
+`ethernet` cable was not plugged in when that boot happened. `enp6s0` went to
+`unavailable` at 15:36:30.363 for want of a carrier, `NetworkManager` waited
+its default `carrier-wait-timeout` of 6000 ms, gave up, and `nm-online`
+returned at 15:36:36.378 - fifteen milliseconds later. Wireless associated at
+15:37:32, 56 seconds after that. So the target meant what it says, which is
+"`NetworkManager` has stopped trying", and the first diagnosis here - that it
+fires before an address exists - was wrong.
+
+Raising `carrier-wait-timeout` would have added that delay to the boot and
+still produced no address, there being no cable to find; `ipv4.may-fail no`
+would have been worse, blocking on a connection that could not activate. **The
+defect was never in the network layer. It was a service treating a transient
+absence as permanent**, and that is what the unit change fixes: retrying every
+15 seconds without limit, it would have come up on its fourth attempt when
+wireless arrived rather than being declared dead on its third.
+
+The lesson generalises past this one unit. A host here can reach the network a
+minute after it reaches `network-online.target`, for reasons as ordinary as a
+cable, so anything that must survive a reboot unattended needs a retry that
+outlasts a human walking to the switch - not a tighter ordering dependency.
 
 ### Revocation is still a job for a person
 
