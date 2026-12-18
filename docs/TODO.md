@@ -436,6 +436,46 @@ conflicts on every upstream bump. Two better options:
   whether running both means maintaining two vulnerability sources that will
   disagree.
 
+## Changing one `uci` list reloads the radio and drops every station
+
+**Every `uci` task in `roles/openwrt_router` notifies all four reload handlers,
+so editing a `dnsmasq` list reloads the wireless.** Measured 2026-12-18, adding
+one name to `dhcp.@dnsmasq[0].address`: the run reported `changed=5` -- the one
+list task and all four handlers -- and the router's log shows a station leaving
+as it happened.
+
+```text
+Fri Dec 18 13:05:42 2026 daemon.info hostapd: phy0.0-ap0:
+  STA aa:61:71:ba:c9:46 IEEE 802.11: disassociated
+```
+
+That is 08:05:42 local, the moment of the apply. The device logs in `UTC`
+while the rest of the estate is `EST`, which is worth knowing before reading
+any timestamp off it.
+
+**The role already says this is the expensive one.** The handler file's own
+header calls `wifi reload` "the most disruptive - every station
+re-associates", and notes it cannot fix the fault this radio actually hits,
+where only a reboot clears a wedged station table. The reload costs everyone's
+Wi-Fi and, in that case, changes nothing.
+
+**It is deliberate rather than overlooked**, which is why this is a decision
+and not a bug to fix quietly. `vars/main.yml` explains the choice: a single
+`operations` list can touch `network`, `firewall` and `dhcp` at once, and
+inferring the service from the key space is what the retired `apply-config.sh`
+did with `awk`. The handler header's "each one guarded" is true only in the
+weak sense -- the handlers fire when some `uci` task changed, not when the
+service they restart was the one that changed.
+
+**The cheap version of the inference is already in hand.** Each `uci` task
+builds its operations from the key space it was given, so it knows which
+packages it touched without any parsing: `dhcp.` to `dnsmasq`, `network.` to
+`network`, `firewall.` to `firewall`, `wireless.` to `wifi`. That is not the
+`awk` over a shell script that was rejected; it is the data the task already
+holds. The reason to think before writing it is that a missed mapping leaves a
+change committed to `/etc/config` and not running, which is a quieter fault
+than a Wi-Fi blip and much harder to see.
+
 ## The VPS cannot reach the registry, and its `apt` index is frozen
 
 **`apt-get update` on the VPS has not fetched the Debian registry since
@@ -475,7 +515,9 @@ Pointing the VPS at `100.64.0.3` for this name -- `/etc/hosts`, or a view in
 `roles/resolver` -- would fix `apt` and `git` there in one line. The reason that
 is not already done is that it is a DNS decision on the one host with a public
 address, taken while the real fault is not understood, and it would mask the
-fault rather than fix it.
+fault rather than fix it. It also lands on the one host whose resolution path
+is already unsettled -- see "Decide how the VPS resolves names before
+`headscale` is up" above, which is about the same `resolv.conf`.
 
 **What it costs today is bounded and it will grow.** A package published to the
 registry after 2026-12-16 does not exist as far as `apt` on that host is
