@@ -41,24 +41,69 @@ Whichever is chosen, prove it by rebooting with the `tailnet`-only
 `resolv.conf` in place, not by reasoning about it. The failure only appears
 on a boot that starts from a cold `tailnet`.
 
-## Tidy what the failover teardown left behind
+## Done: the failover teardown is tidied, and deleting the database was wrong
 
-Nothing fails over between the VPS and the home server as of 2026-12-15, and
-the hourly copy to the home server is the whole disaster plan now. Two loose ends
-that are not urgent and are not nothing:
+**Both loose ends are closed, and the first one would have been made worse by
+the fix this item used to recommend.** Nothing fails over between the VPS and
+the home server, and the hourly copy to the home server is still the whole
+disaster plan -- which is now proved to work rather than assumed.
 
-- **The home server still holds its own `/var/lib/home-library/library.db`**,
-  970,752 bytes, from when it ran the app as a standby. Its socket and
-  service are disabled now, so nothing serves it, but anyone who re-enables
-  that socket gets a stale library rather than an error. The current copy is
-  beside it under `standby/`. Deleting or renaming the old one is a decision
-  about data, which is why it is written here rather than done.
-- **`library_peer_enabled` is still true on the laptop host**, which held a
-  copy that stopped being written when the peer moved. It is content-identical
-  to the live database today only because nobody has edited the library since
-  30 November, and it will drift from here. Either point a second copy at it
-  deliberately or turn the role off; what it must not stay is a copy that
-  looks like a backup and is not being written.
+**Deleting the home server's leftover `library.db` would have replaced a stale
+library with an empty one.** The app opens its database with no
+`fileMustExist`, two lines after creating the directory:
+
+```js
+mkdirSync(dirname(DB_PATH), { recursive: true });
+const db = new Database(DB_PATH);
+```
+
+`better-sqlite3` creates the file when it is absent, and `GENRE_SEED` is
+imported in the same module, so a missing database does not produce an error
+-- it produces a seeded, empty library that looks real. That is strictly worse
+than the file it replaced, which was byte-identical to the live database.
+
+**So the units are masked instead**, which costs no decision about data at all
+and makes the dangerous action fail where it is taken:
+
+```text
+Failed to start home-library.socket: Unit home-library.socket is masked.
+Failed to enable unit: Unit /etc/systemd/system/home-library.socket is masked
+```
+
+Five units are masked on the home server -- the socket, the service, the
+`db-claim` and `vip` units, and the sync timer -- which together say that node
+does not serve the library. Unmasking is one command on the day it should.
+The database, its eight timestamped backups and its 218 covers are untouched.
+
+**The laptop host's copy is gone, in the order that mattered.** The
+forced-command line in `/root/.ssh/authorized_keys` went first, since a live
+credential for a host that no longer receives anything is the part with teeth;
+it was the only key in that file, so root `ssh` there now answers
+`Permission denied (publickey)`, which is right on a host whose `sshd` says
+`PermitRootLogin prohibit-password` and whose `Ansible` user is `ansible`.
+Then the 19 MB of data, after checking it held nothing unique -- its
+`library.db` was byte-identical to the home server's copy and its 218 covers
+matched by name and size -- and then the account and group, which `userdel`
+took together. `library_peer_enabled` is false in `host_vars` and the role now
+skips with `changed=0`, so nothing recreates any of it.
+
+**The copy itself was never broken, which took a measurement to establish.**
+Its last transfer was 2026-12-16 and every hourly run since reported success,
+which reads like a job that stopped doing anything. It is not: the sender
+fingerprints the database, its `WAL` and the peer, and exits before doing work
+when all three match, so a library nobody has edited transfers nothing and
+leaves the copy's timestamp alone. Forcing one send proved the whole path --
+the destination moved from 2026-12-16 08:43 to 2026-12-18 08:29 and the sender
+logged `synced 970752 bytes + 218 cover file(s) to homelab.bobbalisa.org`.
+Worth repeating that way, because the reassuring half of this is a `systemd`
+unit reporting success for doing nothing.
+
+One thing to know when reading these files: the snapshot the sender ships is a
+`sqlite3 .backup` re-serialization, so its digest differs from the live
+database's while holding the same rows. Comparing a standby copy against the
+original by `sha256sum` says "different" on two files that agree. The digest
+has also not changed since 2026-11-30, which is the real statement that nobody
+has edited the library.
 
 ## Enrol a `WebAuthn` second factor on the forge account
 
