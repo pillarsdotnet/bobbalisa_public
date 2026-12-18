@@ -3,43 +3,58 @@
 Work that is planned, understood, and waiting on something this repository
 cannot do by itself - a reboot, a hardware change, an upstream release.
 
-## Decide how the VPS resolves names before `headscale` is up
+## Reboot the VPS to prove it no longer needs the `tailnet` to resolve
 
-`headscale` could not start after the 2026-12-15 reboot, and could not have
-recovered on its own. The deadlock is closed: the VPS resolves only through
-the `tailnet` (`100.100.100.100` and `fd7a:115c:a1e0::53` are its whole
-`resolv.conf`), `headscale` will not start until it resolves
-`controlplane.tailscale.com` for a `DERP` map, and that name resolves only
-over the `tailnet` whose control server is `headscale` itself, on that same
-host. `tailscaled` sat logged out reporting "fetch control key: 502 Bad
-Gateway" - its own control plane answering its own absence. Restart counter
-reached 13.
+**The fix is applied and verified short of a reboot, and the reboot is all
+that is left.** `tailscale_accept_dns` is false on `racknerd` as of 2026-12-18,
+so `tailscaled` no longer writes that host's `/etc/resolv.conf` and it
+resolves through its own upstream whatever state the `tailnet` is in.
 
-**It is running again on a fix that is not durable.** `/etc/resolv.conf` now
-holds the host's own pre-tailscale servers, kept at
-`/etc/resolv.pre-tailscale-backup.conf` since September 2025, and with those
-in place `headscale` started, nodes reconnected and `vpn.bobbalisa.org`
-answers. But `tailscaled` rewrites that file whenever `DNS` configuration
-changes, and it restores the backup only on a clean stop. The next unclean
-reboot deadlocks again.
+The deadlock it closes: `tailscaled` rewrote `/etc/resolv.conf` to the `tailnet`
+resolvers alone, `headscale` would not start until it resolved
+`controlplane.tailscale.com` for a `DERP` map, and that name resolved only
+through `MagicDNS`, served by `headscale`, on that host, which was not
+running. After the 2026-12-15 reboot the client sat logged out reporting
+"fetch control key: 502 Bad Gateway" and the restart counter reached 13.
 
-**This sits upstream of the home server's boot**, which unseals `OpenBao`
-against the transit instance on the VPS, so it is not that host's problem alone.
+**What was measured when it was applied**, rather than reasoned about:
 
-Two ways out, and they trade against each other:
+| what                                    | before                              | after                        |
+| --------------------------------------- | ----------------------------------- | ---------------------------- |
+| the client's `CorpDNS` preference       | `True`                              | `False`                      |
+| the `OS` configuration it applies       | the `tailnet` resolvers             | `dns: OScfg: {}`, empty      |
+| `/etc/resolv.pre-tailscale-backup.conf` | present since September 2025        | restored and removed         |
+| `/etc/resolv.conf`                      | `8.8.8.8`, `mtime` 2026-12-15 21:21 | byte-identical, same `mtime` |
+| health warnings                         | a failed `resolvconf` call          | none                         |
+| nodes on the `tailnet`                  | 4 of 5                              | 4 of 5, unchanged            |
 
-- **`tailscale set --accept-dns=false` on the VPS.** The host running the
-  control plane stops depending on the `tailnet` for its own resolution, and
-  `tailscaled` stops touching `resolv.conf` at all. It costs that host
-  `MagicDNS`, which matters more since the `tailnet` names added on 2026-12-14
-  (`tailscale_resolver_domains`).
-- **A `DERP` map `headscale` does not fetch**: a static `derp.paths` file, or
-  its embedded `DERP` server, so startup needs no external lookup. Keeps
-  `MagicDNS` and costs more configuration.
+Removing that backup is the part that matters. It is how `tailscaled` says it
+has handed the file back: the 2026-12-15 recovery copied the backup over
+`resolv.conf` by hand, which restored resolution and left the client still
+owning the file, so the next reconfiguration would have overwritten it again.
+That is the "not durable" this item used to describe.
 
-Whichever is chosen, prove it by rebooting with the `tailnet`-only
-`resolv.conf` in place, not by reasoning about it. The failure only appears
-on a boot that starts from a cold `tailnet`.
+**The trade this item used to describe does not exist.** It read as a choice
+between losing `MagicDNS` and configuring a static `DERP` map. There is
+nothing to lose: `systemd-resolved` is not in the query path on that host -
+`/etc/resolv.conf` is a plain file from `SolusVM` that glibc reads directly,
+and `resolvectl` reports `resolv.conf mode: foreign` - so the client runs
+`dns.directManager` and "accept DNS" there can only ever have meant replacing
+the host's only resolver. `tailscale_resolver_servers`, which gives the other
+three nodes the `tailnet`'s names back, pins them through `resolvectl` and so
+decides nothing on that host. It is left empty on purpose, and nothing there
+looks up a `.lan` name anyway.
+
+**What the reboot has to show**: `headscale` active on the first attempt with
+no restart counter, `/etc/resolv.conf` still holding `8.8.8.8`, every node
+back, and no health warnings. The failure only appears on a boot that starts
+from a cold `tailnet`, so a restart of the daemon - which was done, and which
+left the file untouched - is not the same test.
+
+**It takes real things down while it runs**, which is why it is here rather
+than done: the `tailnet`'s whole control plane, the `OpenBao` transit instance
+that unseals the home server, the `knot` instance answering the
+`_acme-challenge` delegations, and the game server.
 
 ## Done: the failover teardown is tidied, and deleting the database was wrong
 
@@ -659,58 +674,77 @@ holds. The reason to think before writing it is that a missed mapping leaves a
 change committed to `/etc/config` and not running, which is a quieter fault
 than a Wi-Fi blip and much harder to see.
 
-## The VPS cannot reach the registry, and its `apt` index is frozen
+## Done: the firewall came up without a public rule, and the forge left the internet
 
-**`apt-get update` on the VPS has not fetched the Debian registry since
-2026-12-16.** It reports
+**The forge, both package registries and the library were unreachable from
+the internet for two days, and the cause was one missing `ufw` rule.**
+`bootstrap_ufw_manage` went true for `homelab` in `e74eec6`, written 2026-12-14
+and applied there 2026-12-16 at 14:00:56. `bootstrap_ufw_rules` scoped 443 to
+`10.0.0.0/24` and `172.16.0.0/12`; a public entry was never written. The last
+request from a public address reached `nginx` at 13:59:09, 107 seconds before
+the firewall came up. 9596 public requests were served on the last whole day
+before it and none on either day after.
 
-```text
-Err: https://forgejo.bobbalisa.org/api/packages/pillarsdotnet/debian stonking InRelease
-  Could not connect to forgejo.bobbalisa.org:443 (73.120.144.46), connection timed out
-```
+Fixed 2026-12-18 by adding public rules for 80 and 443. The forge answers
+`/api/v1/version` from the VPS in 0.305 s, `apt-get update` fetches the
+registry again, and `golangci-lint 2.16.0-1` has a candidate there.
 
-and `curl` to the same address confirms it: `curl: (28) Connection timed out
-after 10003 milliseconds`. The host carries packages it installed from that
-registry before the forge moved -- `fnm 1.39.0-1~ppa3~ubuntu26.10.1` among them
--- so this is a change rather than a thing that never worked.
+### Why every measurement pointed somewhere else
 
-**Everything on the path checks out, which is what makes it worth an item
-rather than a fix.** Measured 2026-12-18:
+Nothing logged a refusal. The policy is drop, so every connection from outside
+died in silence, and the one port that stayed open made the house look
+reachable.
 
-| what                              | result                                                            |
-| --------------------------------- | ----------------------------------------------------------------- |
-| the name resolves                 | `73.120.144.46`, alongside `router` and `homelab`                 |
-| that is the current `WAN` address | `ubus call network.interface.wan status` agrees, so no `DDNS` lag |
-| 443 is forwarded                  | `firewall.homelab_https` `DNAT`s `WAN` 443 to `10.0.0.2`          |
-| the route is ordinary             | `via 96.44.137.1 dev eth0`, no policy rule                        |
-| the `tarpit` is not blocking it   | `96.44.137.73` is in neither `blocked4` nor `blocked6`            |
-| a `TCP` connect opens             | the shell's `/dev/tcp` returns 0; it is 443 that never answers    |
+| what was measured               | what it showed                     | why it misled                                           |
+| ------------------------------- | ---------------------------------- | ------------------------------------------------------- |
+| the name resolves               | `73.120.144.46`, correct           | ruled out `DNS`, which was right                        |
+| that is the live `WAN` address  | `ubus` agrees, no `DDNS` lag       | ruled out the address, also right                       |
+| 443 is forwarded                | `DNAT` to `10.0.0.2` in the config | the forward was never the problem                       |
+| the route is ordinary           | `via 96.44.137.1`, no policy rule  | the route was never the problem                         |
+| the `tarpit` is not blocking it | absent from `blocked4`/`blocked6`  | true, and the wrong firewall                            |
+| 65432 answers from outside      | open throughout                    | **it forwards to `acermagic`, where `ufw` is inactive** |
 
-So the drop is between the VPS and the house -- the hosting side filtering
-outbound, or the home `ISP` filtering inbound from that range -- and not
-anything this repository configures. It needs a test from a second external
-vantage point to say which, since one host is one data point.
+That last row is the whole trap. One port answering and the rest timing out
+reads as a per-port filter somewhere in the path, which is why the hosting
+side and the home `ISP` were suspected and a second external vantage point
+looked necessary. It was never needed: the two ports land on different hosts.
 
-**The `tailnet` already carries it.** `curl --resolve` against `homelab`'s
-`tailscale` address returns `200` in `0.42 s`, so both hosts can see each other
-perfectly well; it is only the name that resolves to a path that does not work.
-Pointing the VPS at `100.64.0.3` for this name -- `/etc/hosts`, or a view in
-`roles/resolver` -- would fix `apt` and `git` there in one line. The reason that
-is not already done is that it is a DNS decision on the one host with a public
-address, taken while the real fault is not understood, and it would mask the
-fault rather than fix it. It also lands on the one host whose resolution path
-is already unsettled -- see "Decide how the VPS resolves names before
-`headscale` is up" above, which is about the same `resolv.conf`.
+### What settled it
 
-**What it costs today is bounded and it will grow.** A package published to the
-registry after 2026-12-16 does not exist as far as `apt` on that host is
-concerned -- not "no candidate" but no such package -- and `roles/sources` is
-explicit about what that does: a name in `sources_packages` with no candidate
-fails the whole "Install new packages" transaction and takes every other package
-down with it. `golangci-lint` is the first to hit this and is skipped there in
-`host_vars`, with the reason written out. **Every registry package published
-from now on needs the same entry until this is fixed**, and each one is a line
-that has to be remembered.
+`tcpdump` on `homelab`'s `enp6s0`, with a connection fired from the VPS at the
+same time. The `SYN` arrives, correctly translated to `10.0.0.2:443`, and is
+answered with nothing - seven retries - while the same capture carries this
+host's own live outbound connection to the VPS. Everything upstream works and
+the destination is dropping. `ufw status` then shows 443 allowed from the
+`LAN` and the container bridges and nowhere else, beside a `65432/tcp ALLOW IN
+Anywhere` that explains the asymmetry on sight.
+
+### What else it had already cost
+
+`acc3f2d`, "let the CI containers on `homelab` reach the forge over HTTPS", was
+this same wall seen from inside the house: every job cloning over HTTPS died
+on a 135-second timeout, it was read as the container bridge being unable to
+reach the host, and `trivy` was baked into the CI image to avoid fetching it.
+The bridge was never the problem. The `golangci-lint` entry in
+`sources_skip_packages` on the VPS was the other one; it stays, because nothing there
+wants a Go linter, but it is a preference now rather than a workaround.
+
+### The narrow rules are kept on purpose
+
+`tasks/ufw.yml` only ever adds, so a rule dropped from the list stays on the
+host regardless. More to the point, if the public entry is ever removed
+deliberately, the `LAN` and the CI containers should keep working rather than
+break as collateral.
+
+### One check-mode bug found on the way
+
+`roles/bootstrap/tasks/ufw.yml` read the firewall's state with
+`ansible.builtin.command` and no `check_mode: false`, so `--check` skipped both
+reads and returned empty output. The guard that refuses to close the door on
+the `ssh` port then searched an empty string and failed every time, which made
+the file impossible to check-run on any host. The status read failed the other
+way and quietly: an empty string does not contain `inactive`, so a check
+against a host whose firewall is off reported no intention to turn it on.
 
 ## Done: the three things found while adding runner preference
 

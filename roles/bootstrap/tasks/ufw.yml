@@ -9,10 +9,19 @@
 # deny-incoming policy on every host in the inventory at the next converge,
 # including hosts whose services have never had a rule written for them.
 
+# BOTH READS NEED check_mode, and without it --check cannot run this file at
+# all. ansible.builtin.command is SKIPPED under --check and returns rc 0 with
+# empty stdout, so the assert below searched an empty string for the ssh port
+# and failed every time - measured on homelab 2026-12-18, reporting "No added
+# rule mentions port 65432" while "ufw show added" on the host listed exactly
+# that rule. The status read fails the other way, quietly: an empty string
+# does not contain "inactive", so a check run against a host whose firewall is
+# OFF reports no intention to turn it on.
 - name: "Find out whether the firewall is already up"
   ansible.builtin.command:
     cmd: "ufw status"
   changed_when: false
+  check_mode: false
   register: "bootstrap_ufw_status"
 
 - name: "Read back the rules that have been added"
@@ -21,6 +30,7 @@
   ansible.builtin.command:
     cmd: "ufw show added"
   changed_when: false
+  check_mode: false
   register: "bootstrap_ufw_added"
 
 - name: "Set the default policies"
