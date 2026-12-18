@@ -383,6 +383,54 @@
         value: "{{ forgejo_fetch_task_wait_timeout }}"
       notify: "Restart Forgejo"
 
+    # GIVE ONE RUNNER FIRST REFUSAL, and let the others take what it cannot.
+    # Same patch and the same "an unpatched Forgejo ignores the key" argument
+    # as the hold above.
+    - name: "Prove the head start is shorter than the hold"
+      when: "forgejo_preferred_runner_label | length > 0"
+      ansible.builtin.assert:
+        fail_msg: >-
+          forgejo_fetch_task_preference_delay
+          ({{ forgejo_fetch_task_preference_delay }}) must be shorter than
+          forgejo_fetch_task_wait_timeout
+          ({{ forgejo_fetch_task_wait_timeout }}). The forge caps the head
+          start at whatever is left of the hold, so a delay at or past it
+          leaves an unpreferred runner querying once as its budget runs out
+          rather than giving way for a moment. Both must be written in whole
+          seconds with an "s" suffix so they can be compared here.
+        quiet: true
+        success_msg: >-
+          a runner without the
+          "{{ forgejo_preferred_runner_label }}" label gives way for
+          {{ forgejo_fetch_task_preference_delay }} of the
+          {{ forgejo_fetch_task_wait_timeout }} hold
+        that:
+          - "forgejo_fetch_task_preference_delay is match('^[0-9]+s?$')"
+          - "forgejo_fetch_task_wait_timeout is match('^[0-9]+s?$')"
+          - >-
+            forgejo_fetch_task_preference_delay | regex_replace('s$', '')
+            | int
+            < forgejo_fetch_task_wait_timeout | regex_replace('s$', '') | int
+
+    - name: "Give one runner first refusal on a job"
+      when: "forgejo_appini.stat.exists"
+      loop:
+        - option: "FETCH_TASK_PREFERRED_LABEL"
+          value: "{{ forgejo_preferred_runner_label }}"
+        - option: "FETCH_TASK_PREFERENCE_DELAY"
+          value: "{{ forgejo_fetch_task_preference_delay }}"
+      community.general.ini_file:
+        group: "{{ forgejo_group }}"
+        mode: "u=rw,g=r,o="
+        option: "{{ item.option }}"
+        owner: "root"
+        path: "{{ forgejo_config_dir }}/app.ini"
+        section: "actions"
+        value: "{{ item.value }}"
+      loop_control:
+        label: "{{ item.option }}={{ item.value }}"
+      notify: "Restart Forgejo"
+
     # LET A LONG JOB OUTLIVE THE FORGE'S OWN CLEANUP. Forgejo cancels a task
     # still running after ENDLESS_TASK_TIMEOUT, 3h unless set, whatever the
     # runner allows; see forgejo_runner_timeout in defaults/main.yml.

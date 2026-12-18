@@ -506,6 +506,51 @@ forgejo_runner_fetch_timeout: "30s"
 # while bisecting anything that looks like a stuck job.
 forgejo_fetch_task_wait_timeout: "25s"
 
+# PREFER ONE RUNNER, and overflow to the rest only when it is busy. Needs the
+# same patches/forgejo/0002 as the hold above, which is where the preference
+# lives and where the reasoning is written out in full.
+#
+# Forgejo has no notion of runner priority. runs-on is an AND-match on
+# labels: it says whether a runner MAY take a job, never which of several
+# eligible runners SHOULD. Before the hold above there was an accidental
+# lever - a runner polling every 2s beat one polling every 30s - and the hold
+# deliberately removed it, because now every idle runner is woken by the same
+# notification and the claim goes to whichever queries first. On this estate
+# that is a three-way coin toss between a 14900K and two much smaller
+# machines.
+#
+# A runner that does not carry this label waits
+# forgejo_fetch_task_preference_delay before trying to claim. That is the
+# whole mechanism, and it needs no capacity bookkeeping: forgejo-runner calls
+# FetchTask only while capacity - inProgressTasks > 0, so a saturated homelab
+# holds no request, is subscribed to nothing, and is not in the race at all.
+# The delay then elapses with nobody having claimed and the job overflows,
+# which is the wanted behaviour arrived at by leaving something out.
+#
+# The label is the one each host adds through forgejo_runner_extra_labels
+# below, so this needs no new label and no workflow change anywhere.
+#
+# Empty prefers nobody and restores the coin toss; that is the value to set
+# while bisecting anything that looks like a job landing on the wrong host.
+forgejo_preferred_runner_label: "homelab"
+
+# How long a runner without that label waits before trying to claim.
+#
+# Long enough to cover the preferred runner's own query, which is a local
+# SQLite read in single-digit milliseconds, and short enough to disappear
+# beside a job that runs for minutes. A second is three orders of magnitude
+# clear of the thing it has to beat and still under 1% of the shortest job
+# this estate runs.
+#
+# It is taken OUT OF forgejo_fetch_task_wait_timeout rather than added to it,
+# so the hold still answers within that timeout and the relationship with
+# forgejo_runner_fetch_timeout is unchanged. The assert in tasks/main.yml
+# keeps it under the hold anyway: a delay at or past the hold is degenerate,
+# leaving an unpreferred runner to query once as its budget runs out.
+#
+# "0" disables the preference however the label above is set.
+forgejo_fetch_task_preference_delay: "1s"
+
 # The runs-on labels this runner offers, PINNED BY DIGEST rather than by tag.
 #
 # Every job in this estate runs inside one of these images, as root, with the
@@ -552,8 +597,10 @@ forgejo_runner_labels:
 # Separate from the list rather than an override of it, because a host_vars
 # copy of the four entries above would keep whatever digests it was written
 # with: a bump here would reach every host except the one that cared enough
-# to have its own label. Empty on every host but homelab, which carries a
-# "homelab:" label for deb-mirror's nightly publish.
+# to have its own label. Every runner host now sets one entry here naming
+# itself - homelab's was first, for deb-mirror's nightly publish - and
+# forgejo_preferred_runner_label above reuses homelab's rather than
+# introducing a label of its own.
 forgejo_runner_extra_labels: []
 
 # The instance the runner registers against. Empty follows forgejo_root_url,
