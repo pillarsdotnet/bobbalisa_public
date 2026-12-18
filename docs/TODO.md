@@ -436,33 +436,89 @@ conflicts on every upstream bump. Two better options:
   whether running both means maintaining two vulnerability sources that will
   disagree.
 
+## Thirty findings the fork has never seen, now that its linter runs
+
+`golangci-lint` v2.12.1 -- the version `Forgejo`'s own `Makefile` pins -- does
+not report findings against `Go` 1.27. It **panics**, in `staticcheck`'s `IR`
+builder, and every linter in the run reports nothing:
+
+```text
+buildir: package "poll" (isInitialPkg: false, needAnalyzeSource: true):
+  unexpected expr: *ast.KeyValueExpr
+  honnef.co/go/tools@v0.7.0/go/ir/builder.go:888
+```
+
+The package named is `internal/poll`, from the standard library, so no project
+has to use new syntax to hit it. `golangci-lint-debian` packages 2.16.0, which
+carries `honnef.co/go/tools` v0.8.2 and completes the same run; it is published
+to the registry and **installed nowhere**, which is two lines when somebody
+wants it -- `golangci-lint` in `sources_packages.common` and in
+`sources_auth_required_packages.forgejo`, since the registry is its only
+candidate.
+
+**Installing it does not fix `make lint-go`**, and that is worth saying plainly
+rather than discovering later. The target runs
+`go run $(GOLANGCI_LINT_PACKAGE)`, so it fetches and builds the pinned version
+and ignores any binary on the host. Overriding the environment variable works
+and costs no commit in the fork:
+
+```sh
+GOLANGCI_LINT_PACKAGE='github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0' \
+  make lint-go
+```
+
+Editing `Makefile:42` instead would conflict on every rebase, since upstream
+owns that line and `renovate` bumps it.
+
+Run that way on 2026-12-18 the fork reports **30 issues: 26 `modernize`, 3
+`staticcheck`, 1 `nolintlint`**, every one of them in upstream's code and none
+in anything this estate's commits touch. They are a pre-existing backlog that
+was invisible while the linter crashed, not a regression. The `staticcheck`
+one is a deprecated `structs.Hook.Config` in `services/webhook/general.go`; the
+rest are `strings.Split` calls that `strings.Cut` would replace.
+
+Two questions to settle before anything is done with them. Whether a fork
+should carry fixes for upstream's lint backlog at all, given that upstream
+does not accept this estate's commits and every fix is a rebase conflict
+waiting to happen. And whether the fork should pin 2.16.0 in a commit of its
+own anyway, so `make lint-go` works without remembering an environment
+variable -- one line, one conflict per upstream bump, against a target that is
+otherwise unusable.
+
 ## Three things found while adding runner preference on 2026-12-17
 
-### Nothing proves the fork's dispatch changes survived a rebuild
+### Nothing proves the runner-order MIGRATION survived a rebuild
 
-`debian/rules` overrides `dh_auto_test` with nothing, deliberately: upstream's
-suite needs a database, fixtures and a git identity. What stands in its place
-is `debian/mldsa-check`, and that proves the `ssh-mldsa44-ed25519` commit only.
-A build that checked out the wrong commit, or an upstream rebase that dropped
-the other two, produces a package that installs, starts, serves everything and
-passes every check in the file.
+Half of this closed on 2026-12-18. `debian/rules` in `forgejo-debian` now
+greps the built binary for `FETCH_TASK_PREFERENCE_DELAY`, beside the
+`FORGEJO_VERSION` and `mldsa-check` assertions it already made, so a build
+that fetched the wrong commit or a rebase that dropped the dispatch commits
+fails at build time rather than weeks later. `FORGEJO_VERSION` could not stand
+in for it: that string is built from the `upstream` line in
+`debian/upstream-fork`, so it names the release the fork branches from and
+reads the same against a fork that has lost every commit on top of it.
 
-The failure is quiet in both directions. Without the hold, jobs still run;
-they just wait for the next poll. Without the preference, jobs still run; they
-just land on the wrong host. Neither shows up as an error anywhere.
+**The schema is the half still open, and it is a different kind of check.**
+`forgejo_migration` must hold `v17z_add-action-runner-sort-order` after the
+upgrade, and `action_runner` must have a `sort_order` column. A `grep` over a
+binary cannot see either: the migration is registered from its own file's
+`init()`, so a build that lost the file still carries every string the
+dispatch code does. A package built without it starts cleanly and silently
+ignores every order on the page.
 
-A check in the shape of `mldsa-check` would close it: the two commits add two
-`INI` keys between them, so asserting the built binary contains
-`FETCH_TASK_WAIT_TIMEOUT` and `FETCH_TASK_PREFERENCE_DELAY` costs one `grep`
-over the binary and catches a lost change at build time instead of weeks
-later. That is exactly the check used by hand to confirm the upgrade on
-2026-12-17, which is the argument for making it part of the build.
+Both were confirmed by hand on 2026-12-18 after the `mldsa3` upgrade -- the
+log line `Migration[v17z_add-action-runner-sort-order]`, the row in
+`forgejo_migration`, and `sort_order INTEGER NOT NULL DEFAULT 0` in
+`pragma_table_info` -- which is the argument for making it a task in
+`roles/forgejo` rather than a thing somebody remembers to look at. It belongs
+beside the `mldsa` version assertion there, which already runs on every
+converge and already reads the installed binary before writing the unit.
 
-The runner order needs a second kind of check, because it is schema rather
-than configuration: `forgejo_migration` must hold
-`v17z_add-action-runner-sort-order` after the upgrade, and `action_runner`
-must have a `sort_order` column. A package built without the migration starts
-cleanly and silently ignores every order on the page.
+**It is also the one thing in this package that cannot be rolled back
+quietly.** `forgejo_migrations.Migrate` refuses to start against a database
+holding a migration the binary does not register, so going back to a stock
+`Forgejo`, or to any revision before `mldsa3`, needs the row deleted first. The
+migration file names the statement.
 
 ### A compiler wrapper that fails closed on an unreachable cache
 
