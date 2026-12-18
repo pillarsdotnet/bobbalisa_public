@@ -436,6 +436,58 @@ conflicts on every upstream bump. Two better options:
   whether running both means maintaining two vulnerability sources that will
   disagree.
 
+## Give the router a post-quantum host key, probably by forking `dropbear`
+
+**The router's key exchange is already post-quantum; its host key is not.**
+Measured 2026-12-18 against `dropbear` v2026.94, which is what the device runs:
+
+```text
+debug2: KEX algorithms: sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,
+  curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group14-sha256,...
+debug2: host key algorithms: ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-256
+debug1: kex: algorithm: sntrup761x25519-sha512
+```
+
+So a session to this device is already safe against harvest-now-decrypt-later:
+the hybrid `sntrup761` exchange is offered first and is what gets negotiated,
+with no configuration on either side. **What is left is authentication**, and
+splitting those two is the whole of this item -- "enable post-quantum
+encryption" is done, and the work that remains is post-quantum signatures.
+
+**The client half is ready and waiting.** `openssh-client`
+`1:10.6p2-1ubuntu1~ppa1` from the registry offers `ssh-mldsa44-ed25519` and its
+certificate form, the same algorithm the forge authenticates with, so the only
+side that cannot speak it is the router.
+
+**Nothing can be installed to fix this**, which is why forking is the likely
+answer rather than a fallback. This target's feed
+(`snapshots/targets/airoha/an7581`) carries no `openssh` package at all, so
+replacing `dropbear` with `OpenSSH` means building it for
+`aarch64_cortex-a53`, not installing it. Space is not the obstacle either way:
+`/overlay` has 336 MB free of 352 MB.
+
+Three routes, in rough order of how much they cost:
+
+- **Patch `dropbear`.** It already carries `sntrup761`, so the primitive and
+  the hybrid-construction plumbing are there; what is missing is an `ML-DSA`
+  signature type and its host-key handling. Smallest codebase of the three and
+  the one that keeps the device's existing init, config and footprint. It is
+  also a fork of a security-critical daemon on the host that is the LAN's only
+  route out, which is the real cost.
+- **Build `OpenSSH` for `OpenWrt`.** The patch is already carried for `amd64`,
+  so this is a cross-build rather than new work, but it swaps the whole `SSH`
+  server on the router for one nothing else on the device expects.
+- **Leave it.** Worth stating plainly: a forged router host key needs a
+  quantum adversary that does not exist yet and a position on the path, and
+  the keys rotate. The exposure is impersonation of this one host in future,
+  not any recorded session, because the exchange is already hybrid.
+
+Whichever is chosen, the test is the client's own output: a connection whose
+`host key algorithm` line reads `ssh-mldsa44-ed25519` rather than
+`ssh-ed25519`. Confirm the `KEX` line still says `sntrup761x25519-sha512`
+afterwards, since a hand-built daemon is the easy way to lose what is working
+today.
+
 ## Changing one `uci` list reloads the radio and drops every station
 
 **Every `uci` task in `roles/openwrt_router` notifies all four reload handlers,
