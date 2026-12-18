@@ -406,6 +406,36 @@
 # disabled-services one, usually), far from the apt message that explains it.
 # A package that is legitimately absent on some host or release belongs in
 # sources_skip_packages or sources_auth_required_packages, not in a blanket ignore.
+#
+# BEFORE THE INSTALL, because what it refuses is an install that undoes
+# itself. "Purge the packages no host in this estate wants" runs after this
+# one, so a name in both lists is installed and then purged on every single
+# converge - the end state is right, which is exactly why nobody notices. One
+# name had been in both since the HP backend work: hplip, which cost about
+# 20 MB downloaded, unpacked and removed on three hosts per run until
+# 2026-12-18, and which surfaced in a --check diff that was looking at
+# something else.
+- name: "Refuse a package this role would install and then purge"
+  ansible.builtin.assert:
+    that:
+      - "candidate_packages | intersect(sources_absent_packages) | length == 0"
+    fail_msg: >-
+      {{ candidate_packages | intersect(sources_absent_packages) | join(', ') }}
+      appears both in sources_packages and in sources_absent_packages. The
+      purge task runs after the install, so this host would fetch and install
+      it and then remove it again on every converge. Decide which list is
+      right - sources_absent_packages is for a package that keeps coming back
+      as somebody else's recommends - and take it out of the other.
+    quiet: true
+  tags:
+    - "install_optional_packages"
+  vars:
+    candidate_packages: >-
+      {{ (sources_packages.common
+          + (sources_packages.desktop if bootstrap_gui | bool
+             else sources_packages.headless))
+         | reject('in', sources_skip_packages) | list | unique }}
+
 - name: "Install new packages"
   ansible.builtin.apt:
     auto_install_module_deps: true

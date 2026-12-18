@@ -485,13 +485,18 @@ sources_auth_required_repos: []
 # viu, yq-go, atuin, jujutsu and yt-dlp each had a second candidate there,
 # which made the registry look optional for them. Against stonking's archive
 # alone - checked on the VPS and the other desktop on 2026-12-03, which between them
-# carry the common, headless and desktop groups - these eight have no
-# candidate but the registry. emacs-nox is the whole of the headless group and
-# comes from the archive; desktop-extra is a direct .deb URL rather than an
-# apt package, so neither group adds an entry here.
+# carry the common, headless and desktop groups - these had no candidate but
+# the registry. emacs-nox is the whole of the headless group and comes from
+# the archive; desktop-extra is a direct .deb URL rather than an apt package,
+# so neither group adds an entry here.
+#
+# golangci-lint joined them on 2026-12-18, measured the same way: the archive
+# has no package of that name on any series this estate runs, so the registry
+# is its only candidate on all three hosts that carry it.
 sources_auth_required_packages:
   forgejo:
     - "fnm"
+    - "golangci-lint"
     - "headscale"
     - "helm"
     - "lazyjira"
@@ -1119,6 +1124,20 @@ sources_packages:
     - "gitlab-cli"
     - "gnupg-agent"
     - "gnupg-utils"
+    # From this estate's own registry, built by golangci-lint-debian, and NOT
+    # the version the archive carries - there is none. It is here rather than
+    # in the desktop group because what wants it is a Go checkout, not a
+    # display; the VPS skips it through sources_skip_packages for a reason
+    # that is about reachability rather than taste. See its host_vars.
+    #
+    # WHY A PACKAGED ONE AT ALL, when every Go project runs the version its
+    # own Makefile pins: because that version decides which language the
+    # linter can read. golangci-lint embeds the parser, the type checker and
+    # the IR builders its linters analyse with, and one built against a Go
+    # older than the code under test panics in staticcheck's IR builder
+    # instead of reporting anything. Measured 2026-12-18: v2.12.1 dies on
+    # Go 1.27's internal/poll and runs no linters at all; 2.16.0 completes.
+    - "golangci-lint"
     - "golang-docker-credential-helpers"
     - "golang-github-machinebox-graphql-dev"
     - "golang-github-shurcool-graphql-dev"
@@ -1697,7 +1716,20 @@ sources_packages:
     - "gwenview"
     - "haruna"
     - "hershey-fonts-data"
-    - "hplip"
+    # NO "hplip" HERE, and it was listed until 2026-12-18. It is in
+    # sources_absent_packages, and the purge task that reads that list runs
+    # AFTER "Install new packages", so every converge of a desktop host
+    # installed hplip, hplip-data, libhpmud0, libsane-hpaio and
+    # printer-driver-hpcups and then purged all five again - about 20 MB
+    # downloaded, unpacked and removed on three hosts, every run, to reach the
+    # state the host was already in. The end state was never wrong, which is
+    # why it went unnoticed; it showed up in a --check diff that was looking
+    # at something else.
+    #
+    # The absent entry is the one that is right. HP's backend is the
+    # descriptor leak in docs/TODO.md, and kubuntu-desktop RECOMMENDS hplip,
+    # so it has to be purged on every converge rather than once. Buying an HP
+    # printer reverses that decision, not this line.
     - "ibus-data"
     - "ibus-gtk4"
     - "ibus-wayland"
