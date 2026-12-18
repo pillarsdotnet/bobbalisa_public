@@ -616,7 +616,7 @@
     - name: "Leave a note beside the storage this role did not delete"
       ansible.builtin.copy:
         content: >
-          openbao_enabled was set false for this host on {{ ansible_date_time.date }}.
+          openbao_enabled was set false for this host on {{ '%Y-%m-%d' | strftime }}.
           The service is stopped and the sealed storage below is untouched.
           Deleting it is a deliberate act and this role will not do it.
         dest: "{{ openbao_data_dir | dirname }}/DISABLED-BY-ANSIBLE"

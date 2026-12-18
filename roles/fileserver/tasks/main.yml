@@ -959,3 +959,140 @@
       loop: "{{ fileserver_listing.results }}"
       loop_control:
         label: "{{ item.item.name }}"
+
+# WHAT HAPPENS WHEN THE ANSWER IS "NO LONGER". Until 2026-12-18 setting
+# fileserver_enabled false only skipped the block above, which left smbd, nmbd
+# and wsdd installed, enabled and serving - a host told to stop being a file
+# server went on being one, and the only sign was that converging it changed
+# nothing. A role that cannot be turned off is not a lever.
+#
+# THE SHARE DATA IS NEVER TOUCHED. On homelab that is 424 GB, and two of the
+# four shares have no counterpart anywhere else, so they are the only copy of
+# the machine that wrote them. Deleting a share directory is a decision for a
+# person who has checked that, not a side effect of an inventory edit. The
+# note left in fileserver_root says as much, with the date.
+#
+# smb.conf IS removed, because leaving it is the one thing here that could
+# bite: a stopped smbd with a share definition still on disk re-exports every
+# share the moment anybody runs "systemctl start smbd". With the file gone,
+# starting smbd serves nothing. The package does not own that file - dpkg -S
+# disclaims it - so removing it takes away only what this role wrote, and
+# turning the role back on templates it again.
+#
+# The samba packages stay. Other things want smbclient, and uninstalling is
+# not what being turned off means.
+- name: "Stop being a file server"
+  when: "not fileserver_enabled | bool"
+  block:
+    - name: "Find out whether this host was ever a file server"
+      # Two markers, and BOTH have to be files this role alone writes.
+      # /etc/samba/smb.conf is NOT one: samba-common's postinst generates it,
+      # so dpkg disclaims it on every host rather than only on a file server,
+      # and using it fired this whole teardown on bobse16 and racknerd - two
+      # hosts that have never served a share. Caught by running the check
+      # against the fleet instead of against homelab alone.
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "/etc/systemd/system/wsdd.service"
+        - "/usr/local/sbin/fileserver-rebind"
+      register: "fileserver_leftover"
+
+    - name: "Take the file server apart"
+      when: "fileserver_leftover.results | selectattr('stat.exists') | list | length > 0"
+      block:
+        - name: "Stop and disable the timers this role installed"
+          # Before the daemons, so nothing fires at a share that is about to
+          # stop being served. failed_when false because a unit that was never
+          # installed cannot be disabled, and that is the normal case for
+          # every host that configured only some of these.
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: "stopped"
+            enabled: false
+          loop:
+            - "fileserver-space-check.timer"
+            - "fileserver-replicate.timer"
+            - "fileserver-snapshot.timer"
+            - "fileserver-pull.timer"
+            - "fileserver-dedupe.timer"
+          failed_when: false
+
+        - name: "Stop and disable the daemons"
+          # wsdd first: it advertises the host to Windows, so stopping it
+          # first means nothing is told about a server that is going away.
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: "stopped"
+            enabled: false
+          loop:
+            - "wsdd.service"
+            - "nmbd.service"
+            - "smbd.service"
+          failed_when: false
+
+        - name: "Remove the units, the scripts and the policy files"
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: "absent"
+          loop:
+            - "/etc/systemd/system/wsdd.service"
+            - "/etc/systemd/system/fileserver-space-check.service"
+            - "/etc/systemd/system/fileserver-space-check.timer"
+            - "/etc/systemd/system/fileserver-replicate.service"
+            - "/etc/systemd/system/fileserver-replicate.timer"
+            - "/etc/systemd/system/fileserver-snapshot.service"
+            - "/etc/systemd/system/fileserver-snapshot.timer"
+            - "/etc/systemd/system/fileserver-pull.service"
+            - "/etc/systemd/system/fileserver-pull.timer"
+            - "/etc/systemd/system/fileserver-dedupe.service"
+            - "/etc/systemd/system/fileserver-dedupe.timer"
+            - "/usr/local/sbin/fileserver-rebind"
+            - "/usr/local/sbin/fileserver-space-check"
+            - "/usr/local/sbin/fileserver-replicate"
+            - "/usr/local/sbin/fileserver-subvol"
+            - "/usr/local/sbin/fileserver-snapshot"
+            - "/usr/local/sbin/fileserver-pull"
+            - "/usr/local/sbin/fileserver-dedupe"
+            - "/etc/fileserver-replicate.conf"
+            - "/etc/fileserver-snapshot.conf"
+            - "/etc/fileserver-pull.conf"
+            - "/etc/NetworkManager/dispatcher.d/50-fileserver-rebind"
+            - "/etc/NetworkManager/dispatcher.d/no-wait.d/50-fileserver-rebind"
+            - "/etc/samba/smb.conf"
+
+        - name: "Let systemd forget the units that are gone"
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+
+        - name: "Leave a note beside the data this role did not delete"
+          # Written into the share root itself, because that is where somebody
+          # wondering why 424 GB is sitting there will be looking. It is the
+          # only thing this block adds rather than removes.
+          #
+          # The date comes from strftime rather than ansible_date_time: this
+          # role runs under its own tag, facts are not gathered then, and the
+          # fact reference raised "ansible_date_time is undefined" on every
+          # host that reached this task. roles/openbao has the same line and
+          # therefore the same latent failure in ITS teardown.
+          ansible.builtin.copy:
+            content: |
+              This host stopped being a file server on
+              {{ '%Y-%m-%d' | strftime }}, when fileserver_enabled was set
+              false for it.
+
+              The shares below were NOT deleted, and nothing updates them any
+              more. Before deleting any of them, check whether another host
+              holds the same share: on 2026-12-18 acermagic held the
+              lghvincent-* pair and nothing held the others, which made those
+              others the only copy of the machine that wrote them.
+
+              smbd, nmbd and wsdd are stopped and disabled, and
+              /etc/samba/smb.conf is gone, so starting smbd by hand serves
+              nothing. Set fileserver_enabled true and converge to undo all of
+              this; the share data is still here for it to serve.
+            dest: "{{ fileserver_root }}/README.not-a-file-server"
+            owner: "root"
+            group: "root"
+            mode: "0644"
+          when: "fileserver_root | length > 0"
