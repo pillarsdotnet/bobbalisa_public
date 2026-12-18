@@ -464,27 +464,49 @@ than configuration: `forgejo_migration` must hold
 must have a `sort_order` column. A package built without the migration starts
 cleanly and silently ignores every order on the page.
 
-### The `sccache` backend on `acermagic` refuses connections
+### A compiler wrapper that fails closed on an unreachable cache
 
-`CC` and `CXX` on `bobse16` are `/usr/bin/sccache` wrappers pointing at
-`SCCACHE_WEBDAV_ENDPOINT=http://acermagic:8088`, and that endpoint answers
-with connection refused. Any `cgo` compile fails outright - `go vet` on a
-package that reaches `runtime/cgo` dies with "cache storage failed to read"
-rather than falling back to compiling without a cache.
+Closed on 2026-12-18 as to `acermagic`: nothing was wrong there. The store
+moved to `homelab` with the runner on 2026-12-12, `acermagic` tore its own
+`nginx` server block down cleanly, and
+`/etc/profile.d/50-compiler-cache.sh` on `bobse16` has
+pointed at `http://homelab:8088` ever since. What failed on 2026-12-17 was a
+login session older than that file - the stale endpoint was in one process's
+inherited environment, not on disk anywhere. The file's own header says a
+change needs a new session; it was right.
 
-Measured 2026-12-17 while running the `Forgejo` test suite, worked around with
-`CC=/usr/bin/gcc CXX=/usr/bin/g++` for that one invocation. Decide whether the
-service comes back or the wrappers go away; a compiler wrapper that fails
-closed on an unreachable cache is worse than no cache.
+What that episode did show stands, and is not fixed: `sccache` treats a store
+that refuses its startup probe as fatal, and `CC` here is a wrapper, so an
+unreachable cache fails every `cgo` compile outright rather than degrading to
+a miss. `ccache` on 8089 degrades properly; `sccache` on 8088 does not. One
+unreachable host, one expired `DNS` record or one restart of the serving
+`nginx` takes the toolchain with it. `SCCACHE_MULTILEVEL_CHAIN` or dropping
+the `CC` and `CXX` wrappers - leaving `RUSTC_WRAPPER`, which `cargo` handles -
+are both ways out, and neither has been measured.
 
-### `acermagic` still mints its registration token on `racknerd`
+### `eksctl` on `racknerd` is 152 MB nobody installed
 
-`forgejo_runner_token_host: "racknerd"` in `host_vars/acermagic.yml`, with the
-comment "only `racknerd` has it", from when the forge lived on the VPS. The
-forge is on `homelab` and `racknerd` has no database to read, so a
-re-registration from `acermagic` would go looking for a token on a host that
-cannot mint one. It does not bite while the existing credentials hold, which
-is why it has gone unnoticed since the forge moved.
+Found on 2026-12-18 while correcting `acermagic`'s token host, which named
+`racknerd` from when the forge lived on the VPS. The forge left on 2026-12-12
+taking `/var/lib/forgejo` with it, so the token command had nothing to read
+there; the setting now names `homelab`, and nothing had read it since the
+runner registered on 2026-12-05.
+
+Looking for the forge on `racknerd` turned up two copies of it in
+`/usr/local/bin`, root-owned and disclaimed by `dpkg -S`: the live one at
+`17.0.0+gitea-1.22.0.mldsa-pq1` and a dated `.bak` beside it, 244 MB of
+hand-installed binary that no upgrade would ever have reached, on the only
+host of the four with a public address. The `forgejo` deb has been installed
+there since 2026-12-05 and the unit already pointed at `/usr/bin/forgejo`, so
+both were deleted rather than migrated.
+
+What is left in that directory is `eksctl`, 152 MB from 2026-08-14 with no
+package and no role. `dmarc-summary`, `docker-credential-noop` and
+`openbao-generate-root-token` beside it are written by `roles/mail`,
+`roles/forgejo` and `roles/openbao`, so those are owned; `eksctl` is not.
+There is also an `openbao-generate-root-token~` editor backup, which says
+that script was edited in place on the host at some point rather than only
+through the role.
 
 The two dead runner rows that used to sit beside this are gone: `homelab`
 `id` 1 was deleted on 2026-12-05 and `racknerd` `id` 2 on 2026-12-13, both
