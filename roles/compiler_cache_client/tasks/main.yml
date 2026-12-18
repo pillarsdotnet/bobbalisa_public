@@ -41,6 +41,34 @@
               build rather than merely leaving them uncached.
             quiet: true
 
+    - name: "Check the launchers CC and CXX name are installed"
+      # The same argument as the block above, for the other wrapper. CC
+      # pointing at a file that is not there breaks every compile on the host,
+      # and /usr/lib/ccache/gcc comes from the ccache package rather than from
+      # anything this role installs.
+      when: "compiler_cache_client_set_compilers | bool"
+      block:
+        - name: "Look for the compiler launchers"
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - "{{ compiler_cache_client_cc.split() | first }}"
+            - "{{ compiler_cache_client_cxx.split() | first }}"
+          register: "compiler_cache_client_launchers"
+
+        - name: "Refuse to export a launcher that is not installed"
+          ansible.builtin.assert:
+            that: "item.stat.executable | default(false)"
+            fail_msg: >-
+              {{ item.item }} is named in compiler_cache_client_cc or
+              _cxx but is not an executable here. Exporting it would break
+              every compile on this host rather than leaving them uncached.
+              /usr/lib/ccache/gcc and g++ come from the ccache package.
+            quiet: true
+          loop: "{{ compiler_cache_client_launchers.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
     # ccache reads ONE secondary-storage URL. Naming both transports would
     # quietly honour whichever the template wrote last, and the symptom would
     # be a host that looks configured and caches through the wrong path.
@@ -121,16 +149,13 @@
           {% endif %}
           {% if compiler_cache_client_set_compilers | bool %}
 
-          # sccache for C and C++ as well, so make and autoconf builds are
-          # cached and not only cargo.
-          #
-          # THESE TWO BREAK EVERY CMAKE BUILD ON THIS HOST. They make CC a
-          # command with an argument; debhelper forwards it verbatim as
-          # -DCMAKE_C_COMPILER and cmake rejects a compiler with an argument,
-          # failing at project() with an error that never mentions the cache.
-          # Clear them for a cmake build, as debian/rules does in the airsane
-          # repository, and reinstate the cache with
-          # -DCMAKE_C_COMPILER_LAUNCHER / -DCMAKE_CXX_COMPILER_LAUNCHER.
+          # ccache for C and C++ as well, so make and autoconf builds are
+          # cached and not only cargo. sccache is deliberately NOT used here:
+          # with its store unreachable it exits 2 and writes no object file,
+          # which as CC means every C compile on the host fails rather than
+          # missing the cache. ccache's launcher degrades to a miss, and being
+          # one path rather than a command with an argument it is also what
+          # cmake accepts. Both measured 2026-12-18; see this role's defaults.
           export CC="{{ compiler_cache_client_cc }}"
           export CXX="{{ compiler_cache_client_cxx }}"
           {% endif %}
