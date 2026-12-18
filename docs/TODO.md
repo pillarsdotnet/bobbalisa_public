@@ -357,9 +357,66 @@ Five repositories were deliberately left alone: `anki-debian`,
 `python-mashumaro` carry an upload script, but no workflow of theirs wires
 the secret, so there is nothing there to convert yet.
 
-**`REGISTRY_TOKEN` is still owner-wide and must not be deleted until the
-converted workflows have each run once.** Until then it is the only thing
-holding up any repository whose conversion is wrong.
+### What the sweep broke, and how it showed up
+
+**Removing the secret where it was a step's only `env` key left `env:` with
+nothing under it.** The forge's own schema check refuses that outright - _Line:
+40 Column 19: Expected a mapping got scalar_, then _the workflow file is not
+usable_ - so the job never started. It hit **20 of the 40**, `nodejs` among
+them. A `yaml.safe_load` of every converted workflow finds it in one pass, and
+that pass is now the check to run before pushing a sweep, not after.
+
+**Three repositories publish from a script the sweep never looked at**, so
+they lost their credential outright: `deb-mirror`'s `mirror.py`, and the
+`mirror-shellcheck` and `mirror-trivy` scripts. The sweep keyed on
+`build-check` and `registry-upload` by name. The lesson is to key on the
+_consumer_ - anything mentioning the variable - and not on a filename.
+
+**`mirror.py` asks for a token only after `if not behind: return`.** A night
+with every mirror up to date never touches the credential, so a broken mint
+would have stayed invisible until upstream next released. It now mints and
+discards under Actions, which is why that run prints `credential: minted from
+this job's identity`.
+
+**Every comment that said a secret was needed said so falsely**, 39 of them.
+Rewritten. The account of the sixty-six shadowing repository secrets is kept,
+because a credential minted per run is precisely what stops that recurring.
+
+### `homelab` restarted at 17:21 and took the queue with it
+
+Boot `87b8a9a9` ended 2026-12-18 17:21:01 and boot `de766a01` began 17:22:08.
+Jobs in flight died with the host: `curl: (7) Failed to connect to
+forgejo.bobbalisa.org port 443` in six of them at the same second, and eight
+more - all started 17:20:34 to 17:20:40 - were reaped as failed at 17:32,
+about eleven minutes later. **the forge reaps such a task rather than queueing it
+again**, so those nine repositories had the converted code on `main` and no run
+behind it, and nothing queued to give them one. They were re-triggered by
+hand.
+
+Two failures that look alike are not: `jujutsu-debian` and `yq-go-debian`
+both died on `curl: (28) Connection timed out after 300…ms` fetching
+documentation from upstream, which has nothing to do with any of this.
+
+**`OpenBao` auto-unsealed on that reboot, first attempt, `NRestarts=0`,
+`post-unseal setup complete` at 17:22:26.** The retry drop-in had only been
+proved on throwaway transient units until now; this was a real boot. It
+listens on `100.64.0.3:8200`, the `tailnet` address, so a probe against
+`127.0.0.1:8200` is refused and means nothing.
+
+### Where it stands
+
+Proved end to end, reading the run log rather than the job's colour:
+`uv-debian`, `vips`, `libuv1`, `golangci-lint-debian`, `lazyjira-debian`,
+`jujutsu-debian`, `PSScriptAnalyzer` all report `already present` on an
+upload - a 409, so the minted credential was accepted and `write:package`
+granted - and `deb-mirror` reports its minted credential. 31 of the 40 had a
+green run after the reboot before the nine were re-triggered.
+
+**`REGISTRY_TOKEN` is still owner-wide and must not be deleted until every one
+of the 40 has a successful run behind it.** Until then it is the only thing
+holding up a repository whose conversion is wrong. The two shell mirrors are
+covered by textual identity with a function proved elsewhere, not by a run of
+their own: neither uploads anything while upstream is quiet.
 
 ### `OpenBao` is for the credential this forge cannot mint
 
