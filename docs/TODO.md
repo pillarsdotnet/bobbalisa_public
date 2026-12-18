@@ -409,14 +409,26 @@ Proved end to end, reading the run log rather than the job's colour:
 `uv-debian`, `vips`, `libuv1`, `golangci-lint-debian`, `lazyjira-debian`,
 `jujutsu-debian`, `PSScriptAnalyzer` all report `already present` on an
 upload - a 409, so the minted credential was accepted and `write:package`
-granted - and `deb-mirror` reports its minted credential. 31 of the 40 had a
-green run after the reboot before the nine were re-triggered.
+granted - and `deb-mirror` reports its minted credential.
 
-**`REGISTRY_TOKEN` is still owner-wide and must not be deleted until every one
-of the 40 has a successful run behind it.** Until then it is the only thing
-holding up a repository whose conversion is wrong. The two shell mirrors are
-covered by textual identity with a function proved elsewhere, not by a run of
-their own: neither uploads anything while upstream is quiet.
+**23 of the 40 have a green publishing run; 17 have not published at all.**
+Counting green _runs_ overstates it, and I did overstate it once: a repository
+whose only green job is `lint` has proved nothing about publishing. Every one
+of the 17 carries `paths-ignore: ".forgejo/**"`, which is right - a change to
+CI must not republish a package - so a conversion that touches only
+`.forgejo/` cannot ask for the run that would prove it. All 17 accept
+`workflow_dispatch`.
+
+What _is_ proved for all 40 by reading the files rather than the runs: every
+job that invokes an upload script carries `enable-openid-connect: true` (40
+of 40), no workflow that uploads was left unconverted, and no workflow has an
+empty `env:` or fails to parse.
+
+**`REGISTRY_TOKEN` is still owner-wide and must not be deleted until those 17
+have published.** Until then it is the only thing holding up a repository
+whose conversion is wrong. The two shell mirrors are covered by textual
+identity with a function proved elsewhere, not by a run of their own: neither
+uploads anything while upstream is quiet.
 
 ### `OpenBao` is for the credential this forge cannot mint
 
