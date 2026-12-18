@@ -486,62 +486,90 @@ conflicts on every upstream bump. Two better options:
   whether running both means maintaining two vulnerability sources that will
   disagree.
 
-## Done: the tasks page wears `Forgejo`'s own stylesheet, and all ten are shut
+## Done: the tasks page wears the forge's stylesheet and fetches its menu
 
-**The page asks the forge what to load rather than imitating it.** Done
-2026-12-18, which closes the last of the ten changes. Measured against a real
-forge page at the same viewport: navbar 49 `px` tall in both, identical
-padding, container edge at 32 `px` in both - the chrome is not similar, it is
-the same `CSS` on the same markup.
+**Nothing about the page's appearance is copied any more.** Done 2026-12-18,
+which closes the last of the ten changes. The stylesheet links are read off
+the running instance at converge time; the navbar is fetched by the browser
+at load, with the viewer's own cookies, and transplanted whole.
 
-### Reading beat reconstructing
+### Reading beat reconstructing, twice
 
-The item said both options drift, and the second drifts silently. The way out
-was to take neither: an `Ansible` task reads the `<link rel="stylesheet">`
-`href` values verbatim off `127.0.0.1:3000/user/login` at converge time and templates
-them in. Nothing here knows how to build one.
+The item said both options drift and the second drifts silently. The answer
+was to take neither.
 
-That matters more than it sounds. The forge spells its asset version
-`17.0.2~gitea-1.22.0.mldsa-pq3` where `/api/v1/version` answers
-`17.0.2+gitea-1.22.0.mldsa-pq3` - tilde against plus. Any reconstruction would
-have encoded that substitution and broken on the release that changed it.
-Keeping the query at all is what stops a browser serving six-hour-old `CSS`
-after an upgrade, because the forge sends `max-age=21600`.
+**The stylesheets** are read as `<link>` `href` values off
+`127.0.0.1:3000/user/login` and templated in verbatim. The forge spells its
+asset version `17.0.2~gitea-1.22.0.mldsa-pq3` where `/api/v1/version` answers
+`17.0.2+gitea-1.22.0.mldsa-pq3`; any reconstruction would have encoded that
+tilde-for-plus and broken on the release that changed it. Keeping the query is
+what stops a browser serving six-hour-old `CSS` after an upgrade, because the
+forge sends `max-age=21600`. Loopback, not `nginx` or the public name: no
+`TLS`, no `DNS`, no allow list, and it answers mid-reload.
 
-Straight to the loopback port, not through `nginx` or the public name: no
-`TLS`, no `DNS`, no allow list, and it answers while `nginx` is reloading.
-`/user/login` renders a full `<head>` for an anonymous caller, so this needs
-no credential.
+**The navbar** took two wrong turns before this. First it was a hand-made bar
+with nine plain links; the forge shows five, because the logo is the dashboard
+link and the rest live behind the bell and two dropdowns. Then it was
+`Forgejo`'s markup with `Forgejo`'s five links and `Forgejo`'s icons, which
+still was not the same, and never could be: a file on disk cannot know who is
+reading it, so it has no avatar, no name, no unread count, no "Your profile",
+no "Starred", no "Sign out".
 
-### The silent failure is now loud, in two places
+The browser does know. It carries the viewer's cookies, so the page fetches
+`/explore/repos`, lifts `<nav id="navbar">` out with `DOMParser` and swaps it
+in - 13.5 `KB` of navbar out of 99 `KB`, once per load, because the forge has
+no fragment endpoint. What appears is the menu that viewer gets anywhere else
+on the instance, **including whatever a later release adds**. The
+hand-maintained link list, the last thing here that could rot, is gone.
 
-A renamed asset renders as unstyled `HTML`, not as an error, so both ends
-check it and **both were proved to fail**:
+One fix-up is needed: the fetched page marked its own link active, so every
+`active` is cleared and set on this page instead. Leaving it would show the
+viewer standing somewhere they are not.
 
-- `Ansible` refuses to install the page when no `href` matches, naming the
-  pattern it tried. Proved by overriding the pattern: the converge stops at
-  that task.
-- The browser test fetches every asset the template named and asserts 200,
-  then asserts `#navbar` computes to `display: flex`. Proved by renaming
-  `index.css` in the fixture: `404 index-RENAMED.css`.
+### There is no frozen copy behind it, and that was the point of a question
 
-Thirteen checks pass now, the twelve from before plus that one.
+The fallback was justified as what a viewer with `JavaScript` off would see.
+That was wrong twice. `Forgejo` ships
+`<noscript>This website requires JavaScript</noscript>` and strips its own
+`no-js` class at load, so that viewer is not supported by the forge either -
+and this page fetches its own table, so with scripting off there is nothing
+here to look at. The other justification was this fetch failing; but it fails
+when the forge is unreachable, and a frozen menu of links into a down forge is
+worse than no menu. All that remains on failure is the logo, so the page is
+not a dead end.
 
-### What is borrowed and what is still ours
+`class="no-js"` stays on the body, for a reason that is real rather than the
+one first given: `index.css` keys exactly one rule on it, the backdrop that
+lets an open `<details>` dropdown close when you click away. Every menu in the
+fetched navbar is a `<details>`, and no forge `JavaScript` runs here to work
+them, so without that class they would open and never shut.
 
-The navbar, container, table and status labels all use the forge's own classes,
-so a theme or palette change follows without anything here moving. What is left
-is six rules: the sortable-header cursor and its arrow, the no-wrap cells, and
+### Sixteen checks, and every new one proved to fail
+
+A renamed asset renders as unstyled `HTML` rather than as an error, and a
+navbar that quietly stops being fetched looks fine until you notice it is
+nobody's. So both are checked at both ends, and each check was broken on
+purpose first:
+
+| check                                                 | proved by                                  |
+| ----------------------------------------------------- | ------------------------------------------ |
+| `Ansible` refuses the page when no stylesheet matches | overriding the pattern; the converge stops |
+| every asset the page names returns 200                | renaming `index.css` in the fixture        |
+| the navbar is fetched, not frozen                     | removing the `realNavbar()` call           |
+| this page is the active item                          | skipping the fix-up, which leaks `Explore` |
+| the forge being down leaves the logo                  | making the fallback a no-op                |
+
+### What is still ours
+
+Six rules: the sortable-header cursor and its arrow, the no-wrap cells, and
 one colour for `running`, because `index.css` ships green, red, yellow, orange,
-grey and teal labels and no blue. Every colour is one of the theme's variables,
-so there is no light pair and dark pair to keep in step - `forgejo-auto`
-already follows the browser, which both screenshots confirmed.
+grey and teal labels and no blue. Every one uses a theme variable, so
+`forgejo-auto` follows the browser between light and dark with no media query.
 
-**The links still have to be listed**, and that is the part that can still rot:
-`nginx` serves this file from disk, so no forge template runs and
-`forgejo_jobs_page_navlinks` is a hand-checked list. A moved route leaves a
-dead link with nothing complaining. It is nine links and they are the forge's
-most stable ones, which is why this was worth doing anyway.
+**Two things do not work here and cannot**, both because the forge's own
+`JavaScript` is not loaded: the mobile hamburger, which needs a handler, and
+"Sign out", which posts through a `CSRF`-protected form whose token that
+script supplies. The dropdowns do work, being `<details>`.
 
 ## Give the router a post-quantum host key, probably by forking `dropbear`
 

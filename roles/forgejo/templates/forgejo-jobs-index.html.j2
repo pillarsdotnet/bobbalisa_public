@@ -42,28 +42,25 @@
  table.ui.table td, table.ui.table th { white-space: nowrap; }
 </style>
 </head>
-<body>
+<!-- class="no-js" IS LOAD-BEARING, and not for the reason it looks like.
+     Forgejo's own JS strips this class at load and nothing here loads that JS,
+     so the class stays on - which is lucky, because index.css keys exactly one
+     rule on it: the full-viewport backdrop that lets an open <details>
+     dropdown close when you click away. The navbar fetched below is built from
+     <details>, so without this class its menus would open and never shut.
+     It is NOT a no-JavaScript mode. Forgejo ships
+     "<noscript>This website requires JavaScript</noscript>", and this page
+     fetches its own table, so with JavaScript off there is nothing here to
+     see. -->
+<body class="no-js">
 <div class="full height">
-<!-- FORGEJO'S NAVBAR MARKUP, copied structurally rather than visually: the
-     ids and classes are the ones its own template emits, so its stylesheet
-     lays this out instead of a hand-made approximation sitting next to it.
-     nginx serves this file from disk, so no Forgejo template runs for it and
-     the links still have to be listed - they come from
-     forgejo_jobs_page_navlinks, where the comment records that each was
-     checked against the live instance.
-     The current page is a <span class="item active"> rather than an <a>,
-     which is how the forge marks the page you are already on. -->
-<nav id="navbar" aria-label="Navigation bar">
- <div class="navbar-left ui secondary menu">
-  <a class="item" id="navbar-logo" href="/" aria-label="Home">
-   <img width="30" height="30" src="/assets/img/logo.svg" alt="Logo" aria-hidden="true">
-  </a>
-{% for link in forgejo_jobs_page_navlinks %}
-  <a class="item" href="{{ link.href }}">{{ link.label }}</a>
-{% endfor %}
-  <span class="item active">{{ forgejo_jobs_page_label }}</span>
- </div>
-</nav>
+<!-- FILLED IN BY realNavbar() BELOW with the forge's own navbar, fetched with
+     the viewer's cookies. Empty here on purpose: a frozen copy of the menu
+     used to sit in this file and was deleted, because it could only ever be
+     the menu of nobody in particular - no avatar, no name, no unread count,
+     no Your profile, no Sign out - and because the one failure it covered is
+     the forge being unreachable, where every link in it would be dead too. -->
+<nav id="navbar" aria-label="Navigation bar"></nav>
 <div class="page-content">
 <div class="ui container">
 <h1>Recent tasks</h1>
@@ -84,6 +81,77 @@
 </table>
 <div class="none" id="none" hidden>No task running, and none finished in the last {{ (forgejo_jobs_page_recent_seconds | int // 60) }} minutes.</div>
 <script>
+// THE NAVBAR IS FETCHED, NOT COPIED. The menu rendered above is forgejo's
+// markup with forgejo's links, but everything in a real navbar that depends on
+// WHO IS LOOKING cannot be written into a file on disk: the avatar, the name,
+// the unread count, Your profile, Starred, Sign out. This page is one file
+// served to whoever the address list admits, and it has no idea which of them
+// is asking.
+//
+// The browser does know. It is carrying the viewer's own cookies, so asking
+// the forge for a page and lifting its <nav> out gives the exact menu that
+// viewer would get anywhere else on the instance - including links a later
+// forge version adds, which is the whole category of drift this removes.
+//
+// If this fails, or the forge stops emitting #navbar, all that appears is the
+// logo. See logoOnly() for why that is the whole of the fallback.
+//
+// WHAT STILL WILL NOT WORK, because forgejo's own JS is not loaded here: the
+// mobile hamburger, which needs a handler, and Sign out, which posts through a
+// CSRF-protected form whose token that JS supplies. The dropdowns DO work,
+// because they are <details> and need nothing.
+const NAV_SOURCE = '{{ forgejo_jobs_page_nav_source }}';
+const SELF = '{{ forgejo_jobs_page_location }}';
+
+// ALL THAT IS LEFT WHEN THE FETCH FAILS. One link, so the page is not a dead
+// end, and no list of links to go stale - every other entry a frozen menu
+// could offer would point at the forge that just failed to answer.
+function logoOnly() {
+  const nav = document.getElementById('navbar');
+  if (!nav || nav.children.length) return;
+  nav.innerHTML =
+    '<div class="navbar-left ui secondary menu">' +
+    '<a class="item" id="navbar-logo" href="/" aria-label="Dashboard">' +
+    '<img width="30" height="30" src="/assets/img/logo.svg" alt="Logo" aria-hidden="true">' +
+    '</a></div>';
+}
+
+async function realNavbar() {
+  let doc;
+  try {
+    const r = await fetch(NAV_SOURCE, { credentials: 'same-origin', cache: 'no-store' });
+    if (!r.ok) return logoOnly();
+    doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+  } catch (e) {
+    return logoOnly();
+  }
+  const real = doc.getElementById('navbar');
+  if (!real) return logoOnly();
+  // DOMParser does not run scripts, but appending one to the live document
+  // would. The navbar carries none today; this is so that staying true is not
+  // left to the forge.
+  for (const s of real.querySelectorAll('script')) s.remove();
+  // The fetched page marked ITS own link active. This page is the active one.
+  for (const a of real.querySelectorAll('.active')) {
+    a.classList.remove('active');
+    a.removeAttribute('aria-current');
+  }
+  let self = real.querySelector('a[href$="' + SELF + '"]');
+  if (!self) {
+    // CUSTOM_PATH puts this link in the forge's own navbar, so it is normally
+    // already there. If that ever stops being true the page should still say
+    // where you are rather than silently leave nothing marked.
+    self = document.createElement('a');
+    self.href = SELF;
+    self.textContent = {{ forgejo_jobs_page_label | to_json }};
+    real.querySelector('.navbar-left').appendChild(self);
+  }
+  self.className = 'item active';
+  self.setAttribute('aria-current', 'page');
+  document.getElementById('navbar').replaceWith(real);
+}
+realNavbar();
+
 // The snapshot is written by forgejo-jobs-snapshot every {{ forgejo_jobs_page_interval }}s. Polling it
 // twice that often keeps the clock honest without hammering the file.
 const ACTIVE = ['running', 'waiting', 'blocked'];

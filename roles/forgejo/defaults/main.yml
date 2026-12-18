@@ -1617,16 +1617,28 @@ forgejo_jobs_page_stylesheets: >-
 forgejo_jobs_page_lang: "en-US"
 forgejo_jobs_page_theme: "forgejo-auto"
 
-forgejo_jobs_page_navlinks:
-  - {label: "Dashboard", href: "/"}
-  - {label: "Issues", href: "/issues"}
-  - {label: "Pull requests", href: "/pulls"}
-  - {label: "Milestones", href: "/milestones"}
-  - {label: "Explore", href: "/explore/repos"}
-  - {label: "Notifications", href: "/notifications"}
-  - {label: "New repository", href: "/repo/create"}
-  - {label: "Settings", href: "/user/settings"}
-  - {label: "Admin", href: "/admin"}
+# WHERE THE REAL NAVBAR IS FETCHED FROM. The page replaces its own menu with
+# the forge's at load: same origin, the viewer's own cookies, so what arrives
+# is the navbar THAT VIEWER would see - their avatar, their name, their unread
+# count, Your profile, Starred, Help and Sign out, and any link a later forge
+# version adds. None of that can be baked into a file on disk, because this
+# one file is served to whoever the address list admits.
+#
+# A whole page is fetched for 13.5 KB of navbar out of 99 KB, once per load,
+# because the forge has no fragment endpoint. /explore/repos because it renders
+# for a signed-in and a signed-out caller alike, so a viewer with a stale
+# cookie gets a correct signed-out menu rather than an error.
+#
+# THERE IS NO FROZEN COPY BEHIND THIS, and the one that was here was deleted
+# rather than kept. It held forgejo's markup and a hand-checked list of its
+# links, and it was justified as what a viewer with JavaScript off would see -
+# which was wrong twice over. Forgejo itself ships
+# "<noscript>This website requires JavaScript</noscript>", and this page needs
+# JavaScript for its own table anyway, so that viewer never existed. The other
+# justification was this fetch failing; but if it fails the forge is down, and
+# a frozen menu of links into a down forge is worse than no menu. All that is
+# left on failure is the logo, which is one line and needs no list.
+forgejo_jobs_page_nav_source: "/explore/repos"
 
 # WHO MAY READ IT. The page names private repositories and their workflows.
 # nginx's credential test does gate it since the move under /admin/ - two path

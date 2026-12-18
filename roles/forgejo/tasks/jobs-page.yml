@@ -59,7 +59,7 @@
       {{ forgejo_http_addr }}:{{ forgejo_http_port }}/user/login returned no
       stylesheet link matching {{ forgejo_jobs_page_style_pattern }}. The page
       takes its appearance from forgejo's own CSS, so installing it now would
-      serve unstyled HTML. Check what that page's <head> actually contains.
+      serve unstyled HTML - which looks like a broken page, not like an error.
     quiet: true
     success_msg: >-
       {{ forgejo_jobs_page_stylesheets | length }} stylesheet links read from
