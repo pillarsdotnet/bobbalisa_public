@@ -78,19 +78,25 @@ UPLOADERS = (
     "mirror.py",
 )
 
-# Proof that the upload loop ran. Both wordings are in the estate:
-# "  uploaded foo.deb" with "  already present: foo.deb", and
-# "uploaded foo.deb to stonking" with "foo.deb is already in stonking; leaving
-# it". `mirror.py` says so outright, because it is the one that can have
-# nothing to publish and still needs to exercise the credential. Log lines
-# carry a timestamp, so nothing here may be anchored to the start of a line.
+# Proof that the upload loop ran, which is the only thing that proves the write.
+# Both wordings are in the estate: "  uploaded foo.deb" with "  already present:
+# foo.deb", and "uploaded foo.deb to stonking" with "foo.deb is already in
+# stonking; leaving it". Log lines carry a timestamp, so nothing here may be
+# anchored to the start of a line.
 EVIDENCE = re.compile(
     r"already present:"
     r"|; leaving it"
-    r"|credential: minted"
     r"|upload HTTP [0-9]"
     r"|uploaded \S+\.(deb|ddeb|tgz|zst|txt|gz|asc)",
 )
+
+# WEAKER, AND REPORTED AS SUCH. Seven repositories exit before the upload when
+# the version is already published, so they mint a credential and spend it on a
+# package-scope read instead. That proves the forge minted the token, the
+# integration matched the job's claims, and the rights came back - everything
+# except the write. `mirror.py` only says it minted, which is weaker again, and
+# lands in the same bucket rather than in EVIDENCE.
+PROBED = re.compile(r"credential: accepted|credential: minted")
 
 # Lines that hold the word "uploaded" and prove nothing: a summary that can read
 # "0 deb(s) uploaded", and a checksum complaint.
@@ -335,25 +341,50 @@ def job_verdict(forge: Forge, repo: str, job_id: int) -> str:
     """
     base = f"/repos/{OWNER}/{repo}/actions/jobs/{job_id}/logs"
     skipped = False
+    best = ""
     for term in SEARCH_TERMS:
         status, body = forge.get_text(f"{base}?q={urllib.parse.quote(term)}&qi=true")
         if status != HTTP_OK:
             whole, text = forge.get_text(base)
             return verdict_of(text.splitlines()) if whole == HTTP_OK else ""
-        lines = body.splitlines()
-        found = verdict_of(lines)
+        found = verdict_of(body.splitlines())
         if found == "proved":
             return found
+        # A probe beats a bare skip but loses to an upload, so the remaining
+        # terms are still searched rather than returning here.
+        best = found if found == "probed" else best
         skipped = skipped or found == "skipped"
-    return "skipped" if skipped else ""
+    return best or ("skipped" if skipped else "")
 
 
 def verdict_of(lines: list[str]) -> str:
-    """Say what some log lines show about the credential."""
+    """Say what some log lines show about the credential, strongest first."""
     for line in lines:
         if EVIDENCE.search(line) and not NOT_EVIDENCE.search(line):
             return "proved"
+    if any(PROBED.search(line) for line in lines):
+        return "probed"
     return "skipped" if any(SKIPPED.search(line) for line in lines) else ""
+
+
+def scan_run(forge: Forge, repo: str, run_id: object) -> str:
+    """Read every job of one run and return the strongest verdict in it.
+
+    Every job is read, not only the one whose name looks like a publisher:
+    guessing which job uploads is how an earlier audit came back "39 of 40
+    green" while counting lint runs.
+    """
+    _, jobs = forge.get_json(f"/repos/{OWNER}/{repo}/actions/runs/{run_id}/jobs")
+    best = ""
+    for job in as_list(jobs, "jobs"):
+        if job.get("id") is None:
+            continue
+        seen = job_verdict(forge, repo, int(job["id"]))
+        if seen == "proved":
+            return seen
+        if seen == "probed" or (seen == "skipped" and not best):
+            best = seen
+    return best
 
 
 def probe(forge: Forge, target: Target, depth: int) -> Target:
@@ -367,6 +398,7 @@ def probe(forge: Forge, target: Target, depth: int) -> Target:
 
     considered = 0
     skipped = False
+    probed = ""
     for run in as_list(body, "workflow_runs"):
         # The status filter is the forge's to apply. A failed run is read too
         # if one comes back: a build that uploaded one package and then fell
@@ -377,23 +409,19 @@ def probe(forge: Forge, target: Target, depth: int) -> Target:
         if not contains(target.path, target.since, str(run.get("commit_sha", ""))):
             continue
         considered += 1
-        _, jobs = forge.get_json(f"/repos/{OWNER}/{target.repo}/actions/runs/{run_id}/jobs")
-        for job in as_list(jobs, "jobs"):
-            # Every job is read, not only the one whose name looks like a
-            # publisher: guessing which job uploads is how an earlier audit came
-            # back "39 of 40 green" while counting lint runs.
-            if job.get("id") is None:
-                continue
-            seen = job_verdict(forge, target.repo, int(job["id"]))
-            if seen == "proved":
-                sha = str(run.get("commit_sha", ""))[:8]
-                return replace(
-                    target,
-                    state="exercised",
-                    note=f"run #{run.get('index_in_repo')} {sha}",
-                )
-            skipped = skipped or seen == "skipped"
+        seen = scan_run(forge, target.repo, run_id)
+        sha = str(run.get("commit_sha", ""))[:8]
+        where = f"run #{run.get('index_in_repo')} {sha}"
+        if seen == "proved":
+            return replace(target, state="exercised", note=where)
+        if seen == "probed" and not probed:
+            probed = where
+        skipped = skipped or seen == "skipped"
 
+    if probed:
+        # Accepted as proof for the seven that exit before the upload, and
+        # reported apart from a real one so the difference stays visible.
+        return replace(target, state="probed", note=f"{probed}, credential read only")
     if considered == 0:
         return replace(target, state="never-ran", note="no successful post-conversion run")
     return replace(
@@ -421,12 +449,14 @@ def authenticate() -> Forge:
 
 def report(targets: list[Target]) -> list[Target]:
     """Print the state of every repository, worst first, and return the work."""
-    order = {"never-ran": 0, "unproven": 1, "unreachable": 2, "exercised": 3}
+    order = {"never-ran": 0, "unproven": 1, "unreachable": 2, "probed": 3, "exercised": 4}
     say("")
     for target in sorted(targets, key=lambda t: (order.get(t.state, 9), t.repo)):
         say(f"  {target.state:<12} {target.repo:<24} {target.note}")
     todo = [t for t in targets if t.state in {"never-ran", "unproven"}]
-    say(f"\n{len(targets) - len(todo)} exercised, {len(todo)} to build")
+    done = sum(1 for t in targets if t.state == "exercised")
+    weak = sum(1 for t in targets if t.state == "probed")
+    say(f"\n{done} exercised, {weak} probed, {len(todo)} to build")
     return todo
 
 
