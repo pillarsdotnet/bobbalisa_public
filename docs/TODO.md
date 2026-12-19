@@ -430,6 +430,32 @@ whose conversion is wrong. The two shell mirrors are covered by textual
 identity with a function proved elsewhere, not by a run of their own: neither
 uploads anything while upstream is quiet.
 
+### Asking for the runs: `scripts/trigger-unexercised.py`
+
+The script finds the 40 publishers in the local checkouts, reads the log of
+each one's newest successful post-conversion run, and dispatches every
+repository whose log holds no line from the upload loop. It reads logs rather
+than job colours on purpose, and `--watch` reads them again afterwards, because
+the failure worth catching is a dispatch that goes green having published
+nothing. It wants a token in `FORGE_TOKEN`, refuses to write anything until
+`GET /user` names the owner, and `--dry-run` reports without dispatching.
+
+It also settles the five repositories the rollout skipped, from evidence rather
+than from memory: `anki-debian`, `apt-xapian-index`, `epub-shrink` and
+`forgejo-runner-debian` run `build-check` without setting `REGISTRY_SERIES`, so
+they build a package and publish nothing and need no credential at all, and
+`python-mashumaro` holds a `registry-upload` that no workflow of its own runs.
+
+**A dispatch alone will not prove seven of them.** `airsane`, `gimp-deb`,
+`sane-backends`, `python-ajsonrpc`, `filter-rspamd-debian`,
+`shellcheck-mirror` and `trivy-mirror` ask the registry what is published
+before they build and exit 0 when the version is already there - which is
+right, and costs seconds instead of an hour - but it means a re-run of an
+unchanged commit never reaches `registry_token` and goes green having proved
+nothing. `mirror.py` has the answer already: print the minted credential's
+arrival on the way out. Those seven want the same four lines before their
+dispatch means anything.
+
 ### `OpenBao` is for the credential this forge cannot mint
 
 `GitHub` does not trust a `JWT` this forge signed, so the mirror credential
