@@ -900,9 +900,24 @@ forgejo_runner_ci_image_packages:
   # builds as an unprivileged user and needs both.
   - "passwd"
   - "util-linux"
-  # Compiler cache. Every registry-upload in the estate installs this itself
-  # when ccache.bobbalisa.org answers, so it is paid per run today.
+  # Compiler cache, both halves: ccache fronts C and C++, sccache fronts rustc.
+  # Every registry-upload in the estate installs ccache itself when
+  # ccache.bobbalisa.org answers, and the seventeen build-check repositories do
+  # the same with sccache, so both were paid per run until they came in here.
+  #
+  # SCCACHE IS ALSO WHAT TIMESHEET BROKE ON. Its registry.yml exported
+  # RUSTC_WRAPPER=sccache and relied on a per-run apt-get that 2026-12-16
+  # replaced with a check against this list - which did not name sccache - so
+  # cargo stopped with "could not execute process `sccache rustc -vV`". The
+  # workflow installs it at the point of use again, and with it here that
+  # install is a no-op rather than a download.
+  #
+  # 5.4 MB fetched and 16 MB installed on 26.10, against cargo's 456 MB below,
+  # and its four dependencies are all in the image already. 24.04's sccache
+  # 0.7.7 was built with no network backend; it installs there regardless, and
+  # the builds that use it test for "WebDAV: true" before trusting it.
   - "ccache"
+  - "sccache"
   # Small and generally useful: jq for reading API replies, xz-utils for
   # upstream tarballs, patch for quilt, and the three below for the
   # autotools builds that some upstreams still need.
@@ -997,6 +1012,11 @@ forgejo_runner_ci_image_required_tools:
   # From the cargo package's dependencies, checked by name because a cargo
   # that cannot find a compiler builds nothing.
   - "rustc"
+  # Checked by name because a workflow writes the name: RUSTC_WRAPPER=sccache
+  # is a command cargo execs, and "sccache --show-stats" is a step of its own.
+  # This is the check that was missing when timesheet's build died on
+  # 2026-12-18 with "could not execute process `sccache rustc -vV`".
+  - "sccache"
   - "sudo"
   - "trivy"
   - "useradd"
