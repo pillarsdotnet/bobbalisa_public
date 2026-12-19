@@ -947,6 +947,40 @@ grey and teal labels and no blue. Every one uses a theme variable, so
 "Sign out", which posts through a `CSRF`-protected form whose token that
 script supplies. The dropdowns do work, being `<details>`.
 
+## Port `PSScriptAnalyzer` to `dotnet-sdk-10.0` and retire the 24.04 image
+
+One repository's publish job builds in a `bobbalisa-ci:24.04` container, and
+that container is the only thing keeping 24.04 in
+`forgejo_runner_ci_image_releases`. Noble stopped being a publication target on
+2026-12-17 - no host this estate configures runs 24.04, and no workflow passes
+`noble` to an upload script - but the image is still built on all three runner
+hosts because this job pulls it.
+
+Measured 2026-12-18:
+
+- Upstream's `Engine/Engine.csproj` targets `net8;net462`.
+- 26.04 and 26.10 carry `dotnet-sdk-10.0` and nothing older. There is no
+  `dotnet-sdk-8.0` candidate on either.
+- Microsoft's own `prod` feed for 26.04 carries `powershell` and no `dotnet-sdk`
+  at all, so the archive is the only source of an SDK and it offers one version.
+
+**`pwsh` is no longer the obstacle, and the workflow's comment saying it is has
+gone stale.** Microsoft publishes a `resolute` feed, and this workstation
+installs `powershell` 7.7.1 from it today. Only the SDK pins the build to
+noble.
+
+So the work is upstream's target framework, carried as a patch here or taken
+from upstream once it moves - a port rather than a flag, which is why this has
+not been done already. It is also why nothing is broken meanwhile: the package
+is `Architecture: all`, carrying intermediate language and scripts, so where it
+was built does not constrain where it installs, and one build still serves
+every series.
+
+What finishing it buys: 24.04 comes out of the release list, which is three
+fewer images to build and keep current across `homelab`, `acermagic` and
+`bobse16`, and one fewer apt repository pinned to a release nothing else here
+uses.
+
 ## Give the router a post-quantum host key, probably by forking `dropbear`
 
 **The router's key exchange is already post-quantum; its host key is not.**
