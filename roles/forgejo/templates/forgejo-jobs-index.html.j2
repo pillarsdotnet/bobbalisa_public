@@ -28,7 +28,24 @@
     --color-text-light are already whichever is in force. */
  th[data-key] { cursor: pointer; user-select: none; }
  th[data-key] .dir { font-size: .7rem; color: var(--color-text-light); }
- td.job { white-space: normal; }
+ /* THE TASK CELL WRAPS AND THE REST DO NOT, and the selector has to be this
+    specific to say so. This was ` td.job { white-space: normal; } ` and had
+    no effect at all: the blanket nowrap further down is table.ui.table td,
+    which is the more specific selector, so it won every time. Nothing showed
+    it while job names were short.
+    Then a fork of dropbear was pushed to the forge, upstream's own CI ran,
+    and its matrix job names - which embed whole #define blocks, newlines and
+    all, up to 259 characters - stretched the row until Runner, Repository,
+    Workflow, Started and Elapsed were all off the right-hand edge. The
+    columns were never lost, only pushed out of sight.
+    max-width bounds the column, overflow-wrap handles a long unbroken token
+    that no space lets it break, and the title attribute set in linked() keeps
+    the untruncated name reachable. */
+ table.ui.table td.job {
+   white-space: normal;
+   overflow-wrap: anywhere;
+   max-width: 32rem;
+ }
  tr.active td { font-weight: 600; }
  /* Forgejo ships no blue label - index.css has green, red, yellow, orange,
     grey and teal and stops - so running is the one status that needs a rule.
@@ -196,6 +213,9 @@ function iso(sec) {
 function linked(cls, label, href) {
   const td = document.createElement('td');
   if (cls) td.className = cls;
+  // A name the cell has to wrap is a name worth being able to read whole: a
+  // task name can carry a workflow's entire matrix entry.
+  if (label.length > 60) td.title = label;
   if (href) {
     const a = document.createElement('a');
     a.href = href;
@@ -275,7 +295,12 @@ function render(d) {
     // file name: "mirror" linking to ?workflow=mirror.yml.
     tr.appendChild(linked('', j.workflow.replace(/\.ya?ml$/, ''), j.workflow_url));
     tr.appendChild(text('td', '', j.started > 0 ? iso(j.started) : '—'));
-    tr.appendChild(text('td', '', hms(ACTIVE.includes(j.status) ? j.secs + skew : j.secs)));
+    // '—' and not '0h0m' when the job never started, matching the Started
+    // cell above it: zero elapsed is a claim about a job that ran, and this
+    // is a job that did not.
+    tr.appendChild(text('td', '', j.started > 0
+      ? hms(ACTIVE.includes(j.status) ? j.secs + skew : j.secs)
+      : '—'));
     rows.appendChild(tr);
   }
   const n = d.jobs.filter(j => ACTIVE.includes(j.status)).length;

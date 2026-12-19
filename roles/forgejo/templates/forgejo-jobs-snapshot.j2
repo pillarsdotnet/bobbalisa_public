@@ -57,9 +57,18 @@ select json_object(
                     else 'status ' || arj.status end,
       'started',  arj.started,
       'stopped',  arj.stopped,
-      'secs',     case when arj.stopped > arj.started then arj.stopped - arj.started
-                       when arj.started > 0 then strftime('%s','now') - arj.started
-                       else 0 end,
+      -- A JOB THAT NEVER STARTED HAS NO ELAPSED TIME, and the started <= 0
+      -- branch has to come FIRST to say so. It did not until 2026-12-19, and
+      -- the order was the whole bug: a job cancelled or failed before a
+      -- runner picked it up has started = 0 and stopped set to when it was
+      -- given up on, so "stopped > arj.started" was true and the subtraction
+      -- returned stopped - 0 - a unix timestamp rendered as a duration. The
+      -- page showed 499348h46m, which is 1792728006 seconds wearing a
+      -- different hat. Rows 68-71 have carried it since long before anyone
+      -- read the column.
+      'secs',     case when arj.started <= 0 then 0
+                       when arj.stopped > arj.started then arj.stopped - arj.started
+                       else strftime('%s','now') - arj.started end,
       -- EVERY LINK TARGET, composed here rather than in the page, so the URL
       -- shapes live in one place.
       --
