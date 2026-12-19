@@ -211,10 +211,17 @@ function linked(cls, label, href) {
 // {{ (forgejo_jobs_page_interval | int / 2) | int }}s, half the snapshot interval, so a chosen column held
 // inside it would be undone within five seconds of being clicked.
 //
-// null means "the order the snapshot chose", which is active first and then
-// most recently started - a better default than any single column, and the
-// reason the page does not sort until asked.
-let sortKey = null, sortDir = 1;
+// STARTED, DESCENDING is the default and the tie-break. Newest first is what
+// anybody opening this page wants to see, and it is also the only ordering
+// that reads the same on every other column: sort by repository and the rows
+// within one repository are still newest first, rather than in whatever order
+// the snapshot happened to emit them.
+//
+// It replaced a null meaning "the order the snapshot chose" - active first,
+// then most recently started. Active rows do not need the top of the table to
+// be found: they carry the "active" class and are coloured for it, and an
+// active job is nearly always among the most recently started anyway.
+let sortKey = 'started', sortDir = -1;
 
 // The snapshot most recently fetched, kept so that clicking a header repaints
 // from it instead of waiting for the next fetch. Without this the sort took
@@ -277,39 +284,62 @@ function render(d) {
     n + (n === 1 ? ' job' : ' jobs') + ' active as of ' + iso(Number(d.generated));
 }
 
-// Sorts a COPY. d.jobs is handed back by fetch each tick, but sorting in place
-// would still reorder the array the "no sort" default is meant to preserve.
+// Sorts a COPY, because d.jobs is the same array fetch hands back each tick and
+// a render must not be able to disturb what the next one reads.
 //
 // Numbers compare as numbers and everything else as text, because task, run
 // and elapsed sort wrongly as strings - 10 before 9 - and status, runner,
 // repository and workflow sort wrongly as numbers.
 const NUMERIC = ['task', 'started', 'secs'];
+
+// THE TIE-BREAK, applied whenever the chosen column cannot separate two rows -
+// which is most of them, since a status or a runner name is shared by many
+// jobs at once. Without it ties fall back to the snapshot's own order, so two
+// renders of the same data could disagree. Descending, like the default.
+//
+// Note -0 is falsy, so an equal primary comparison reaches this whichever way
+// the subtraction rounds.
+function byStarted(a, b) {
+  return (Number(b.started) || 0) - (Number(a.started) || 0);
+}
+
 function sorted(jobs) {
-  if (!sortKey) return jobs;
   const num = NUMERIC.includes(sortKey);
   return jobs.slice().sort((a, b) => {
     const x = a[sortKey], y = b[sortKey];
     const c = num ? (Number(x) || 0) - (Number(y) || 0)
                   : String(x).localeCompare(String(y));
-    return c * sortDir;
+    return c * sortDir || byStarted(a, b);
   });
 }
 
-// Installed once, at load. Clicking a new column sorts it ascending; clicking
-// the one already chosen reverses it; a third click clears back to the
-// snapshot's own order, so there is a way back to the default.
+// The arrow on whichever header is in force, including at load - without this
+// the page opens sorted and says nothing about it.
+function mark() {
+  for (const o of document.querySelectorAll('th[data-key] .dir')) o.remove();
+  const th = document.querySelector('th[data-key="' + sortKey + '"]');
+  if (th) th.appendChild(text('span', 'dir', sortDir === 1 ? ' \u25b2' : ' \u25bc'));
+}
+
+// Installed once, at load. Clicking a new column sorts it ascending - except
+// Started, which opens descending because newest first is what it is for.
+// Clicking the column already chosen reverses it, and on any column but
+// Started a third click returns to the default, so there is a way back to it
+// that does not need a reload. Started itself only ever toggles: it IS the
+// default, so it has nothing to return to.
 for (const th of document.querySelectorAll('th[data-key]')) {
   th.addEventListener('click', () => {
     const k = th.dataset.key;
-    if (sortKey !== k) { sortKey = k; sortDir = 1; }
+    if (sortKey !== k) { sortKey = k; sortDir = k === 'started' ? -1 : 1; }
+    else if (k === 'started') { sortDir = -sortDir; }
     else if (sortDir === 1) { sortDir = -1; }
-    else { sortKey = null; sortDir = 1; }
-    for (const o of document.querySelectorAll('th[data-key] .dir')) o.remove();
-    if (sortKey === k) th.appendChild(text('span', 'dir', sortDir === 1 ? ' \u25b2' : ' \u25bc'));
+    else { sortKey = 'started'; sortDir = -1; }
+    mark();
     if (last) render(last);
   });
 }
 
+mark();
 tick();
 setInterval(tick, {{ (forgejo_jobs_page_interval | int * 1000 / 2) | int }});
 </script>
